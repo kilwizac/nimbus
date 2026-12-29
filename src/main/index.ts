@@ -3,7 +3,7 @@ import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
   agentIds, agents, links, meteredAgents, scales,
-  type AgentId, type Limits, type MeteredAgent, type SessionKey, type Project, type Workspace
+  type AgentId, type AgentSetup, type Limits, type MeteredAgent, type SessionKey, type Project, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
@@ -36,7 +36,7 @@ function setupBridge(window: BrowserWindow) {
   const limitsReadAt = new Map<MeteredAgent, number>()
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
-  let cliCheck: AbortController | undefined
+  let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
   // Opening a folder trusts it. Only folders opened here can run agents.
   function addProject(path: string) {
     const project = { name: basename(path) || path, path }
@@ -61,13 +61,57 @@ function setupBridge(window: BrowserWindow) {
     })
   }
 
-  handle('workspace', async (): Promise<Workspace> => ({
-    projects: [...projects.values()],
-    ...await getAgentSetup(),
-    platform: process.platform,
-    version: app.getVersion(),
-    scale: getScale()
-  }))
+  function runCliCheck(background: boolean): Promise<AgentSetup> {
+    if (cliCheck && !cliCheck.controller.signal.aborted) {
+      if (!background && cliCheck.background) {
+        cliCheck.background = false
+        return cliCheck.promise
+      }
+      if (background) return cliCheck.promise
+      throw new Error('Already checking CLIs.')
+    }
+    const controller = new AbortController()
+    if (!window.isDestroyed()) window.webContents.send('agent:setup-update', { checking: true })
+    const promise = (async () => {
+      try {
+        const setup = await getAgentSetup({
+          cwd: app.getPath('userData'),
+          signal: controller.signal,
+          onUpdate(update) {
+            if (!controller.signal.aborted && !window.isDestroyed() && cliCheck?.controller === controller) {
+              window.webContents.send('agent:setup-update', { setup: update, checking: true })
+            }
+          }
+        })
+        if (!window.isDestroyed() && cliCheck?.controller === controller) {
+          window.webContents.send('agent:setup-update', controller.signal.aborted ? { checking: false } : { setup, checking: false })
+        }
+        return setup
+      } catch (error) {
+        if (!window.isDestroyed() && cliCheck?.controller === controller) {
+          window.webContents.send('agent:setup-update', { checking: false })
+        }
+        throw error
+      } finally {
+        if (cliCheck?.controller === controller) cliCheck = undefined
+      }
+    })()
+    cliCheck = { controller, promise, background }
+    return promise
+  }
+
+  handle('workspace', async (): Promise<Workspace> => {
+    const initial = await getAgentSetup()
+    void runCliCheck(true).catch(() => {})
+    return {
+      projects: [...projects.values()],
+      ...initial,
+      checkingClis: true,
+      platform: process.platform,
+      version: app.getVersion(),
+      scale: getScale()
+    }
+  })
 
   handle('app:link', (value: unknown) =>
     shell.openExternal(links[z.enum(['guide', 'security', 'issues']).parse(value)]))
@@ -99,17 +143,8 @@ function setupBridge(window: BrowserWindow) {
   handle('agent:limits', (value: unknown) => getLimits(z.enum(meteredAgents).parse(value)))
 
   const agentSchema = z.enum(agentIds)
-  handle('agent:check-clis', async () => {
-    if (cliCheck && !cliCheck.signal.aborted) throw new Error('Already checking CLIs.')
-    const controller = new AbortController()
-    cliCheck = controller
-    try {
-      return await getAgentSetup({ cwd: app.getPath('userData'), signal: controller.signal })
-    } finally {
-      if (cliCheck === controller) cliCheck = undefined
-    }
-  })
-  handle('agent:cancel-check', () => cliCheck?.abort())
+  handle('agent:check-clis', () => runCliCheck(false))
+  handle('agent:cancel-check', () => cliCheck?.controller.abort())
   handle('agent:docs', (value: unknown) => shell.openExternal(value === 'claude-terminal'
     ? 'https://code.claude.com/docs/en/quickstart'
     : agents[agentSchema.parse(value)].docs))
@@ -201,6 +236,14 @@ function setupBridge(window: BrowserWindow) {
   const configuration = sessionSchema.extend({
     change: z.object({ setting: z.enum(['model', 'thought_level', 'mode']), value: z.string() }).optional()
   })
+  handle('session:preload', async (value: unknown) => {
+    const request = sessionSchema.parse(value)
+    try {
+      return await getSession(request).preload()
+    } catch {
+      return null
+    }
+  })
   handle('session:configure', async (value: unknown) => {
     const request = configuration.parse(value)
     return getSession(request).configure(request.change)
@@ -250,7 +293,8 @@ function setupBridge(window: BrowserWindow) {
   })
 
   function closeSessions() {
-    cliCheck?.abort()
+    cliCheck?.controller.abort()
+    cliCheck = undefined
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
     for (const { cancel } of limitReads.values()) cancel.abort()

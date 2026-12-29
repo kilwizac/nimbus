@@ -19,6 +19,8 @@ export class Session {
   private tools = new Map<string, Tool>()
   private reviews = new Reviews(update => this.emit(update))
   private operation?: 'configuring' | 'connecting' | 'billing' | 'prompting'
+  private startup?: Promise<void>
+  private prompted = false
   private billing?: AbortController
   private stopping = false
   private stopTimer?: NodeJS.Timeout
@@ -126,6 +128,12 @@ export class Session {
     return { outcome: { outcome: 'selected', optionId: answer.optionId } }
   }
 
+  private ensureStarted() {
+    if (this.connection && this.sessionId) return Promise.resolve()
+    this.startup ??= this.start().finally(() => { this.startup = undefined })
+    return this.startup
+  }
+
   private async start() {
     const early: SessionNotification[] = []
     let ready = false
@@ -159,7 +167,13 @@ export class Session {
     this.connection = connection
     connection.closed.then(() => {
       if (active() && !this.operation) {
-        this.emit({ type: 'error', text: this.disconnected(connection) })
+        if (!this.prompted) {
+          this.connection = undefined
+          this.sessionId = undefined
+          this.resumable = false
+        } else {
+          this.emit({ type: 'error', text: this.disconnected(connection) })
+        }
       }
     })
 
@@ -227,11 +241,19 @@ export class Session {
     return agentFailure(error, this.connection) ?? 'Could not contact the agent.'
   }
 
+  async preload() {
+    if (this.closed) throw new Error('Session closed.')
+    if ((this.connection && this.sessionId) || this.operation) return this.settings.value
+    await this.ensureStarted()
+    if (this.closed || !this.sessionId || !this.connection) throw new Error('Session closed.')
+    return this.settings.value
+  }
+
   async configure(change?: Configuration['change']) {
     if (this.operation || this.closed) throw new Error('Session unavailable.')
     this.operation = 'configuring'
     try {
-      if (!this.connection) await this.start()
+      await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) throw new Error('Session closed.')
       if (change) await this.settings.change(this.connection, this.sessionId, change)
       return this.settings.value
@@ -247,7 +269,7 @@ export class Session {
     if (this.operation) throw new Error('This agent is already working.')
     this.operation = 'connecting'
     try {
-      if (!this.connection) await this.start()
+      await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) return
       if (this.agent === 'claude') {
         this.operation = 'billing'
@@ -256,6 +278,7 @@ export class Session {
       }
       if (this.closed || this.stopping) return
       this.tools.clear()
+      this.prompted = true
       this.operation = 'prompting'
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt: [{ type: 'text', text }]

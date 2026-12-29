@@ -45,17 +45,23 @@ export async function validateCli(
     if (agent === 'antigravity') {
       // agy prints help to stderr on some platforms. A successful exit alone
       // could also be the top-level help from a CLI without the acp command.
-      const { stdout, stderr } = await exec(launch.file, ['acp', '--help'], options)
+      const task = exec(launch.file, ['acp', '--help'], options)
+      task.child.stdin?.end()
+      const { stdout, stderr } = await task
       return /^[ \t]*usage:\s+agy(?:\.exe)?\s+acp(?:\s|$)/im.test(stdout + '\n' + stderr)
         ? {} : { issue: 'no-acp' }
     }
     const { file, args } = versionCommand(agent, launch)
-    const { stdout } = await exec(file, args, options)
+    const versionTask = exec(file, args, options)
+    versionTask.child.stdin?.end()
+    const { stdout } = await versionTask
     const result = checkVersion(agent, stdout)
     // The external Node runtime must also be able to load the chat adapter.
     // Bundled Claude already ran through it via --cli.
     if (result.issue || (agent === 'claude' && launch.source === 'bundled')) return result
-    const adapter = await exec(launch.file, [...launch.args, '--version'], options).catch(() => undefined)
+    const adapterTask = exec(launch.file, [...launch.args, '--version'], options)
+    adapterTask.child.stdin?.end()
+    const adapter = await adapterTask.catch(() => undefined)
     options.signal.throwIfAborted()
     return adapter?.stdout.trim() ? result : { ...result, issue: 'adapter-failed' }
   } catch (error) {

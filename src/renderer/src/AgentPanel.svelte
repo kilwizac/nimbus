@@ -7,19 +7,28 @@
   } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
 
-  let { launchers, initialAgent, onchecked, onterminal }: {
+  let { launchers, checkingClis = false, initialAgent, onchecked, onaccount, onterminal }: {
     launchers: AgentSetup['launchers']
+    checkingClis?: boolean
     initialAgent?: AgentId
     onchecked: (setup: AgentSetup) => void
+    onaccount?: (agent: AgentId, state: AccountState) => void
     onterminal?: () => void
   } = $props()
 
   // Rows open independently. Closing one to open another would move the row being clicked.
   let expanded = $derived<Partial<Record<AgentId, boolean>>>(initialAgent ? { [initialAgent]: true } : {})
-  let checking = $state<'checking' | 'cancelling'>()
+  let manualChecking = $state<'checking' | 'cancelling'>()
+  let inFlightCheck = false
+  let isChecking = $derived(manualChecking === 'checking' || (!!checkingClis && manualChecking !== 'cancelling'))
+  let checkBusy = $derived(isChecking || manualChecking === 'cancelling')
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
   let error = $state('')
+
+  $effect(() => {
+    if (manualChecking === 'cancelling' && !checkingClis && !inFlightCheck) manualChecking = undefined
+  })
 
   const labels: Record<AccountState, string> = {
     'signed-in': 'Signed in', subscription: 'Claude subscription', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
@@ -55,23 +64,25 @@
   }
 
   async function checkClis() {
-    checking = 'checking'
+    inFlightCheck = true
+    manualChecking = 'checking'
     error = ''
     try {
       const setup = await window.nimbus.checkClis()
-      if (checking === 'checking') {
+      if (manualChecking === 'checking') {
         status = {}
         onchecked(setup)
       }
     } catch {
       error = 'Couldn’t check the CLIs. Try again.'
     } finally {
-      checking = undefined
+      inFlightCheck = false
+      manualChecking = undefined
     }
   }
 
   function cancelCheck() {
-    checking = 'cancelling'
+    manualChecking = 'cancelling'
     void window.nimbus.cancelCliCheck()
   }
 
@@ -80,7 +91,10 @@
     delete status[id]
     try {
       const result = await window.nimbus.account(id, action)
-      if (pending[id] === action) status[id] = result
+      if (pending[id] === action) {
+        status[id] = result
+        onaccount?.(id, result)
+      }
     } catch {
       if (pending[id] === action) status[id] = 'failed'
     } finally {
@@ -99,7 +113,7 @@
   }
 
   onDestroy(() => {
-    if (checking === 'checking') cancelCheck()
+    if (manualChecking === 'checking') cancelCheck()
     for (const id of agentIds) if (pending[id] && pending[id] !== 'cancelling') cancel(id)
   })
 </script>
@@ -107,11 +121,11 @@
 <div class="agents">
   <div class="heading">
     <h3>Agents</h3>
-    <button class="check" disabled={checking === 'cancelling' || agentIds.some(id => pending[id])}
-      onclick={checking ? cancelCheck : checkClis}
-      title={checking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
-      {#if checking}
-        <LoaderCircle class="spin" size={14} />{checking === 'checking' ? 'Cancel check' : 'Cancelling…'}
+    <button class="check" disabled={manualChecking === 'cancelling' || agentIds.some(id => pending[id])}
+      onclick={isChecking ? cancelCheck : checkClis}
+      title={isChecking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
+      {#if checkBusy}
+        <LoaderCircle class="spin" size={14} />{isChecking ? 'Cancel check' : 'Cancelling…'}
       {:else}
         <RefreshCw size={14} />Check CLIs
       {/if}
@@ -139,7 +153,7 @@
             {/if}
           </small>
         </span>
-        <span class={['source', { checking }]} aria-live="polite" aria-busy={!!checking}>
+        <span class={['source', { checking: isChecking }]} aria-live="polite" aria-busy={isChecking}>
           {#if launcher.source}
             <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
               {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
@@ -166,9 +180,9 @@
             {#if pending[id]}
               <button disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
             {:else if chatAvailable(launcher)}
-              <button disabled={!!checking} onclick={() => account(id, 'check')}>Check account</button>
+              <button disabled={checkBusy} onclick={() => account(id, 'check')}>Check account</button>
               {#if id !== 'claude' && state !== 'signed-in' && state !== 'not-required'}
-                <button disabled={!!checking} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : 'Google'}</button>
+                <button disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : 'Google'}</button>
               {/if}
             {/if}
             <button class="guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>

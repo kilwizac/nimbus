@@ -10,7 +10,7 @@
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
   let {
-    id, thread, project, launcher, agent, notice, settings, commands = [], configuring, configure, onagent, value = $bindable(),
+    id, thread, project, launcher, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     id: string
@@ -22,6 +22,7 @@
     settings?: Settings
     commands?: Command[]
     configuring: boolean
+    preloading?: boolean
     configure: (change?: Configuration['change']) => Promise<void>
     onagent: (agent: AgentId) => void
     value: string
@@ -224,7 +225,7 @@
       ></textarea>
       {#if showCommands}
         <div class="options commands" popover="manual" {@attach show} role="group" aria-label="Slash commands">
-          {#if configuring}
+          {#if configuring || preloading}
             <p role="status">Loading {agents[agent].name} commands…</p>
           {:else if !settings}
             <button onclick={loadCommands} onkeydown={commandKey}>Load slash commands</button>

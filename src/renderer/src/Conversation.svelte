@@ -10,12 +10,15 @@
     const log = content.parentElement!
     let follow = true
     let previous = 0
+    let height = log.clientHeight
     const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
+      const resized = log.clientHeight !== height
+      height = log.clientHeight
       if (atEnd()) follow = true
-      else if (log.scrollTop < previous) follow = false
+      else if (!resized && log.scrollTop < previous) follow = false
       previous = log.scrollTop
     }
     function onclick(event: MouseEvent) {
@@ -25,8 +28,13 @@
     log.addEventListener('scroll', onscroll)
     content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
-      if (follow) log.scrollTop = log.scrollHeight
-      else if (atEnd()) follow = true
+      if (follow) {
+        log.scrollTop = log.scrollHeight
+        previous = log.scrollTop
+        height = log.clientHeight
+      } else if (atEnd()) {
+        follow = true
+      }
     })
     observer.observe(content)
     observer.observe(log)

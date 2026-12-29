@@ -22,6 +22,8 @@ export interface Draft {
   usage?: Usage
   notices?: Message[]
   configuring?: boolean
+  preloading?: boolean
+  customized?: boolean
 }
 
 export interface Thread extends Draft {

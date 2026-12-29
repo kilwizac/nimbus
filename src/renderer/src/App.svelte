@@ -4,7 +4,7 @@
     BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
     GitPullRequest, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
-  import { type AgentId, type Configuration, type MeteredAgent, type Workspace } from '../../shared/bridge'
+  import { agentIds, chatAvailable, type AgentId, type Configuration, type MeteredAgent, type Workspace } from '../../shared/bridge'
   import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
@@ -42,7 +42,18 @@
   let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
-  let draft = $state<Draft>({ id: crypto.randomUUID(), draft: '', agent: preferences.defaultAgent })
+  const makeDraft = (agent: AgentId): Draft => ({ id: crypto.randomUUID(), draft: '', agent })
+  let drafts = $state<Record<AgentId, Draft>>({
+    codex: makeDraft('codex'),
+    claude: makeDraft('claude'),
+    antigravity: makeDraft('antigravity')
+  })
+  let draftAgent = $state<AgentId>(preferences.defaultAgent)
+  let draft = $derived(drafts[draftAgent])
+  let pickedAgent = false
+  let draftProject = ''
+  let checkingClis = $state(false)
+  const preloaded = new Set<string>()
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
@@ -59,16 +70,78 @@
   function modelFor(agent: MeteredAgent) {
     if (current.agent === agent && current.settings) return selectedModel(current.settings)
     return selectedModel(threads.find(thread => thread.agent === agent && thread.settings)?.settings)
+      ?? selectedModel(drafts[agent].settings)
+  }
+
+  function forgetPreload(id: string) {
+    const prefix = id + ':'
+    for (const key of preloaded) {
+      if (key.startsWith(prefix)) preloaded.delete(key)
+    }
+  }
+
+  async function preloadAgent(agent: AgentId, projectPath = path, force = false) {
+    if (!workspace || !projectPath || !chatAvailable(workspace.launchers[agent])) return
+    const launcher = workspace.launchers[agent]
+    // Wait for incremental startup validation so we don't spawn an outdated or broken CLI.
+    if (checkingClis && launcher.source && !launcher.validation && !force) return
+    const target = drafts[agent]
+    if (target.settings || target.configuring || target.preloading) return
+    const key = `${target.id}:${projectPath}`
+    if (!force && preloaded.has(key)) return
+    preloaded.add(key)
+    if (projectPath === path) draftProject = projectPath
+    target.preloading = true
+    try {
+      const settings = await api.preload({ id: target.id, agent, project: projectPath })
+      if (settings && drafts[agent] === target) target.settings = settings
+    } catch {
+      // Preloading is opportunistic; explicit actions surface errors.
+    } finally {
+      target.preloading = false
+    }
+  }
+
+  function preloadAvailable(projectPath = path) {
+    if (!workspace || !projectPath || (draftProject && draftProject !== projectPath)) return
+    const order = [draftAgent, ...agentIds.filter(agent => agent !== draftAgent)]
+    for (const agent of order) void preloadAgent(agent, projectPath)
+  }
+
+  function pruneUnavailableDrafts() {
+    if (!workspace) return
+    for (const agent of agentIds) {
+      if (chatAvailable(workspace.launchers[agent])) continue
+      const target = drafts[agent]
+      if (target.configuring || active?.id === target.id) continue
+      if (target.settings || target.preloading || target.commands?.length || target.notices?.length || target.usage) {
+        resetDraft(agent, agent === draftAgent ? target.draft : '')
+      } else {
+        forgetPreload(target.id)
+      }
+    }
   }
 
   onMount(() => {
     let stopLimits: (() => void) | undefined
     let unmounted = false
+    const stopAgentSetup = api.onAgentSetup(({ setup, checking }) => {
+      checkingClis = checking
+      if (setup && workspace) {
+        Object.assign(workspace, setup)
+        pruneUnavailableDrafts()
+        preloadAvailable()
+      }
+    })
     api.workspace().then(data => {
+      if (unmounted) return
       workspace = data
+      checkingClis = !!data.checkingClis
       path = data.projects[0]?.path ?? ''
+      draftProject = path
       // Pass the reactive copy, which follows later CLI checks.
-      if (!unmounted) stopLimits = watchLimits(workspace)
+      stopLimits = watchLimits(workspace)
+      preloadAvailable(path)
     }).catch(e => error = errorText(e))
     const stopOpening = api.onOpenSession(id => {
       const thread = threads.find(item => item.id === id)
@@ -80,12 +153,16 @@
       if (thread) {
         append(thread, update)
         if (update.type === 'review') notify(thread, 'needs your input')
+        return
       }
-      else if (draft.id === id && update.type === 'closed') resetDraft(draft.agent)
-      else if (draft.id === id) append(draft, update)
+      const slot = agentIds.find(agent => drafts[agent].id === id)
+      if (!slot) return
+      if (update.type === 'closed') resetDraft(slot, slot === draftAgent ? drafts[slot].draft : '')
+      else append(drafts[slot], update)
     })
     return () => {
       unmounted = true
+      stopAgentSetup()
       stopOpening()
       stopUpdates()
       stopLimitUpdates()
@@ -112,27 +189,48 @@
     sidebar = !sidebar
   }
 
-  function resetDraft(agent: AgentId, text = draft.draft) {
-    // Opening a picker can start an ACP session before the first prompt.
-    void api.closeSession(draft.id)
-    draft = { id: crypto.randomUUID(), draft: text, agent }
+  function resetDraft(agent: AgentId, text = '') {
+    const old = drafts[agent]
+    forgetPreload(old.id)
+    // Opening a picker or preloading can start an ACP session before the first prompt.
+    void api.closeSession(old.id)
+    drafts[agent] = { ...makeDraft(agent), draft: text }
+  }
+
+  function resetAllDrafts(preserveText: boolean) {
+    const text = preserveText ? draft.draft : ''
+    for (const agent of agentIds) {
+      resetDraft(agent, agent === draftAgent ? text : '')
+    }
+    draftProject = path
   }
 
   function changeDefaultAgent(agent: AgentId) {
     // Follow the new default only if this session is untouched. Keep an agent the user picked.
-    const untouched = !draft.draft && !draft.settings && !draft.configuring && draft.agent === preferences.defaultAgent
+    const untouched = !draft.draft && !draft.customized && !draft.configuring && !pickedAgent && draftAgent === preferences.defaultAgent
     setPreference('defaultAgent', agent)
-    if (untouched) resetDraft(agent)
+    if (untouched) {
+      draftAgent = agent
+      void preloadAgent(agent)
+    }
   }
 
   function switchAgent(agent: AgentId) {
-    resetDraft(agent)
+    if (agent === draftAgent) return
+    const text = draft.draft
+    draft.draft = ''
+    draftAgent = agent
+    pickedAgent = true
+    drafts[agent].draft = text
+    void preloadAgent(agent)
     tick().then(() => composer?.focus())
   }
 
   async function configure(change?: Configuration['change']) {
     if (!project || current.configuring || active?.busy) return
     const target = current
+    if (change && !active) target.customized = true
+    if (!active) draftProject = project.path
     target.configuring = true
     try {
       target.settings = await api.configure({
@@ -145,11 +243,22 @@
 
   function newSession(nextPath?: string) {
     navigation = undefined
-    // Return to a pending first prompt with its original folder and agent.
-    if (!active || !draft.draft || (nextPath && nextPath !== path)) resetDraft(preferences.defaultAgent, '')
+    if (nextPath && nextPath !== path) {
+      path = nextPath
+      resetAllDrafts(false)
+      draftAgent = preferences.defaultAgent
+      pickedAgent = false
+      preloadAvailable(path)
+    } else if (!active || !draft.draft) {
+      // Return to a pending first prompt with its original folder and agent.
+      if (draftProject && draftProject !== path) resetAllDrafts(false)
+      else if (!active && (draft.draft || draft.customized)) resetDraft(draftAgent, '')
+      draftAgent = preferences.defaultAgent
+      pickedAgent = false
+      preloadAvailable(path)
+    }
     active = undefined
     panel = undefined
-    path = nextPath ?? path
     tick().then(() => composer?.focus())
   }
 
@@ -173,8 +282,9 @@
       panel = undefined
       if (active) newSession(nextPath)
       else if (nextPath !== path) {
-        resetDraft(draft.agent)
         path = nextPath
+        resetAllDrafts(true)
+        preloadAvailable(path)
         await tick()
         composer?.focus()
       }
@@ -221,13 +331,17 @@
     if (!text || current.configuring || active?.busy || active?.closed) return
     if (!project) return openProject()
     if (!active) {
+      const promoted = drafts[draftAgent]
+      forgetPreload(promoted.id)
       threads.unshift({
-        id: draft.id, project, agent: draft.agent, settings: draft.settings, commands: draft.commands, usage: draft.usage,
-        title: text.split('\n')[0].slice(0, 90), messages: draft.notices ?? [], busy: false, closed: false, draft: ''
+        id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage,
+        title: text.split('\n')[0].slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: ''
       })
       active = threads[0]
       tick().then(() => composer?.focus())
-      draft = { id: crypto.randomUUID(), draft: '', agent: preferences.defaultAgent }
+      drafts[promoted.agent] = makeDraft(promoted.agent)
+      draftAgent = preferences.defaultAgent
+      pickedAgent = false
     }
     const thread = active
     thread.draft = ''
@@ -381,7 +495,7 @@
               </div>
             {/if}
             <Composer bind:this={composer} id={current.id} thread={active} {project}
-              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
+              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading} {configure} onagent={switchAgent}
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
@@ -464,7 +578,18 @@
         </div>
       {/if}
     {:else if panel === 'Settings'}
-      <Settings {workspace} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent}
+      <Settings {workspace} {checkingClis} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent}
+        onchecked={setup => {
+          if (!workspace) return
+          Object.assign(workspace, setup)
+          pruneUnavailableDrafts()
+          preloadAvailable()
+        }}
+        onaccount={(agent, state) => {
+          if (state === 'signed-in' || state === 'api-key' || state === 'cloud') {
+            void preloadAgent(agent, path, true)
+          }
+        }}
         onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
     {:else if panel === 'Close session'}
       <p>{closing?.terminal

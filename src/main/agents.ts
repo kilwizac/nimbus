@@ -1,7 +1,7 @@
 import { constants, accessSync, closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
-import type { AgentId, AgentSetup, LauncherInfo, LauncherIssue } from '../shared/bridge'
+import { agentIds, type AgentId, type AgentSetup, type LauncherInfo, type LauncherIssue } from '../shared/bridge'
 import { validateCli } from './validation'
 
 const resolvePackage = createRequire(import.meta.url).resolve
@@ -157,20 +157,28 @@ export function getLaunch(agent: LauncherId, env: NodeJS.ProcessEnv = process.en
 // Discovery at startup only inspects files. Run CLI probes on explicit request,
 // using the same launchers as sessions, without sending paths or env to the UI.
 export async function getAgentSetup(
-  check?: { cwd: string; signal: AbortSignal }, env: NodeJS.ProcessEnv = process.env
+  check?: { cwd: string; signal: AbortSignal; onUpdate?: (setup: AgentSetup) => void },
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentSetup> {
-  async function inspect(agent: AgentId): Promise<LauncherInfo> {
-    const result = resolveLaunch(agent, env)
-    if (typeof result === 'string') return { source: null, reason: result }
-    if (!check) return { source: result.source }
+  const resolved = {
+    codex: resolveLaunch('codex', env),
+    claude: resolveLaunch('claude', env),
+    antigravity: resolveLaunch('antigravity', env)
+  }
+  const launchers: Record<AgentId, LauncherInfo> = {
+    codex: typeof resolved.codex === 'string' ? { source: null, reason: resolved.codex } : { source: resolved.codex.source },
+    claude: typeof resolved.claude === 'string' ? { source: null, reason: resolved.claude } : { source: resolved.claude.source },
+    antigravity: typeof resolved.antigravity === 'string' ? { source: null, reason: resolved.antigravity } : { source: resolved.antigravity.source }
+  }
+  const claudeTerminal = !!getLaunch('claude-terminal', env)
+  if (!check) return { launchers, claudeTerminal }
+  await Promise.all(agentIds.map(async agent => {
+    const result = resolved[agent]
+    if (typeof result === 'string') return
     const validation = await validateCli(agent, result, check.cwd, check.signal)
-    return { source: result.source, validation }
-  }
-  const [codex, claude, antigravity] = await Promise.all([
-    inspect('codex'), inspect('claude'), inspect('antigravity')
-  ])
-  return {
-    launchers: { codex, claude, antigravity },
-    claudeTerminal: !!getLaunch('claude-terminal', env)
-  }
+    if (check.signal.aborted) return
+    launchers[agent] = { source: result.source, validation }
+    check.onUpdate?.({ launchers: { ...launchers }, claudeTerminal })
+  }))
+  return { launchers, claudeTerminal }
 }

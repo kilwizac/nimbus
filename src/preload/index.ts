@@ -1,10 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Limits, MeteredAgent, Nimbus, SessionUpdate } from '../shared/bridge'
+import type { AgentSetupUpdate, Limits, MeteredAgent, Nimbus, SessionUpdate } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
   checkClis: () => ipcRenderer.invoke('agent:check-clis'),
   cancelCliCheck: () => ipcRenderer.invoke('agent:cancel-check'),
+  onAgentSetup(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, update: AgentSetupUpdate) => callback(update)
+    ipcRenderer.on('agent:setup-update', listener)
+    return () => ipcRenderer.removeListener('agent:setup-update', listener)
+  },
   account: (agent, action) => ipcRenderer.invoke('agent:account', agent, action),
   cancelAccount: agent => ipcRenderer.invoke('agent:cancel', agent),
   limits: agent => ipcRenderer.invoke('agent:limits', agent),
@@ -34,6 +39,7 @@ const nimbus: Nimbus = {
   openProject: () => ipcRenderer.invoke('project:open'),
   revealProject: (path) => ipcRenderer.invoke('project:reveal', path),
   pickFiles: (project) => ipcRenderer.invoke('project:files', project),
+  preload: request => ipcRenderer.invoke('session:preload', request),
   configure: request => ipcRenderer.invoke('session:configure', request),
   prompt: (request) => ipcRenderer.invoke('session:prompt', request),
   answer: (id, requestId, answer) => ipcRenderer.invoke('session:answer', id, requestId, answer),

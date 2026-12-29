@@ -41,6 +41,11 @@ export interface AgentSetup {
   claudeTerminal: boolean
 }
 
+export interface AgentSetupUpdate {
+  setup?: AgentSetup
+  checking: boolean
+}
+
 // An inconclusive version check should not lock a user out of a working CLI.
 export function chatAvailable(launcher: LauncherInfo) {
   if (!launcher.source) return false
@@ -90,6 +95,7 @@ export interface Workspace extends AgentSetup {
   platform: string
   version: string
   scale: Scale
+  checkingClis?: boolean
 }
 
 export interface Alert {
@@ -155,6 +161,7 @@ export interface Nimbus {
   workspace(): Promise<Workspace>
   checkClis(): Promise<AgentSetup>
   cancelCliCheck(): Promise<void>
+  onAgentSetup(callback: (update: AgentSetupUpdate) => void): () => void
   account(agent: AgentId, action: AccountAction): Promise<AccountState>
   cancelAccount(agent: AgentId): Promise<void>
   limits(agent: MeteredAgent): Promise<Limits>
@@ -171,6 +178,7 @@ export interface Nimbus {
   openProject(): Promise<Project | null>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
+  preload(request: SessionKey): Promise<Settings | null>
   configure(request: Configuration): Promise<Settings>
   prompt(request: Prompt): Promise<void | 'unsent'>
   answer(id: string, requestId: string, answer: Answer): Promise<void>

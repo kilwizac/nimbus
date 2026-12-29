@@ -1,5 +1,11 @@
 // A local ACP peer. Only speaks JSON-RPC on stdin/stdout and never runs tools.
+import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+
+if (process.argv.includes('--help')) {
+  console.log('Usage: agy acp [flags]')
+  process.exit(0)
+}
 
 const sessionId = 'fixture'
 const configOptions = [
@@ -33,6 +39,7 @@ function text(text, messageId) {
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line)
+  if (process.env.CALLS && method) appendFileSync(process.env.CALLS, method + '\n')
   if (method === 'initialize') {
     send({ id, result: {
       protocolVersion: 1, agentCapabilities: {},

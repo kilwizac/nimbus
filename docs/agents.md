@@ -6,9 +6,9 @@ Run [Nimbus locally](../README.md#get-started) under your own OS account. Each C
 
 ![Nimbus Settings showing CLI check results and the expanded Claude Agent account and terminal options](agent-settings.png)
 
-1. Open **Settings → Agents** to see which launchers Nimbus found. Choose **Check CLIs** to check local chat compatibility. Expand an agent to see setup help and run **Check account** for ACP chat credentials. Both checks run outside your project. Model access, quota, billing and project settings can still vary.
+1. Open **Settings → Agents** to see which launchers Nimbus found. Nimbus checks local chat compatibility automatically on startup; choose **Check CLIs** to run it again. Expand an agent to see setup help and run **Check account** for ACP chat credentials. Both checks run outside your project. Model access, quota, billing and project settings can still vary.
 2. Follow the setup below for the agent you want. After installing or updating a CLI, choose **Check CLIs** again. If you changed `PATH` or another environment variable, restart Nimbus from a fresh terminal with those settings.
-3. Open a project and select the agent in the composer. Opening a folder trusts it, so review it first. Opening a picker for permissions, model or effort, or loading slash commands, can start a session before your first prompt.
+3. Open a project and select the agent in the composer. Opening a folder trusts it, so review it first. Once a project folder is open, Nimbus preloads available agents' model, effort, permission and slash-command pickers in the background before your first prompt.
 4. Check the agent's mode under **Permissions**. Choose a model if the agent offers one, or keep its default. Review tool requests and deny anything unexpected. Project hooks and existing CLI permissions can allow commands without a prompt. Agents can read files outside the project and send code to their provider. See [Security](../SECURITY.md).
 
 If sign-in is required, finish it in **Settings → Agents** or through the CLI, then retry. Nimbus never resends a prompt automatically. If the conversation has ended, start a new session. Close existing sessions before changing accounts. Signing in through Nimbus can also change the account used in your terminal.
@@ -75,7 +75,7 @@ Some accounts have no limits to show, such as API-key logins and accounts whose 
 
 ## Launcher troubleshooting
 
-**Installed CLI** and **Bundled CLI** show where Nimbus found the launcher. **Check CLIs** checks whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.
+**Installed CLI** and **Bundled CLI** show where Nimbus found the launcher. Nimbus runs CLI checks automatically on startup, and **Check CLIs** refreshes them. The check verifies whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.
 
 If an adapter fails to load, a version is too old or the ACP command is unavailable, expand the row for instructions. Run **Check CLIs** again after the fix to enable new chats. Running sessions keep their existing processes. CLI results last until you reload or close Nimbus.
 

@@ -1,17 +1,20 @@
 <script lang="ts">
   import { ArrowUpRight, Bot, Info, Keyboard, Palette, SlidersHorizontal } from '@lucide/svelte'
-  import { agentIds, scales, type AgentId, type Link, type Scale, type Workspace } from '../../shared/bridge'
+  import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
   import { preferences, setPreference, terminalSizes } from './preferences.svelte'
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
   import mark from '../../../brand/mark/nimbus-simplified.svg'
 
-  let { workspace, modifier, setupAgent, ondefaultagent, onterminal }: {
+  let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal }: {
     workspace: Workspace
+    checkingClis?: boolean
     modifier: string
     setupAgent?: AgentId
     ondefaultagent: (agent: AgentId) => void
+    onchecked?: (setup: AgentSetup) => void
+    onaccount?: (agent: AgentId, state: AccountState) => void
     onterminal?: () => void
   } = $props()
 
@@ -153,8 +156,11 @@
           </select>
         </div>
       {:else if id === 'agents'}
-        <AgentPanel launchers={workspace.launchers} initialAgent={setupAgent}
-          onchecked={setup => Object.assign(workspace, setup)} {onterminal} />
+        <AgentPanel launchers={workspace.launchers} {checkingClis} initialAgent={setupAgent}
+          onchecked={setup => {
+            if (onchecked) onchecked(setup)
+            else Object.assign(workspace, setup)
+          }} {onaccount} {onterminal} />
       {:else if id === 'shortcuts'}
         {#each shortcuts as group (group.name)}
           <h4>{group.name}</h4>

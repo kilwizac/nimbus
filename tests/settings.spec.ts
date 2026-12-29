@@ -167,9 +167,12 @@ test('notifications and close confirmations follow the preferences', async ({}, 
 test('a background chat sends one native notification that opens its session', async ({}, info) => {
   const cwd = info.outputPath('project')
   const bin = info.outputPath('bin')
+  const profile = info.outputPath('profile')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(bin)
+  mkdirSync(profile, { recursive: true })
   copyFileSync('tests/agent.mjs', join(cwd, 'acp'))
+  copyFileSync('tests/agent.mjs', join(profile, 'acp'))
   const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
   if (process.platform === 'win32') copyFileSync(process.execPath, executable)
   else symlinkSync(process.execPath, executable)
@@ -178,7 +181,7 @@ test('a background chat sends one native notification that opens its session', a
     if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
   }
   env.PATH = bin
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')], env })
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
   try {
     const page = await app.firstWindow()
     await app.evaluate(({ BrowserWindow, Notification, dialog }, folder) => {

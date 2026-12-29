@@ -341,11 +341,14 @@ test('agent settings diagnose missing dependencies and refresh CLI support witho
 test('review edits and large writes in one thread while another stays usable', async ({}, info) => {
   const cwd = info.outputPath('example project')
   const bin = info.outputPath('bin')
+  const profile = info.outputPath('profile')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(bin)
+  mkdirSync(profile, { recursive: true })
   copyFileSync('tests/agent.mjs', join(cwd, 'acp'))
+  copyFileSync('tests/agent.mjs', join(profile, 'acp'))
   const executable = installAgy(bin)
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')], env: fixtureEnv(bin) })
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env: fixtureEnv(bin) })
   try {
     const page = await app.firstWindow()
     const errors: string[] = []
