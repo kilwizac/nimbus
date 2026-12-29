@@ -44,19 +44,33 @@ test('an update waits for the user, who can restart from the title bar or settin
 
     await send({ state: 'ready', version: '0.2.0' })
     await expect(status).toHaveText('Nimbus 0.2.0 is ready')
-    await settings.getByRole('button', { name: 'Restart to update' }).click()
+    await page.keyboard.press('Escape')
+
+    // With something to lose, both buttons ask first. Escape dismisses the question.
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Unsent message')
+    await restart.click()
     await expect(confirm).toContainText('clears your conversations')
-    await confirm.getByRole('button', { name: 'Later' }).click()
-    await expect(confirm).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(confirm).toBeHidden()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await settings.getByRole('tab', { name: 'About' }).click()
+    await settings.getByRole('button', { name: 'Restart to update' }).click()
+    await expect(settings).toHaveCount(0)
+    await expect(confirm).toBeInViewport({ ratio: 1 })
     expect(await calls()).toEqual(['check'])
+    await confirm.getByRole('button', { name: 'Restart', exact: true }).click()
+    await expect.poll(calls).toEqual(['check', 'install'])
+    await page.keyboard.press('Escape')
+    await message.fill('')
 
     // The button stays in the title bar when the sidebar is hidden, and fits the smallest window.
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
     await page.getByRole('button', { name: 'Hide sidebar' }).click()
     await expect(restart).toBeInViewport({ ratio: 1 })
+    // Nothing is open now, so there's nothing to ask about.
     await restart.click()
-    await confirm.getByRole('button', { name: 'Restart now' }).click()
-    await expect.poll(calls).toEqual(['check', 'install'])
+    await expect.poll(calls).toEqual(['check', 'install', 'install'])
   } finally {
     await app.close()
   }

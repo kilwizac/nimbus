@@ -100,7 +100,7 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 ## Updates
 
-If you used the Windows installer, Nimbus checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and terminals and clears your conversations, so Nimbus asks first and never restarts by itself. If you don't restart, the update installs when you close Nimbus.
+If you used the Windows installer, Nimbus checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and terminals and clears your conversations, so Nimbus asks first if you have any open. It never restarts by itself. If you don't restart, the update installs when you close Nimbus.
 
 **Settings → About** shows the update status and lets you check again. If you use the zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
 

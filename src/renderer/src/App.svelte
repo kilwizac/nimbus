@@ -28,10 +28,11 @@
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
   import { applyLimits, limitNotice, selectedModel, watchLimits } from './usage.svelte'
+  import UpdateButton from './UpdateButton.svelte'
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Restart to update'
+  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -74,6 +75,7 @@
   const pendingHandoffContexts = new Map<string, PromptContextPayload>()
   let handoffToken = 0
   let composer = $state<Composer>()
+  let updateButton = $state<UpdateButton>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
   let running = $derived(activeThreads.filter(t => t.busy).length)
@@ -1190,8 +1192,9 @@
     {#if workspace}
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
       {#if workspace.update?.state === 'ready'}
-        <button class="update" title="Nimbus {workspace.update.version} is ready"
-          onclick={() => show('Restart to update')}>Restart to update</button>
+        <UpdateButton bind:this={updateButton} version={workspace.update.version}
+          ask={threads.length > 0 || agentIds.some(agent => !!drafts[agent].draft.trim())}
+          onrestart={() => api.installUpdate().catch(e => error = errorText(e))} onopen={open => menuOpen = open} />
       {/if}
     {/if}
   </header>
@@ -1417,14 +1420,10 @@
           }
         }}
         onterminal={workspace.claudeTerminal ? openTerminal : undefined}
-        onrestart={() => show('Restart to update')} />
-    {:else if panel === 'Restart to update' && workspace.update?.state === 'ready'}
-      <p>Nimbus {workspace.update.version} is ready. Restarting stops any running agents and terminals and clears your conversations.</p>
-      <p>If you’d rather wait, it installs when you close Nimbus.</p>
-      <div class="actions">
-        <button onclick={() => panel = undefined}>Later</button>
-        <button onclick={() => api.installUpdate().catch(e => error = errorText(e))}>Restart now</button>
-      </div>
+        onrestart={() => {
+          panel = undefined
+          tick().then(() => updateButton?.restart())
+        }} />
     {:else if panel === 'Hand off' && handoffSource}
       <HandoffDialog {workspace} thread={handoffSource} capsule={handoffCapsule}
         loading={handoffLoading} error={handoffError}
@@ -1478,17 +1477,6 @@
   .toggle-icon.waiting::after { background: #f6c676; }
   .toggle-icon.problem::after { background: #f08d95; }
   .toggle-icon.ready::after { background: #7fd1a5; }
-  .update {
-    flex: none;
-    padding: 4px 11px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #b7caff;
-    background: #242c40;
-    border: 1px solid #394868;
-  }
-  .update:hover { border-color: var(--accent); }
   .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
     position: relative;
@@ -1618,7 +1606,6 @@
   .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  p + p { margin-top: 8px; }
   input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
   input { width: 100%; }
   input::placeholder { color: var(--muted); }
