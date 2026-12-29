@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+.pnpm-store/
+out/
+dist/
+*.tsbuildinfo
+
+# Tests and diagnostics
+coverage/
+test-results/
+playwright-report/
+blob-report/
+*.log
+
+# Local credentials and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor settings and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

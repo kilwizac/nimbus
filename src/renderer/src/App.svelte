@@ -1,0 +1,405 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import {
+    BookOpen, Bug, Check, ChevronDown, Folder, FolderOpen, FolderPlus,
+    GitPullRequest, Keyboard, LoaderCircle, Plus, X
+  } from '@lucide/svelte'
+  import { agentIds, type AgentId, type Workspace } from '../../shared/bridge'
+  import { agents, append, errorText, type Thread } from './workspace'
+  import nimbus from './nimbus.svg'
+  import AgentIcon from './AgentIcon.svelte'
+  import Composer from './Composer.svelte'
+  import Conversation from './Conversation.svelte'
+  import Dialog from './Dialog.svelte'
+  import Sidebar from './Sidebar.svelte'
+
+  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Agents' | 'Settings' | 'Keyboard shortcuts' | 'Close session'
+  const starters = [
+    { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
+    { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
+    { name: 'Find bugs', icon: Bug, prompt: 'Look for likely bugs in this project. Explain the most important ones with file references.' }
+  ]
+
+  const api = window.nimbus
+  const saved = localStorage.getItem('default-agent')
+  const initialAgent = agentIds.find(id => id === saved) ?? 'codex'
+  let defaultAgent = $state<AgentId>(initialAgent)
+  let modifiedEnter = $state(localStorage.getItem('modified-enter') === 'true')
+  let sidebar = $state(true)
+  let panel = $state<Panel>()
+  let query = $state('')
+  let error = $state('')
+  let workspace = $state<Workspace>()
+  let path = $state('')
+  let threads = $state<Thread[]>([])
+  let active = $state<Thread>()
+  let closing = $state<Thread>()
+  let draft = $state<{ draft: string; agent: AgentId }>({ draft: '', agent: initialAgent })
+  let composer = $state<Composer>()
+  let current = $derived(active ?? draft)
+  let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
+  let running = $derived(threads.filter(t => t.busy).length)
+  let mac = $derived(workspace?.platform === 'darwin')
+  let revealLabel = $derived(mac ? 'Show in Finder' : workspace?.platform === 'win32' ? 'Show in Explorer' : 'Show in files')
+  let modifier = $derived(mac ? '⌘' : 'Ctrl')
+  let shortcuts = $derived([
+    ['New session', modifier + ' N'],
+    ['Search sessions', modifier + ' K'],
+    ['Open project', modifier + ' O'],
+    ['Toggle sidebar', modifier + ' B'],
+    ['Settings', modifier + ' ,'],
+    ['Send message', modifiedEnter ? modifier + ' Enter' : 'Enter'],
+    ['New line', 'Shift Enter'],
+    ['Stop agent', 'Esc']
+  ])
+
+  onMount(() => {
+    api.workspace().then(data => {
+      workspace = data
+      path = data.projects[0]?.path ?? ''
+    }).catch(e => error = errorText(e))
+    return api.onUpdate((id, update) => {
+      const thread = threads.find(item => item.id === id)
+      if (thread) append(thread, update)
+    })
+  })
+
+  function show(name: Panel) {
+    panel = name
+    query = ''
+  }
+
+  function newSession(nextPath = path) {
+    active = undefined
+    panel = undefined
+    path = nextPath
+    draft = { draft: '', agent: defaultAgent }
+    tick().then(() => composer?.focus())
+  }
+
+  function select(thread: Thread) {
+    panel = undefined
+    active = thread
+    path = thread.project.path
+    tick().then(() => composer?.focus())
+  }
+
+  async function openProject(nextPath = '') {
+    if (!workspace) return
+    try {
+      if (!nextPath) {
+        const selected = await api.openProject()
+        if (!selected) return
+        if (!workspace.projects.some(p => p.path === selected.path)) workspace.projects.push(selected)
+        nextPath = selected.path
+      }
+      panel = undefined
+      if (active) newSession(nextPath)
+      else path = nextPath
+    } catch (e) {
+      panel = undefined
+      error = errorText(e)
+    }
+  }
+
+  async function reveal(projectPath: string) {
+    panel = undefined
+    try { await api.revealProject(projectPath) }
+    catch (e) { error = errorText(e) }
+  }
+
+  function confirmClose(thread: Thread) {
+    closing = thread
+    show('Close session')
+  }
+
+  async function send() {
+    const text = current.draft.trim()
+    if (!text || active?.busy || active?.closed) return
+    if (!project) return openProject()
+    if (!active) {
+      threads.unshift({
+        id: crypto.randomUUID(), project, agent: current.agent,
+        title: text.split('\n')[0].slice(0, 90), messages: [], busy: false, closed: false, draft: ''
+      })
+      active = threads[0]
+      draft.draft = ''
+    }
+    const thread = active
+    thread.draft = ''
+    thread.busy = true
+    append(thread, { type: 'user', text })
+    try {
+      await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
+    } catch (e) {
+      append(thread, { type: 'error', text: errorText(e) })
+      if (!thread.draft) thread.draft = text
+    } finally {
+      thread.busy = false
+    }
+  }
+
+  async function closeSession() {
+    if (!closing) return
+    const id = closing.id
+    await api.closeSession(id)
+    threads = threads.filter(t => t.id !== id)
+    if (active?.id === id) newSession()
+    panel = undefined
+    closing = undefined
+  }
+
+  function keyboard(event: KeyboardEvent) {
+    if (!workspace || event.isComposing) return
+    if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
+    if (event.key === 'Escape' && active?.busy) void api.cancel(active.id)
+    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+    switch (event.key.toLowerCase()) {
+      case 'n': newSession(); break
+      case 'k': show('Search'); break
+      case 'o': void openProject(); break
+      case 'b': sidebar = !sidebar; break
+      case ',': show('Settings'); break
+      default: return
+    }
+    event.preventDefault()
+  }
+</script>
+
+<svelte:window onkeydown={keyboard} />
+
+<div class={['shell', { mac }]}>
+  <header>
+    <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
+      title="Toggle sidebar ({modifier}+B)" onclick={() => sidebar = !sidebar}>
+      <img src={nimbus} width="26" height="26" alt="" />Nimbus
+    </button>
+  </header>
+
+  <div class="workspace">
+    {#if workspace && sidebar}
+      <Sidebar {modifier} {running} inSession={!!active} onnew={() => newSession()} ondialog={show} />
+    {/if}
+    <main>
+      {#if workspace}
+        <div class="project-bar">
+          <label class="picker" title={project?.path ?? 'Open project'}>
+            <Folder size={17} /><span class="truncate">{project?.name ?? 'Open project'}</span><ChevronDown size={14} />
+            <select aria-label="Project" value={project?.path ?? '-'} onchange={e => {
+              void openProject(e.currentTarget.value)
+              e.currentTarget.value = project?.path ?? '-'
+            }}>
+              {#if !project}<option value="-" disabled>Choose a project</option>{/if}
+              {#each workspace.projects as item (item.path)}
+                <option value={item.path}>{item.path}</option>
+              {/each}
+              <option value="">Open another project…</option>
+            </select>
+          </label>
+          {#if active}
+            <span class="truncate title" title={active.title}>{active.title}</span>
+            <button class="icon" title={revealLabel} aria-label={revealLabel}
+              onclick={() => project && reveal(project.path)}><FolderOpen size={18} /></button>
+            <button class="icon" title="Close session" aria-label="Close session"
+              onclick={() => active && confirmClose(active)}><X size={17} /></button>
+          {/if}
+        </div>
+      {/if}
+
+      {#if error}
+        <div class="error" role="alert">{error}<button class="icon" aria-label="Dismiss" onclick={() => error = ''}><X size={16} /></button></div>
+      {/if}
+
+      {#if workspace}
+        <div class="stage">
+          {#if active}
+            {#key active.id}<Conversation thread={active} />{/key}
+          {/if}
+          <Composer bind:this={composer} thread={active} {project}
+            available={workspace.available} bind:agent={current.agent} bind:value={current.draft}
+            {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
+            oncancel={() => active && api.cancel(active.id)} />
+        </div>
+      {/if}
+    </main>
+  </div>
+</div>
+
+{#snippet sessionRow(thread: Thread)}
+  <div class="row">
+    <button class="item" title={thread.title} onclick={() => select(thread)} aria-current={active === thread}>
+      {#if thread.busy}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
+      <span class="truncate">{thread.title}</span>
+      {#if panel !== 'Projects'}<small class="truncate">{thread.project.name}</small>{/if}
+    </button>
+    <button class="icon" title="Close session" aria-label="Close session" onclick={() => confirmClose(thread)}><X size={16} /></button>
+  </div>
+{/snippet}
+
+{#if panel && workspace}
+  <Dialog title={panel} onclose={() => panel = undefined}>
+    {#if panel === 'Projects'}
+      <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
+      {#each workspace.projects as item (item.path)}
+        <div class="row project">
+          <button class="item" title={item.path} onclick={() => openProject(item.path)}>
+            <Folder size={17} /><span class="truncate">{item.name}</span>
+            {#if project?.path === item.path}<Check size={15} />{/if}
+          </button>
+          <button class="icon" title={revealLabel} aria-label="{revealLabel} · {item.name}"
+            onclick={() => reveal(item.path)}><FolderOpen size={17} /></button>
+          <button class="icon" aria-label="New session in {item.name}" title="New session in {item.name}"
+            onclick={() => newSession(item.path)}><Plus size={17} /></button>
+        </div>
+        <div class="threads">
+          {#each threads.filter(t => t.project.path === item.path) as thread (thread.id)}
+            {@render sessionRow(thread)}
+          {:else}
+            <small>No sessions yet</small>
+          {/each}
+        </div>
+      {/each}
+    {:else if panel === 'Search' || panel === 'Recent sessions'}
+      {#if panel === 'Search'}
+        <input type="search" aria-label="Search sessions" placeholder="Search sessions and messages…" bind:value={query} />
+      {:else}
+        <p>{running} running</p>
+      {/if}
+      <div class="results">
+        {#each threads.filter(t => !query || t.messages.some(m => m.text.toLowerCase().includes(query.toLowerCase()))) as thread (thread.id)}
+          {@render sessionRow(thread)}
+        {:else}
+          <p>{threads.length ? 'No matching sessions.' : 'Your sessions will appear here after you send a message.'}</p>
+        {/each}
+      </div>
+      {#if panel === 'Search' && !active}
+        <div class="starters">
+          <small>Prompt shortcuts</small>
+          {#each starters.filter(s => s.name.toLowerCase().includes(query.toLowerCase())) as starter (starter.name)}
+            <button class="item" onclick={() => {
+              draft.draft = starter.prompt
+              panel = undefined
+              tick().then(() => composer?.focus())
+            }}>
+              <starter.icon size={16} />{starter.name}
+            </button>
+          {:else}
+            <p>No matching shortcuts.</p>
+          {/each}
+        </div>
+      {/if}
+    {:else if panel === 'Agents'}
+      <p>Local · ACP v1</p>
+      <p>Sign in through each agent’s CLI before starting a session. Availability checks the local launcher only.</p>
+      {#each agentIds as id (id)}
+        <div class="agent">
+          <AgentIcon agent={id} size={22} />
+          <div>{agents[id].name}<code>{agents[id].adapter}</code><code>{agents[id].login}</code></div>
+          <small>{workspace.available[id] ? 'Available' : id === 'antigravity' ? 'Install agy' : 'Install Node.js'}</small>
+        </div>
+      {/each}
+    {:else if panel === 'Settings'}
+      <label class="preference">Default agent
+        <select bind:value={defaultAgent} onchange={e => {
+          localStorage.setItem('default-agent', e.currentTarget.value)
+          if (!active) draft.agent = e.currentTarget.value as AgentId
+        }}>
+          {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
+        </select>
+      </label>
+      <label class="preference">Send message
+        <select bind:value={modifiedEnter} onchange={e => localStorage.setItem('modified-enter', String(e.currentTarget.selectedIndex === 1))}>
+          <option value={false}>Enter</option>
+          <option value={true}>{modifier} + Enter</option>
+        </select>
+      </label>
+      <button class="item" onclick={() => show('Keyboard shortcuts')}><Keyboard size={17} />Keyboard shortcuts</button>
+      <p>Projects and conversations stay open until you close the window. Each agent manages its own history.</p>
+    {:else if panel === 'Keyboard shortcuts'}
+      {#each shortcuts as [name, keys] (name)}
+        <div class="shortcut">{name}<kbd>{keys}</kbd></div>
+      {/each}
+    {:else if panel === 'Close session'}
+      <p>This will stop the agent and remove the conversation from Nimbus.</p>
+      <div class="actions">
+        <button onclick={() => panel = undefined}>Cancel</button>
+        <button onclick={closeSession}>Close session</button>
+      </div>
+    {/if}
+  </Dialog>
+{/if}
+
+<style>
+  .shell { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  header {
+    display: flex;
+    align-items: center;
+    height: 50px;
+    flex: none;
+    padding-left: 21px;
+    border-bottom: 1px solid #26282d;
+    -webkit-app-region: drag;
+  }
+  .mac header { padding-left: 92px; }
+  .brand {
+    gap: 10px;
+    font-size: 17px;
+    font-weight: 550;
+    letter-spacing: -.03em;
+    line-height: 23px;
+    border-radius: 5px;
+  }
+  .brand:hover { color: white; }
+  .workspace { display: flex; flex: 1; min-height: 0; }
+  main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    --content: min(690px, 100% - 40px);
+  }
+  .project-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
+  .project-bar { height: 62px; padding-inline: 18px; gap: 12px; }
+  .picker {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    max-width: 40%;
+    padding-inline: 9px;
+    border-radius: 7px;
+    font-weight: 450;
+    letter-spacing: -.01em;
+  }
+  .picker:hover { background: var(--hover); }
+  .picker:focus-within { outline: 2px solid var(--accent); }
+  .picker select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+  .title { color: var(--muted); border-left: 1px solid var(--edge); padding-left: 20px; margin-right: auto; }
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+  .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
+  .agent, .preference, .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
+  .agent { padding: 13px 0 0; border-top: 1px solid var(--edge); }
+  small { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  code { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; user-select: text; }
+  p { color: var(--muted); font-size: 13px; line-height: 1.6; }
+  kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
+  select { width: 155px; }
+  kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
+  input, .item { width: 100%; }
+  input::placeholder { color: var(--muted); }
+  .results { margin-block: 14px; }
+  .row { display: flex; align-items: center; gap: 3px; }
+  .item { min-width: 0; padding: 10px; border-radius: 8px; gap: 10px; }
+  .item:hover { background: var(--hover); }
+  .item[aria-current="true"] { background: var(--selected); }
+  .item small { max-width: 36%; }
+  .starters, .project { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+  .threads { margin: 0 0 8px 18px; border-left: 1px solid var(--line); padding-left: 10px; }
+  .threads small, .starters small { display: block; padding: 6px 10px; }
+  .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
+  .actions button:last-child { color: #ffb8b8; }
+  @media (max-height: 720px) {
+    .project-bar { height: 50px; }
+  }
+</style>

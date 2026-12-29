@@ -1,0 +1,33 @@
+# Contributing to Nimbus
+
+Bug reports, documentation fixes and focused pull requests are welcome. The project license is still undecided. For changes to agent support or how sessions work, open an issue first so we can discuss the behavior.
+
+## Report a problem
+
+Search [existing issues](https://github.com/kilwizac/nimbus/issues) for the same symptoms. Include the operating system, Nimbus commit, Node.js and pnpm versions, and the steps that reproduce the problem. For agent issues, mention the agent and whether the problem happens before or after sending a prompt.
+
+Use an example project and a synthetic prompt. Remove personal paths, private code, credentials and conversation history from screenshots and logs. Follow the [security policy](SECURITY.md) for sensitive reports.
+
+## Make a change
+
+Follow the [local setup instructions](README.md#run-locally). Use the pnpm version in `package.json` and keep `pnpm-lock.yaml` in sync with dependency changes.
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main/index.ts` | Electron window, project selection, IPC validation and permission dialogs |
+| `src/main/agents.ts` and `session.ts` | Launcher discovery, agent processes and ACP sessions |
+| `src/shared/bridge.ts` | Types shared by the main process and renderer |
+| `src/preload/index.ts` | Methods exposed to the renderer as `window.nimbus` |
+| `src/renderer/src/` | Svelte components, styles and conversation state |
+| `tests/` | Playwright desktop tests and the local ACP agent |
+
+Run `pnpm dev` while editing the renderer. Restart it after changing the main process or preload. Keep filesystem and process access in the main process. When adding a bridge method, update the shared types, expose only the operation needed and validate its arguments in the main process.
+
+## Verify the change
+
+- Run `pnpm check` for a quick TypeScript and Svelte check.
+- Run `pnpm test` for the full check, production build and Electron tests. Close `pnpm dev` first because both commands write to `out/`. On headless Linux, use `xvfb-run -a pnpm test` with Xvfb and the Electron runtime libraries installed.
+- Cover changed behavior in `tests/desktop.spec.ts`. The tests use temporary profiles. Extend `tests/agent.mjs` to simulate agent responses without credentials or network calls.
+- For interface changes, check the minimum window size of 780 × 600, keyboard navigation and long prompts.
+
+In the pull request, describe the problem and the user-visible change. List the tests and platforms you tried. Include a redacted screenshot when it helps explain a visual change.

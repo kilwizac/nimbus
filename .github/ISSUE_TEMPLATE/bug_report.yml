@@ -1,0 +1,32 @@
+name: Bug report
+description: Report unexpected behavior in Nimbus.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Report security issues privately](https://github.com/kilwizac/nimbus/security/advisories/new).
+        Remove private paths, prompts, code and credentials from all examples and attachments.
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: Start with a new window and an example project. Mention when you select an agent or send a prompt.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected and actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Environment
+      description: Include your OS, Nimbus commit, Node.js and pnpm versions, and the agent and CLI version if applicable.
+      placeholder: |
+        OS
+        Nimbus (git rev-parse --short HEAD)
+        Node.js (node --version)
+        pnpm (pnpm --version)
+        Agent
+    validations:
+      required: true
