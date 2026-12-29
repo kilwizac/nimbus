@@ -1,14 +1,16 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Square, Terminal } from '@lucide/svelte'
-  import { agentIds, chatAvailable, type AgentId, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
+  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Shield, Square, Terminal } from '@lucide/svelte'
+  import { agentIds, chatAvailable, type AgentId, type Command, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ProjectPicker from './ProjectPicker.svelte'
   import blueHour from './blue-hour.png'
 
+  const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
+
   let {
-    thread, project, projects, launcher, agent, settings, configuring, configure, onagent, value = $bindable(),
+    thread, project, projects, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     thread?: Thread
@@ -17,6 +19,7 @@
     launcher: LauncherInfo
     agent: AgentId
     settings?: Settings
+    commands?: Command[]
     configuring: boolean
     configure: (change?: Configuration['change']) => Promise<void>
     onagent: (agent: AgentId) => void
@@ -33,17 +36,26 @@
   let input = $state<HTMLTextAreaElement>()
   let error = $state('')
   let picker = $state<Setting>()
+  let browseCommands = $state(false)
   let box = $state<HTMLDivElement>()
   let providers = $derived((thread ? [agent] : agentIds).map(id => ({
     id, active: agent === id, name: agents[id].name
   })))
   let choices = $derived(picker && settings?.[picker])
+  let mode = $derived(selected('mode') ?? (settings ? 'Mode unknown' : 'Permissions'))
+  let matches = $derived.by(() => {
+    if (!browseCommands || picker || !/^\/\S*$/.test(value)) return []
+    const prefix = value.slice(1).toLowerCase()
+    return commands.filter(command => command.name.toLowerCase().startsWith(prefix))
+  })
   // A session with settings already has a running adapter, even after a rescan.
   let available = $derived(!!settings || chatAvailable(launcher))
   let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
+  let showCommands = $derived(available && browseCommands && !picker && (value === '/' || matches.length > 0))
 
   export function focus() {
     picker = undefined
+    browseCommands = false
     input?.focus()
   }
 
@@ -54,6 +66,7 @@
 
   async function toggle(key: Setting) {
     error = ''
+    browseCommands = false
     if (picker === key) {
       picker = undefined
       return
@@ -65,11 +78,38 @@
       await tick()
       if (picker === key) {
         box?.scrollIntoView({ block: 'nearest' })
-        box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+        if (key !== 'mode') {
+          box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+        }
       }
     } catch (e) {
       picker = undefined
       error = errorText(e)
+    }
+  }
+
+  async function loadCommands() {
+    if (!project) return onproject()
+    error = ''
+    try {
+      await configure()
+      input?.focus()
+    } catch (e) {
+      browseCommands = false
+      error = errorText(e)
+    }
+  }
+
+  function commandKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    const button = event.currentTarget
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const next = event.key === 'ArrowDown' ? button.nextElementSibling : button.previousElementSibling
+      if (next instanceof HTMLButtonElement) next.focus()
+      else input?.focus()
+    } else if (event.key === 'Escape') {
+      event.stopPropagation()
+      focus()
     }
   }
 
@@ -85,7 +125,20 @@
   }
 
   function handleKey(event: KeyboardEvent) {
-    if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
+    if (event.isComposing || event.shiftKey) return
+    if (showCommands && event.key === 'Escape') {
+      event.stopPropagation()
+      browseCommands = false
+      return
+    }
+    if (showCommands && event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) {
+      const first = box?.querySelector<HTMLButtonElement>('.commands button')
+      if (!first) return
+      event.preventDefault()
+      first.focus()
+      return
+    }
+    if (event.key !== 'Enter') return
     if (modifiedEnter && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
     if (canSend) onsend()
@@ -108,7 +161,12 @@
 </script>
 
 <svelte:window
-  onpointerdown={event => { if (!box?.contains(event.target as Node)) picker = undefined }}
+  onpointerdown={event => {
+    if (!box?.contains(event.target as Node)) {
+      picker = undefined
+      browseCommands = false
+    }
+  }}
   onkeydown={event => {
     if (picker && event.key === 'Escape') {
       picker = undefined
@@ -131,13 +189,37 @@
         bind:this={input}
         bind:value
         onkeydown={handleKey}
+        oninput={event => browseCommands = event.currentTarget.value.startsWith('/')}
         onfocus={() => picker = undefined}
         rows="2"
         maxlength="100000"
-        placeholder={thread ? 'Send a follow-up…' : 'Describe a task…'}
+        placeholder={(thread ? 'Send a follow-up…' : 'Describe a task…') + (commands.length ? ' Type / for commands' : '')}
         aria-label="Message"
         spellcheck="false"
       ></textarea>
+      {#if showCommands}
+        <div class="options commands" role="group" aria-label="Slash commands">
+          {#if configuring}
+            <p role="status">Loading {agents[agent].name} commands…</p>
+          {:else if !settings}
+            <button onclick={loadCommands} onkeydown={commandKey}>Load slash commands</button>
+          {:else}
+            {#each matches as command, i (command.name)}
+              <button aria-label={'/' + command.name} aria-describedby={command.description ? 'command-' + i : undefined}
+                onkeydown={commandKey} onclick={() => {
+                  value = '/' + command.name + ' '
+                  focus()
+                }}>
+                <span>/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}
+                  {#if command.description}<small id={'command-' + i}>{command.description}</small>{/if}
+                </span>
+              </button>
+            {:else}
+              <p role="status">{agents[agent].name} hasn’t provided any slash commands.</p>
+            {/each}
+          {/if}
+        </div>
+      {/if}
       <div class="toolbar">
         <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
           <Paperclip size={18} />
@@ -162,12 +244,21 @@
         </div>
         <ProjectPicker {project} {projects} {onproject} inThread={!!thread} onfocusin={() => picker = undefined} />
         {#if available && (!settings || settings.thought_level)}
-          <div class="divider"></div>
           <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
             disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
             onclick={() => toggle('thought_level')}>
             <ChartNoAxesColumn size={16} />
             <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
+            <ChevronDown size={14} />
+          </button>
+        {/if}
+        {#if available}
+          <button class="mode" title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
+            aria-label="Permission mode" aria-describedby="current-mode"
+            disabled={thread?.busy || configuring} aria-expanded={picker === 'mode'}
+            onclick={() => toggle('mode')}>
+            <Shield size={16} />
+            <span class="truncate" id="current-mode">{mode}</span>
             <ChevronDown size={14} />
           </button>
         {/if}
@@ -182,17 +273,28 @@
         {/if}
       </div>
       {#if picker}
-        <div class="options" role="group" aria-label={picker === 'model' ? 'Available models' : 'Effort levels'}>
+        <div class="options" role="group" aria-label={groups[picker]}>
           {#if configuring}
             <p role="status">Loading {agents[agent].name} settings…</p>
           {:else if choices?.options.length}
-            {#each choices.options as item (item.value)}
+            {#if picker === 'mode'}
+              <p>Some modes let {agents[agent].name} run tools without asking you.</p>
+            {/if}
+            {#each choices.options as item, i (item.value)}
+              {const description = $derived(picker === 'mode' && item.description)}
               <button aria-pressed={item.value === choices.current}
+                aria-label={item.name} aria-describedby={description ? 'mode-' + i : undefined}
                 onclick={() => picker && choose(picker, item.value)}>
-                {item.name}
+                {#if description}
+                  <span>{item.name}<small id={'mode-' + i}>{description}</small></span>
+                {:else}
+                  {item.name}
+                {/if}
                 {#if item.value === choices.current}<Check size={17} />{/if}
               </button>
             {/each}
+          {:else if picker === 'mode'}
+            <p role="status">{agents[agent].name} doesn’t offer permission controls for this session. It may run tools without asking you.</p>
           {:else}
             <p role="status">{agents[agent].name} doesn’t offer {picker === 'model' ? 'model selection' : 'effort levels'} for this session.</p>
           {/if}
@@ -275,7 +377,7 @@
   .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
-  .toolbar { margin-top: 8px; gap: 14px; }
+  .toolbar { margin-top: 8px; gap: 10px; }
   .toolbar .icon { color: #cdd2d9; margin-left: -4px; }
   .send {
     flex: none;
@@ -290,7 +392,7 @@
   .send:hover:enabled { background: var(--accent); }
   .send:disabled { cursor: default; }
   .agents {
-    min-width: 0;
+    min-width: 112px;
     margin-right: auto;
     padding: 3px;
     gap: 1px;
@@ -298,22 +400,24 @@
     border: 1px solid #36393e;
     border-radius: 22px;
   }
-  .agents button { flex: none; height: 32px; padding-inline: 9px; border-radius: 20px; gap: 7px; }
+  .welcome .agents { min-width: 200px; }
+  .agents button { flex: none; height: 32px; padding-inline: 7px; border-radius: 20px; gap: 6px; }
   .agents [aria-pressed="true"] {
-    flex: initial;
+    flex: auto;
     min-width: 0;
-    padding-inline: 12px;
+    padding-inline: 10px;
     font-weight: 500;
     background: #32353b;
     border: 1px solid #42454b;
   }
   .agents .truncate { max-width: 186px; }
-  .divider { flex: none; width: 1px; height: 16px; margin-left: -6px; background: #454952; }
-  .effort { flex: none; max-width: 130px; height: 32px; gap: 6px; border-radius: 8px; }
+  .effort, .mode { height: 32px; gap: 6px; border-radius: 8px; }
+  .effort { min-width: 92px; max-width: 118px; }
+  .mode { flex: none; max-width: 172px; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
   .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
-  .agents button:hover:enabled, .effort:hover:enabled, .options button:hover { background: #ffffff14; }
+  .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled, .options button:hover { background: #ffffff14; }
   .options {
     margin-top: 14px;
     padding-top: 12px;
@@ -330,11 +434,14 @@
     justify-content: space-between;
     border-radius: 10px;
     text-align: left;
+    overflow-wrap: anywhere;
   }
   .options button + button { margin-top: 4px; }
   .options [aria-pressed="true"] { background: #373e43; font-weight: 500; }
   .options :global(svg) { color: #a4e2dc; }
   .options p { color: var(--muted); padding: 8px 12px; }
+  .options small, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
+  .options small { display: block; margin-top: 2px; }
   .error { font-size: 13px; color: #ffb8a5; padding-top: 12px; }
   .error button { color: var(--accent); display: inline; }
   .closed { gap: 12px; justify-content: center; color: var(--muted); }

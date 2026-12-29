@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
-import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import { agentIds, agents, type AgentId, type SessionKey, type Project, type Workspace } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
@@ -17,30 +16,6 @@ const sessionSchema = z.object({
 const promptSchema = sessionSchema.extend({
   text: z.string().trim().min(1).max(100_000)
 })
-
-async function askPermission(
-  window: BrowserWindow, source: string, request: RequestPermissionRequest
-): Promise<RequestPermissionResponse> {
-  const allow = request.options.find(option => option.kind === 'allow_once')
-  const deny = request.options.find(option => option.kind === 'reject_once')
-  const { title, rawInput, locations } = request.toolCall
-  const detail = JSON.stringify(rawInput ?? locations, null, 2) ?? ''
-  const canApprove = allow && detail.length <= 4000
-  const { response } = await dialog.showMessageBox(window, {
-    type: 'question',
-    title: 'Permission requested',
-    message: source + ' • ' + (title ?? 'Run a tool?'),
-    detail: detail.length > 4000 ? 'The request is too large to preview safely.' : detail,
-    buttons: canApprove ? ['Deny', 'Allow once'] : ['Deny'],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true
-  })
-  const choice = response === 1 ? allow : deny
-  return { outcome: choice
-    ? { outcome: 'selected', optionId: choice.optionId }
-    : { outcome: 'cancelled' } }
-}
 
 function setupBridge(window: BrowserWindow) {
   const sessions = new Map<string, Session>()
@@ -186,8 +161,8 @@ function setupBridge(window: BrowserWindow) {
       const launch = getLaunch(agent)
       if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
       session = new Session(agent, project, launch, () => trustProject(project), update => {
-        if (!window.isDestroyed() && sessions.has(id)) window.webContents.send('session:update', id, update)
-      }, request => askPermission(window, agent + ' in ' + project, request))
+        if (!window.isDestroyed() && sessions.get(id) === session) window.webContents.send('session:update', id, update)
+      })
       sessions.set(id, session)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
@@ -195,7 +170,7 @@ function setupBridge(window: BrowserWindow) {
   }
 
   const configuration = sessionSchema.extend({
-    change: z.object({ setting: z.enum(['model', 'thought_level']), value: z.string() }).optional()
+    change: z.object({ setting: z.enum(['model', 'thought_level', 'mode']), value: z.string() }).optional()
   })
   handle('session:configure', async (value: unknown) => {
     const request = configuration.parse(value)
@@ -203,7 +178,17 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('session:prompt', async (value: unknown) => {
     const request = promptSchema.parse(value)
-    await getSession(request).prompt(request.text)
+    return getSession(request).prompt(request.text)
+  })
+  const answer = z.union([
+    z.strictObject({ optionId: z.string() }),
+    z.strictObject({ answers: z.record(z.string(), z.union([z.string(), z.boolean(), z.number(), z.array(z.string())])) }),
+    z.null()
+  ])
+  handle('session:answer', (id: unknown, requestId: unknown, value: unknown) => {
+    const session = sessions.get(z.uuid().parse(id))
+    if (!session) throw new Error('Session unavailable.')
+    session.answer(z.uuid().parse(requestId), answer.parse(value))
   })
   handle('session:cancel', (id: unknown) => sessions.get(z.uuid().parse(id))?.cancel())
   handle('session:close', (id: unknown) => {

@@ -50,13 +50,14 @@
       {#each threads as thread, i (thread.id)}
         {const current = $derived(active === thread)}
         {const shortcut = $derived(i < 9 ? ' (' + modifier + '+' + (i + 1) + ')' : '')}
-        {const name = $derived(thread.title + ' · ' + thread.project.name + (thread.busy ? ' · Running' : ''))}
+        {const name = $derived(thread.title + ' · ' + thread.project.name +
+          (thread.reviews?.length ? ' · Needs review' : thread.busy ? ' · Running' : ''))}
         <div class="slot" {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
           <button class={['thread', { current, highlighted: navigation?.thread === thread }]}
             aria-label={name} aria-current={current} title={name + shortcut}
             aria-keyshortcuts={i < 9 ? (modifier === '⌘' ? 'Meta+' : 'Control+') + (i + 1) : undefined}
             onclick={() => onselect(thread)}>
-            <span class={['mark', { busy: thread.busy }]}>
+            <span class={['mark', { busy: thread.busy, waiting: thread.reviews?.length }]}>
               {#if thread.terminal}
                 <Terminal size={18} />
               {:else}
@@ -164,6 +165,7 @@
     background: var(--accent);
   }
   .current { background: #2b3344; }
+  .waiting::after { background: #f6c676; width: 8px; height: 8px; }
   .current .busy::after { border-color: #2b3344; }
   .highlighted {
     anchor-name: --thread;

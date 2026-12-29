@@ -1,3 +1,8 @@
+import type {
+  ElicitationContentValue, PermissionOption, PlanUpdateContent, ToolCallUpdate, ToolCallStatus, UsageUpdate
+} from '@agentclientprotocol/sdk'
+import type { Form } from './forms'
+
 export const agentIds = ['codex', 'claude', 'antigravity'] as const
 export type AgentId = (typeof agentIds)[number]
 export type AccountState = 'signed-in' | 'api-key' | 'cloud' | 'setup' | 'unknown' | 'not-required' | 'failed'
@@ -65,10 +70,10 @@ export interface SessionKey {
 
 export interface Choice {
   current: string
-  options: { value: string; name: string }[]
+  options: { value: string; name: string; description?: string }[]
 }
 
-export type Setting = 'model' | 'thought_level'
+export type Setting = 'model' | 'thought_level' | 'mode'
 export type Settings = Partial<Record<Setting, Choice>>
 export interface Configuration extends SessionKey {
   change?: { setting: Setting; value: string }
@@ -78,11 +83,30 @@ export interface Prompt extends SessionKey {
   text: string
 }
 
+export interface Command {
+  name: string
+  description: string
+  hint?: string
+}
+
+export type Tool = Omit<ToolCallUpdate, 'status'> & { status?: ToolCallStatus | 'cancelled' }
+export type Usage = Pick<UsageUpdate, 'size' | 'used' | 'cost'>
+export type Review =
+  | { kind: 'permission'; tool: Tool; options: PermissionOption[]; missingEdit: boolean }
+  | { kind: 'form'; message: string; form: Form }
+export type Answer = { optionId: string } | { answers: Record<string, ElicitationContentValue> } | null
+
 export type SessionUpdate =
   | { type: 'settings'; settings: Settings }
   | { type: 'closed' }
-  | { type: 'text'; text: string }
-  | { type: 'tool'; id: string; title?: string; status?: string }
+  | { type: 'review'; id: string; review: Review }
+  | { type: 'dismiss'; id: string }
+  | { type: 'text' | 'thought'; text: string; messageId?: string }
+  | { type: 'tool'; tool: Tool }
+  | { type: 'plan'; plan: PlanUpdateContent }
+  | { type: 'removePlan'; planId: string }
+  | { type: 'usage'; usage: Usage }
+  | { type: 'commands'; commands: Command[] }
   | { type: 'status'; text: string }
   | { type: 'error'; text: string }
 
@@ -101,7 +125,8 @@ export interface Nimbus {
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
   configure(request: Configuration): Promise<Settings>
-  prompt(request: Prompt): Promise<void>
+  prompt(request: Prompt): Promise<void | 'unsent'>
+  answer(id: string, requestId: string, answer: Answer): Promise<void>
   cancel(id: string): Promise<void>
   closeSession(id: string): Promise<void>
   onUpdate(callback: (id: string, update: SessionUpdate) => void): () => void

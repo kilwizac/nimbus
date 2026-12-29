@@ -34,7 +34,7 @@ ACP chats can use bundled versions of Codex and Claude when a local CLI is missi
 
 This integration is for local use. [OpenAI excludes commercial and hosted services from App Server authentication](https://learn.chatgpt.com/docs/app-server#auth-endpoints). Before distributing a product that runs Claude Code, review [Anthropic's commercial terms and conditions for hosting the CLI](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
 
-**Only open projects you trust.** An agent runs under your user account and can access files outside the project. It may send prompts or code to its provider and act without asking if its settings allow it. Nimbus defaults to **Deny** for ACP permission requests. In the terminal, Claude Code handles approvals directly. See [Security](SECURITY.md) for details.
+**Only open projects you trust.** An agent runs under your user account and can access files outside the project. It may send prompts or code to its provider. Check **Permissions** in the composer before sending a prompt. Nimbus keeps the agent's starting mode, which may let it act without asking. In the terminal, Claude Code handles approvals directly. See [Security](SECURITY.md) for details.
 
 ## Start a session
 
@@ -43,9 +43,19 @@ This integration is for local use. [OpenAI excludes commercial and hosted servic
 3. In chat, send with **Enter** and interrupt with **Esc**. The paperclip inserts project-relative file names as text. In the terminal, interact directly with Claude Code.
 4. Press **Ctrl+N** to start another session. **Recent sessions** lists chats and terminals. **Ctrl+K** searches chat messages only. **Ctrl+B** toggles the sidebar.
 
+## Review agent activity
+
+Opening **Permissions** starts the agent after folder trust. The shield then shows the current mode when the agent reports one. Read the available modes before choosing one. Codex can start in **Auto review** and Claude can start in **Auto**.
+
+When an agent asks for approval, review the folder, file changes and inputs in the card above the composer. Scroll to inspect long requests. The agent supplies the options and their scope. Choose the rejection option if unsure, or press **Esc** to stop the turn. You can switch threads while a request is pending.
+
+Expand tool calls to inspect output and diffs. Agents can also send questions, plans, notices and reasoning. Type `/` for available commands. The session header shows the latest context usage and cumulative cost reported by the agent, when available.
+
+If an agent disconnects or fails to stop within five seconds, Nimbus tries to resume the original session on the next message when the agent supports it. Nimbus never resends the interrupted prompt. If the permission mode changes on resume, review the mode before sending again.
+
 ## Switch threads
 
-The sidebar shows open threads in creation order. Click an icon to open a thread. A blue dot means the agent is working.
+The sidebar shows open threads in creation order. Click an icon to open a thread. A blue dot means the agent is working. An amber dot means it needs your response.
 
 | Shortcut | Action |
 | --- | --- |

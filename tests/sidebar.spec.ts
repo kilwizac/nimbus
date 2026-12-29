@@ -27,7 +27,7 @@ test('compact sidebar previews, cycles and jumps without disturbing the open thr
       ipcMain.handle('session:prompt', ({ sender }, { id, text }: Prompt) => {
         sender.send('session:update', id, { type: 'text', text: 'Reply to ' + text })
         if (text === 'First') {
-          sender.send('session:update', id, { type: 'tool', id: 't', title: 'Checking files', status: 'in_progress' })
+          sender.send('session:update', id, { type: 'tool', tool: { toolCallId: 't', title: 'Checking files', status: 'in_progress' } })
           return new Promise<void>(resolve => { finish = resolve })
         }
       })

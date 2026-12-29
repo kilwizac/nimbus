@@ -6,7 +6,8 @@
   let { thread }: { thread: Thread } = $props()
   let reply = $derived(thread.messages.findLast(m => m.type === 'text' || m.type === 'error'))
   let tool = $derived(thread.messages.findLast(m => m.type === 'tool' || m.type === 'user'))
-  let activity = $derived(tool?.type === 'tool' && tool.status !== 'completed' ? tool.text : 'Working…')
+  let activity = $derived(thread.reviews?.length ? 'Waiting for your response' :
+    tool?.type === 'tool' && tool.tool?.status !== 'completed' ? tool.text : 'Working…')
 </script>
 
 <div class="preview" role="status">

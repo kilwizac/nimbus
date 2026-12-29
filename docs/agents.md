@@ -8,8 +8,8 @@ Run [Nimbus locally](../README.md#run-locally) under your own OS account. Each C
 
 1. Open **Settings → Agents** to see which launchers Nimbus found. Choose **Check CLIs** to check local chat compatibility. Expand an agent to see setup help and run **Check account** for ACP chat credentials. Both checks run outside your project. Model access, quota, billing and project settings can still vary.
 2. Follow the setup below for the agent you want. After installing or updating a CLI, choose **Check CLIs** again. If you changed `PATH` or another environment variable, restart Nimbus from a fresh terminal with those settings.
-3. Open a project and select the agent in the composer. Review the folder before trusting it. Opening the model picker can start a session even before your first prompt.
-4. Choose a model if the agent offers one, or keep its default. Review tool requests and deny anything unexpected. Project hooks and existing CLI permissions can allow commands without a prompt. Agents can read files outside the project and send code to their provider. See [Security](../SECURITY.md).
+3. Open a project and select the agent in the composer. Review the folder before trusting it. Opening a picker for permissions, model or effort, or loading slash commands, can start a session before your first prompt.
+4. Check the agent's mode under **Permissions**. Choose a model if the agent offers one, or keep its default. Review tool requests and deny anything unexpected. Project hooks and existing CLI permissions can allow commands without a prompt. Agents can read files outside the project and send code to their provider. See [Security](../SECURITY.md).
 
 If sign-in is required, finish it in **Settings → Agents** or through the CLI, then retry. Nimbus never resends a prompt automatically. If the conversation has ended, start a new session. Close existing sessions before changing accounts. Signing in through Nimbus can also change the account used in your terminal.
 
@@ -48,6 +48,8 @@ Choose one method before starting Nimbus.
 Check `claude auth status --text` and **Check account** before sending a prompt. Among these options, an enabled cloud provider normally takes priority, followed by `ANTHROPIC_API_KEY` and then `apiKeyHelper`. Review [credential precedence and managed settings](https://code.claude.com/docs/en/authentication#authentication-precedence) if the wrong account is active.
 
 For chat, Nimbus uses the [adapter's subscription guard](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md#auth-source-display) and checks `claude auth status --json` before starting a session and before sending each prompt. It requires a recognized API key source or cloud provider. It excludes subscription logins, setup tokens, bearer overrides and unrecognized credentials.
+
+If the CLI fails or its status is unreadable, Nimbus blocks the prompt. You can retry in the same chat. If the CLI reports that you are signed out or using unsupported credentials, an existing chat ends. Fix the account and start a new session.
 
 ## Antigravity (Gemini)
 

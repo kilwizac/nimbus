@@ -22,6 +22,7 @@ const nimbus: Nimbus = {
   pickFiles: (project) => ipcRenderer.invoke('project:files', project),
   configure: request => ipcRenderer.invoke('session:configure', request),
   prompt: (request) => ipcRenderer.invoke('session:prompt', request),
+  answer: (id, requestId, answer) => ipcRenderer.invoke('session:answer', id, requestId, answer),
   cancel: (id) => ipcRenderer.invoke('session:cancel', id),
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
   onUpdate(callback) {

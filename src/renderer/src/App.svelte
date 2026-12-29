@@ -13,6 +13,7 @@
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
+  import ReviewCard from './ReviewCard.svelte'
   import Sidebar from './Sidebar.svelte'
 
   type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Keyboard shortcuts' | 'Close session'
@@ -76,7 +77,7 @@
       const thread = threads.find(item => item.id === id)
       if (thread) append(thread, update)
       else if (draft.id === id && update.type === 'closed') resetDraft(draft.agent)
-      else if (draft.id === id && update.type === 'settings') draft.settings = update.settings
+      else if (draft.id === id) append(draft, update)
     })
   })
 
@@ -187,8 +188,8 @@
     if (!project) return openProject()
     if (!active) {
       threads.unshift({
-        id: draft.id, project, agent: draft.agent, settings: draft.settings,
-        title: text.split('\n')[0].slice(0, 90), messages: [], busy: false, closed: false, draft: ''
+        id: draft.id, project, agent: draft.agent, settings: draft.settings, commands: draft.commands, usage: draft.usage,
+        title: text.split('\n')[0].slice(0, 90), messages: draft.notices ?? [], busy: false, closed: false, draft: ''
       })
       active = threads[0]
       tick().then(() => composer?.focus())
@@ -199,7 +200,8 @@
     thread.busy = true
     append(thread, { type: 'user', text })
     try {
-      await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
+      const result = await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
+      if (result === 'unsent' && !thread.draft) thread.draft = text
     } catch (e) {
       append(thread, { type: 'error', text: errorText(e) })
       if (!thread.draft) thread.draft = text
@@ -301,6 +303,15 @@
       {#if active}
         <div class="session-bar">
           <span class="truncate title" title={active.title}>{active.title}</span>
+          {#if active.usage}
+            {const usage = $derived(active.usage)}
+            <span class="usage" title="Latest context and cost reported by the agent">
+              {#if usage.cost}
+                <strong>{usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {usage.cost.currency}</strong>
+              {/if}
+              {#if usage.size > 0}Context {usage.used.toLocaleString()} / {usage.size.toLocaleString()}{/if}
+            </span>
+          {/if}
           <button class="icon" title={revealLabel} aria-label={revealLabel}
             onclick={() => active && reveal(active.project.path)}><FolderOpen size={18} /></button>
           <button class="icon" title="Close session" aria-label="Close session"
@@ -321,10 +332,19 @@
           {#if !active?.terminal}
             {#if active}
               {#key active.id}<Conversation thread={active} />{/key}
+              {#if active.reviews?.length}
+                {#key active.reviews[0].id}
+                  <ReviewCard thread={active} request={active.reviews[0]} />
+                {/key}
+              {/if}
+            {:else if draft.notices?.length}
+              <div class="notices" role="status">
+                {#each draft.notices as notice (notice.id)}<p>{notice.text}</p>{/each}
+              </div>
             {/if}
             {#key current.id}
               <Composer bind:this={composer} thread={active} {project} projects={workspace.projects}
-                settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
+                settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
                 launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
                 onterminal={workspace.claudeTerminal ? openTerminal : undefined}
                 onsetup={() => show('Settings', current.agent)}
@@ -476,6 +496,9 @@
   .session-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
   .session-bar { height: 62px; padding-inline: 18px; gap: 12px; }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
+  .usage { display: flex; gap: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .usage strong { font-weight: 550; color: var(--text); }
+  .notices { width: var(--content); margin: 14px auto 0; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
   .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

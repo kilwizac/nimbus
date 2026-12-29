@@ -33,8 +33,7 @@ function peer(...replies: (object | 'pending')[]) {
       runAccountAction(agent, action, launch, cwd, cancel.signal),
     async session(agent: AgentId, run: (session: Session, updates: SessionUpdate[]) => Promise<void>) {
       const updates: SessionUpdate[] = []
-      const session = new Session(agent, cwd, launch, async () => true,
-        update => updates.push(update), async () => ({ outcome: { outcome: 'cancelled' } }))
+      const session = new Session(agent, cwd, launch, async () => true, update => updates.push(update))
       try { await run(session, updates) } finally { session.close() }
     }
   }
@@ -117,6 +116,40 @@ test('Claude distinguishes malformed or failed checks from an explicit signed-ou
   for (const expected of ['unknown', 'unknown', 'unknown', 'failed', 'setup']) {
     expect(await agent.run('claude', 'check')).toBe(expected)
   }
+})
+
+test('Claude allows retry after an inconclusive startup billing check', async () => {
+  const agent = peer(ready, { stdout: 'private CLI output' }, ready, apiKey, created, apiKey, done)
+  await agent.session('claude', async (session, updates) => {
+    await expect(session.prompt('blocked')).rejects.toThrow(/^Could not verify Claude billing\..*try again\.$/)
+    expect(agent.calls()).toEqual(['initialize', 'cli-status'])
+    await session.prompt('retry')
+    expect(updates).not.toContainEqual({ type: 'closed' })
+  })
+  expect(agent.calls()).toEqual([
+    'initialize', 'cli-status', 'initialize', 'cli-status', 'session/new', 'cli-status', 'session/prompt'
+  ])
+})
+
+test('Claude blocks prompts on failed or unreadable billing checks and retries in the same chat', async () => {
+  const agent = peer(ready, apiKey, created, apiKey, done,
+    { ...apiKey, exitCode: 2 }, { stdout: 'private CLI output' }, apiKey, done)
+  await agent.session('claude', async (session, updates) => {
+    await session.prompt('one')
+    for (const prompt of ['CLI error', 'unreadable status']) {
+      expect(await session.prompt(prompt)).toBe('unsent')
+      expect(updates.at(-1)).toEqual({
+        type: 'error', text: 'Could not verify Claude billing. No prompt was sent. Check the Claude CLI and try again.'
+      })
+    }
+    expect(updates).not.toContainEqual({ type: 'closed' })
+    await session.prompt('retry')
+    expect(updates.filter(update => update.type === 'error')).toHaveLength(2)
+  })
+  expect(agent.calls()).toEqual([
+    'initialize', 'cli-status', 'session/new', 'cli-status', 'session/prompt',
+    'cli-status', 'cli-status', 'cli-status', 'session/prompt'
+  ])
 })
 
 for (const [source, status] of Object.entries({

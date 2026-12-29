@@ -56,9 +56,18 @@ async function claudeBilling(launch: Launch, cwd: string, signal: AbortSignal): 
   }
 }
 
+export class BillingCheckError extends Error {
+  constructor() {
+    super('Could not verify Claude billing. No prompt was sent. Check the Claude CLI and try again.')
+  }
+}
+
 export async function requireClaudeBilling(launch: Launch, cwd: string, signal: AbortSignal) {
   const state = await claudeBilling(launch, cwd, signal)
-  if (state !== 'api-key' && state !== 'cloud') throw RequestError.authRequired()
+  if (state === 'api-key' || state === 'cloud') return
+  if (state === 'setup') throw RequestError.authRequired()
+  // A failed check blocks this request without invalidating the current session.
+  throw new BillingCheckError()
 }
 
 function checkAntigravity(launch: Launch, cwd: string, signal: AbortSignal) {

@@ -1,20 +1,28 @@
 <script lang="ts">
   import { Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
   import AgentIcon from './AgentIcon.svelte'
+  import Markdown from './Markdown.svelte'
+  import ToolDetails from './ToolDetails.svelte'
   import { agents, type Thread } from './workspace'
 
   let { thread }: { thread: Thread } = $props()
   function watchSize(content: HTMLElement) {
     const log = content.parentElement!
     let follow = true
+    let previous = 0
     function onscroll() {
-      follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60
+      // More chunks can arrive between our scroll and its event. Only a
+      // backwards scroll should turn off following the latest reply.
+      if (log.scrollHeight - log.scrollTop - log.clientHeight < 60) follow = true
+      else if (log.scrollTop < previous) follow = false
+      previous = log.scrollTop
     }
     log.addEventListener('scroll', onscroll)
     const observer = new ResizeObserver(() => {
       if (follow) log.scrollTop = log.scrollHeight
     })
     observer.observe(content)
+    observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
       observer.disconnect()
@@ -30,33 +38,64 @@
       {:else if message.type === 'text'}
         <div class="response">
           <div class="author"><AgentIcon agent={thread.agent} size={19} />{agents[thread.agent].name}</div>
-          <p>{message.text}</p>
+          <Markdown text={message.text} />
         </div>
+      {:else if message.type === 'thought'}
+        <details bind:open={message.expanded}>
+          <summary>Reasoning</summary>
+          {#if message.expanded}<Markdown text={message.text} />{/if}
+        </details>
+      {:else if message.plan}
+        <section aria-label="Plan">
+          <strong>Plan</strong>
+          {#if message.plan.type === 'markdown'}
+            <Markdown text={message.plan.content} />
+          {:else}
+            {#each message.plan.entries as entry (entry)}
+              <div class="step">
+                <span>{entry.content}</span>
+                <small>{entry.status.replaceAll('_', ' ')}</small>
+              </div>
+            {/each}
+          {/if}
+        </section>
+      {:else if message.tool}
+        {const tool = $derived(message.tool)}
+        {#snippet toolSummary()}
+          <span class={['notice', { failure: tool.status === 'failed' }]}>
+            {#if tool.status === 'failed'}<CircleAlert size={15} />
+            {:else if tool.status === 'completed'}<Check size={15} />
+            {:else}<Terminal size={15} />{/if}
+            <span>{message.text}</span>
+            {#if tool.status && tool.status !== 'completed'}<small>{tool.status.replaceAll('_', ' ')}</small>{/if}
+          </span>
+        {/snippet}
+        {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null}
+          <details bind:open={message.expanded}>
+            <summary>{@render toolSummary()}</summary>
+            {#if message.expanded}
+              <div class="output"><ToolDetails {tool} /></div>
+            {/if}
+          </details>
+        {:else}
+          {@render toolSummary()}
+        {/if}
       {:else}
-        <div class={['notice', { failure: message.type === 'error' || message.status === 'failed' }]}>
-          {#if message.type === 'error' || message.status === 'failed'}
-            <CircleAlert size={15} />
-          {:else if message.status === 'completed'}
-            <Check size={15} />
-          {:else if message.type === 'tool'}
-            <Terminal size={15} />
-          {/if}
+        <div class={['notice', { failure: message.type === 'error' }]}>
+          {#if message.type === 'error'}<CircleAlert size={15} />{/if}
           {message.text}
-          {#if message.status && message.status !== 'completed'}
-            <small>{message.status.replaceAll('_', ' ')}</small>
-          {/if}
         </div>
       {/if}
     {/each}
-    {#if thread.busy}
+    {#if thread.busy && !thread.reviews?.length}
       <div class="notice"><LoaderCircle class="spin" size={15} />{agents[thread.agent].name} is working…</div>
     {/if}
   </div>
 </div>
 
 <style>
-  .log { min-height: 0; flex: 1; overflow-y: auto; user-select: text; }
-  .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; gap: 18px; }
+  .log { min-height: 0; flex: 1; overflow-y: auto; user-select: text; overflow-anchor: none; }
+  .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
   .user { justify-self: end; max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
@@ -65,4 +104,12 @@
   .notice { color: var(--muted); font-size: 13px; }
   .failure { color: #ffacac; }
   small { margin-left: auto; white-space: nowrap; }
+  details, section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  summary .notice { display: inline-flex; vertical-align: middle; width: calc(100% - 20px); }
+  details[open] summary, strong { margin-bottom: 10px; }
+  strong { display: block; }
+  .output { overflow: auto; max-height: 50dvh; }
+  .step { display: flex; align-items: baseline; gap: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+  .step small { color: var(--muted); }
 </style>
