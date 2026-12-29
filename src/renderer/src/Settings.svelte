@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { ArrowUpRight, Bot, Info, Keyboard, SlidersHorizontal } from '@lucide/svelte'
+  import {
+    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, Info, Keyboard, ShieldCheck, SlidersHorizontal
+  } from '@lucide/svelte'
+  import type { Snippet } from 'svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
   import { preferences, setPreference, terminalSizes, type NotificationMode } from './preferences.svelte'
+  import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
-  import mark from '../../../brand/mark/nimbus-simplified.svg'
 
   let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal }: {
     workspace: Workspace
@@ -24,6 +27,15 @@
     { id: 'shortcuts', name: 'Keyboard shortcuts', icon: Keyboard },
     { id: 'about', name: 'About', icon: Info }
   ] as const
+
+  const resources = [
+    { link: 'guide', name: 'User guide', icon: BookOpen },
+    { link: 'security', name: 'Security and privacy', icon: ShieldCheck },
+    { link: 'issues', name: 'Report a bug', icon: Bug }
+  ] as const
+
+  // Everything else in a shortcut is a key.
+  const connectors = new Set(['Hold', 'Release', 'or', 'while', 'peeking', 'cycling', '/'])
 
   let tab = $derived<(typeof tabs)[number]['id']>(setupAgent ? 'agents' : 'general')
   let error = $state('')
@@ -90,12 +102,17 @@
   }
 </script>
 
-{#snippet about(id: string, label: string, help?: string)}
-  <div class="text">
-    <label for={id}>{label}</label>
-    {#if help}<p id="{id}-help">{help}</p>{/if}
+{#snippet setting(id: string, label: string, help: string | undefined, control: Snippet)}
+  <div class="setting">
+    <div class="text">
+      <label for={id}>{label}</label>
+      {#if help}<p id="{id}-help">{help}</p>{/if}
+    </div>
+    {@render control()}
   </div>
 {/snippet}
+
+{#snippet arrows()}<ChevronsUpDown size={14} />{/snippet}
 
 <div class="settings">
   <div class="tabs" role="tablist" tabindex="-1" aria-label="Settings" aria-orientation="vertical" onkeydown={tabKey}>
@@ -113,55 +130,81 @@
       {#if id !== 'agents'}<h3>{name}</h3>{/if}
       {#if error && tab === id}<p class="error" role="alert">{error}</p>{/if}
       {#if id === 'general'}
-        <div class="setting">
-          {@render about('default-agent', 'Default agent')}
-          <select id="default-agent" value={preferences.defaultAgent}
-            onchange={e => ondefaultagent(e.currentTarget.value as AgentId)}>
-            {#each agentIds as agent (agent)}<option value={agent}>{agents[agent].name}</option>{/each}
-          </select>
+        <h4>Chat</h4>
+        <div class="group">
+          {#snippet defaultAgent()}
+            <span class="select agent">
+              <AgentIcon agent={preferences.defaultAgent} size={16} />
+              <select id="default-agent" aria-describedby="default-agent-help" value={preferences.defaultAgent}
+                onchange={e => ondefaultagent(e.currentTarget.value as AgentId)}>
+                {#each agentIds as agent (agent)}<option value={agent}>{agents[agent].name}</option>{/each}
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('default-agent', 'Default agent', 'Used for new sessions.', defaultAgent)}
+          {#snippet sendKey()}
+            <span class="select">
+              <select id="send-key" aria-describedby="send-key-help" value={String(preferences.modifiedEnter)}
+                onchange={e => setPreference('modifiedEnter', e.currentTarget.value === 'true')}>
+                <option value="false">Enter</option>
+                <option value="true">{modifier} + Enter</option>
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('send-key', 'Send message with', preferences.modifiedEnter
+            ? 'Enter adds a new line.' : 'Shift + Enter adds a new line.', sendKey)}
         </div>
-        <div class="setting">
-          {@render about('send-key', 'Send message with', preferences.modifiedEnter
-            ? 'Enter adds a new line.' : 'Shift + Enter adds a new line.')}
-          <select id="send-key" aria-describedby="send-key-help" value={String(preferences.modifiedEnter)}
-            onchange={e => setPreference('modifiedEnter', e.currentTarget.value === 'true')}>
-            <option value="false">Enter</option>
-            <option value="true">{modifier} + Enter</option>
-          </select>
-        </div>
-        <div class="setting">
-          {@render about('notifications', 'Desktop notifications',
+        <h4>Alerts</h4>
+        <div class="group">
+          {#snippet notifications()}
+            <span class="select">
+              <select id="notifications" aria-describedby="notifications-help" value={preferences.notifications}
+                onchange={e => setPreference('notifications', e.currentTarget.value as NotificationMode)}>
+                <option value="off">Off</option>
+                <option value="attention">Needs attention</option>
+                <option value="all">All updates</option>
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('notifications', 'Desktop notifications',
             preferences.notifications === 'off'
               ? 'Nimbus stays quiet in the background.'
               : preferences.notifications === 'attention'
                 ? 'When an agent needs you or hits a problem while you’re in another app. Shows the session title.'
-                : 'When an agent needs you, hits a problem or finishes while you’re in another app. Shows the session title.')}
-          <select id="notifications" aria-describedby="notifications-help" value={preferences.notifications}
-            onchange={e => setPreference('notifications', e.currentTarget.value as NotificationMode)}>
-            <option value="off">Off</option>
-            <option value="attention">Needs attention</option>
-            <option value="all">All updates</option>
-          </select>
+                : 'When an agent needs you, hits a problem or finishes while you’re in another app. Shows the session title.',
+            notifications)}
+          {#snippet confirmClose()}
+            <input type="checkbox" role="switch" id="confirm-close" aria-describedby="confirm-close-help"
+              checked={preferences.confirmIdleClose} onchange={e => setPreference('confirmIdleClose', e.currentTarget.checked)} />
+          {/snippet}
+          {@render setting('confirm-close', 'Confirm before closing idle sessions',
+            'Closing removes the conversation. Archiving is instant, and Nimbus always asks if work is still running.', confirmClose)}
         </div>
-        <div class="setting">
-          {@render about('confirm-close', 'Confirm before closing idle sessions',
-            'Closing removes the conversation. Archiving is instant, and Nimbus always asks if work is still running.')}
-          <input type="checkbox" role="switch" id="confirm-close" aria-describedby="confirm-close-help"
-            checked={preferences.confirmIdleClose} onchange={e => setPreference('confirmIdleClose', e.currentTarget.checked)} />
-        </div>
-        <div class="setting">
-          {@render about('scale', 'Interface size')}
-          <select id="scale" value={String(workspace.scale)}
-            onchange={e => resize(e.currentTarget)}>
-            {#each scales as scale (scale)}<option value={String(scale)}>{scale}%{scale === 100 ? ' (default)' : ''}</option>{/each}
-          </select>
-        </div>
-        <div class="setting">
-          {@render about('terminal-size', 'Terminal text size', 'For the Claude Code terminal.')}
-          <select id="terminal-size" aria-describedby="terminal-size-help" value={String(preferences.terminalSize)}
-            onchange={e => setPreference('terminalSize', Number(e.currentTarget.value))}>
-            {#each terminalSizes as size (size)}<option value={String(size)}>{size} px{size === 14 ? ' (default)' : ''}</option>{/each}
-          </select>
+        <h4>Display</h4>
+        <div class="group">
+          {#snippet interfaceSize()}
+            <span class="select">
+              <select id="scale" value={String(workspace.scale)}
+                onchange={e => resize(e.currentTarget)}>
+                {#each scales as scale (scale)}<option value={String(scale)}>{scale}%{scale === 100 ? ' (default)' : ''}</option>{/each}
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('scale', 'Interface size', undefined, interfaceSize)}
+          {#snippet terminalSize()}
+            <span class="select">
+              <select id="terminal-size" aria-describedby="terminal-size-help" value={String(preferences.terminalSize)}
+                onchange={e => setPreference('terminalSize', Number(e.currentTarget.value))}>
+                {#each terminalSizes as size (size)}<option value={String(size)}>{size} px{size === 14 ? ' (default)' : ''}</option>{/each}
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('terminal-size', 'Terminal text size', 'For the Claude Code terminal.', terminalSize)}
         </div>
       {:else if id === 'agents'}
         <AgentPanel launchers={workspace.launchers} {checkingClis} initialAgent={setupAgent}
@@ -172,26 +215,32 @@
       {:else if id === 'shortcuts'}
         {#each shortcuts as group (group.name)}
           <h4>{group.name}</h4>
-          <dl>
+          <dl class="group">
             {#each group.keys as [action, keys] (action)}
-              <div><dt>{action}</dt><dd><kbd>{keys}</kbd></dd></div>
+              <div>
+                <dt>{action}</dt>
+                <dd>
+                  {#each keys.split(' ') as key, i (i)}
+                    {' '}{#if connectors.has(key)}<span>{key}</span>{:else}<kbd>{key}</kbd>{/if}
+                  {/each}
+                </dd>
+              </div>
             {/each}
           </dl>
         {/each}
       {:else}
         <div class="app">
-          <img src={mark} width="44" alt="" draggable="false" />
-          <div>
-            <Wordmark width={84} />
-            <p>Version {workspace.version}</p>
-          </div>
+          <Wordmark width={124} />
+          <p>Version {workspace.version}</p>
         </div>
-        <p>Projects and chats close with Nimbus. Agents may keep their own history, and changes to your files stay.</p>
-        <div class="links">
-          <button onclick={() => open('guide')}>User guide <ArrowUpRight size={14} /></button>
-          <button onclick={() => open('security')}>Security and privacy <ArrowUpRight size={14} /></button>
-          <button onclick={() => open('issues')}>Report a bug <ArrowUpRight size={14} /></button>
+        <div class="group">
+          {#each resources as item (item.link)}
+            <button class="resource" onclick={() => open(item.link)}>
+              <item.icon size={16} />{item.name}<ArrowUpRight size={15} />
+            </button>
+          {/each}
         </div>
+        <p class="footnote">Projects and chats close with Nimbus. Agents may keep their own history, and changes to your files stay.</p>
       {/if}
     </div>
   {/each}
@@ -200,25 +249,47 @@
 <style>
   .settings {
     display: grid;
-    grid-template-columns: 172px minmax(0, 1fr);
+    grid-template-columns: 180px minmax(0, 1fr);
     /* One height for every tab. The rest of the dialog takes 92px, so only the panel scrolls. */
-    height: min(520px, 95vh - var(--top) - 92px);
+    height: min(560px, 95vh - var(--top) - 92px);
   }
-  .tabs { display: flex; flex-direction: column; gap: 2px; margin-left: -10px; padding-right: 12px; border-right: 1px solid var(--line); }
-  .tabs button { gap: 10px; padding: 9px 10px; border-radius: 8px; color: var(--muted); white-space: nowrap; }
+  .tabs { display: flex; flex-direction: column; gap: 2px; margin-left: -10px; }
+  .tabs button { gap: 10px; padding: 9px 10px; border-radius: 9px; color: var(--muted); white-space: nowrap; }
   .tabs button:hover { color: var(--text); background: var(--hover); }
-  .tabs [aria-selected="true"] { color: var(--text); background: var(--selected); }
-  .panel { overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; padding: 2px 10px 2px 24px; }
-  h3 { margin: 0 0 6px; font-size: 15px; font-weight: 550; line-height: 30px; }
-  h4 { margin: 18px 0 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .tabs [aria-selected="true"], .tabs [aria-selected="true"]:hover { color: var(--text); background: #2b3344; }
+  .tabs [aria-selected="true"] > :global(svg) { color: var(--accent); }
+  .panel { overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; padding: 0 10px 2px 24px; }
+  /* Shared with the Agents panel. */
+  .panel :global(h3) {
+    margin: 0 0 14px;
+    font: 400 23px/34px 'Newsreader Variable', Georgia, serif;
+    letter-spacing: -.04em;
+    color: #f0efed;
+  }
+  .panel :global(.group) { margin: 0; background: #22252b; border: 1px solid var(--line); border-radius: 12px; overflow: clip; }
+  .panel :global(.group > * + *) { border-top: 1px solid #30333a; }
+  h4 { margin: 20px 0 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
   h3 + h4 { margin-top: 0; }
   p { color: var(--muted); font-size: 13px; line-height: 1.5; }
-  .error { color: #ffc097; }
-  .setting { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; }
-  .setting + .setting { border-top: 1px solid var(--line); }
+  .error { margin-bottom: 12px; color: #ffc097; }
+  .setting { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 58px; padding: 10px 14px; }
   .text { min-width: 0; }
-  .text p { margin-top: 2px; }
-  select { flex: none; width: 160px; padding: 7px 10px; background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; }
+  .text p { margin-top: 1px; }
+  .select { position: relative; display: flex; align-items: center; flex: none; width: 168px; }
+  .select > :global(svg) { position: absolute; right: 9px; color: var(--muted); pointer-events: none; }
+  .agent > :global(span) { position: absolute; left: 10px; pointer-events: none; }
+  select {
+    appearance: none;
+    width: 100%;
+    padding: 7px 28px 7px 11px;
+    background: #2c3037;
+    border: 1px solid #3d4149;
+    border-radius: 8px;
+    text-overflow: ellipsis;
+    transition: background 120ms, border-color 120ms;
+  }
+  .agent select { padding-left: 34px; }
+  select:hover { background: #32363e; border-color: #4a4f59; }
   input {
     appearance: none;
     position: relative;
@@ -245,13 +316,35 @@
   input:checked { background: var(--accent); }
   input:checked::before { translate: 16px; background: #17191c; }
   input:focus-visible { outline-offset: 2px; }
-  dl { margin: 0; }
-  dl div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
-  dd { margin: 0; }
-  kbd { padding: 2px 7px; font-size: 12px; color: var(--muted); background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; }
-  .app { display: flex; align-items: center; gap: 14px; margin: 8px 0 16px; }
-  .app p { margin-top: 5px; user-select: text; }
-  .links { display: grid; justify-items: start; gap: 4px; margin-top: 14px; }
-  .links button { gap: 4px; padding: 5px 0; color: var(--accent); }
-  .links button:hover { text-decoration: underline; }
+  dl div { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 6px 14px; }
+  dd { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 13px; color: var(--muted); }
+  dd span { padding: 0 2px; }
+  kbd {
+    min-width: 24px;
+    padding: 2px 7px;
+    font-size: 12px;
+    line-height: 18px;
+    text-align: center;
+    background: #2c3037;
+    border: 1px solid #3d4149;
+    border-bottom-width: 2px;
+    border-radius: 6px;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    height: 148px;
+    margin-bottom: 16px;
+    padding: 0 24px;
+    background: #111216 url('./blue-hour.png') 132px 62% / 500px no-repeat;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .app p { margin-top: 8px; user-select: text; }
+  .resource { width: 100%; gap: 12px; min-height: 44px; padding: 0 14px; }
+  .resource:hover { background: var(--hover); }
+  .resource > :global(svg) { color: var(--muted); }
+  .resource > :global(svg:last-child) { margin-left: auto; }
+  .footnote { margin-top: 14px; }
 </style>

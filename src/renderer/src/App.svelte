@@ -1321,7 +1321,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
-    --dialog-width={panel === 'Settings' ? '760px' : panel === 'Hand off' ? '640px' : undefined}>
+    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : undefined}>
     {#if panel === 'Threads'}
       <input type="search" aria-label="Search threads" placeholder="Search threads and messages…" bind:value={query} />
       <div class="results">

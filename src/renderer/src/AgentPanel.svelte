@@ -118,52 +118,61 @@
   })
 </script>
 
-<div class="agents">
-  <div class="heading">
-    <h3>Agents</h3>
-    <button class="check" disabled={manualChecking === 'cancelling' || agentIds.some(id => pending[id])}
-      onclick={isChecking ? cancelCheck : checkClis}
-      title={isChecking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
-      {#if checkBusy}
-        <LoaderCircle class="spin" size={14} />{isChecking ? 'Cancel check' : 'Cancelling…'}
-      {:else}
-        <RefreshCw size={14} />Check CLIs
-      {/if}
-    </button>
-  </div>
-  {#if error}<p role="alert">{error}</p>{/if}
+<div class="heading">
+  <h3>Agents</h3>
+  <button class="check" disabled={manualChecking === 'cancelling' || agentIds.some(id => pending[id])}
+    onclick={isChecking ? cancelCheck : checkClis}
+    title={isChecking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
+    {#if checkBusy}
+      <LoaderCircle class="spin" size={14} />{isChecking ? 'Cancel check' : 'Cancelling…'}
+    {:else}
+      <RefreshCw size={14} />Check CLIs
+    {/if}
+  </button>
+</div>
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+<div class="group">
   {#each agentIds as id (id)}
     {const agent = $derived(agents[id])}
     {const launcher = $derived(launchers[id])}
     {const validation = $derived(launcher.source && launcher.validation)}
     {const issue = $derived(problem(id, launcher))}
     {const state = $derived(status[id])}
+    {const connected = $derived(!!state && !['setup', 'unknown', 'failed'].includes(state))}
     <section aria-label={agent.name}>
       <button class="summary" aria-expanded={!!expanded[id]}
         onclick={() => expanded = { ...expanded, [id]: !expanded[id] }}>
-        <AgentIcon agent={id} size={19} />
+        <AgentIcon agent={id} size={22} />
         <span class="name">
           <strong>{agent.name}</strong>
-          <small aria-live="polite">
-            {#if pending[id]}
-              <LoaderCircle class="spin" size={13} />
-              {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking account…' : 'Cancelling…'}
-            {:else if state}
-              {labels[state]}
+          <small class={['truncate', { checking: isChecking }]} aria-live="polite" aria-busy={isChecking}
+            title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
+            {#if launcher.source}
+              {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
+              {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
+            {:else}
+              Unavailable
             {/if}
           </small>
         </span>
-        <span class={['source', { checking: isChecking }]} aria-live="polite" aria-busy={isChecking}>
-          {#if launcher.source}
-            <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
-              {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
-              {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
-              {#if validation && !issue}<Check class="verified" size={15} />{/if}
+        <span class="status" aria-live="polite">
+          {#if pending[id]}
+            <small>
+              <LoaderCircle class="spin" size={14} />
+              {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking account…' : 'Cancelling…'}
             </small>
+          {:else}
+            {#if issue}<small class="warning"><CircleAlert size={14} />{issue.label}</small>{/if}
+            {#if state}
+              <small class={{ warning: !connected }}>
+                {#if connected}<Check class="verified" size={15} />{:else}<CircleAlert size={14} />{/if}{labels[state]}
+              </small>
+            {:else if validation && !issue}
+              <small><Check class="verified" size={15} />Ready</small>
+            {/if}
           {/if}
-          {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
         </span>
-        <ChevronDown size={15} />
+        <ChevronDown size={16} />
       </button>
       {#if expanded[id]}
         <div class="details" {@attach node => node.scrollIntoView({ block: 'nearest' })}>
@@ -175,13 +184,13 @@
           {:else}
             <p>Use your local Codex login. API keys incur separate charges.</p>
           {/if}
-          <code>{agent.command}</code>
+          <code class="command">{agent.command}</code>
           <div class="controls">
             {#if pending[id]}
               <button disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
             {:else if chatAvailable(launcher)}
               <button disabled={checkBusy} onclick={() => account(id, 'check')}>Check account</button>
-              {#if state !== 'signed-in' && state !== 'subscription' && state !== 'api-key' && state !== 'cloud' && state !== 'not-required'}
+              {#if !connected}
                 <button disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : id === 'claude' ? 'Claude' : 'Google'}</button>
               {/if}
             {/if}
@@ -210,48 +219,42 @@
 </div>
 
 <style>
-  .heading, .controls, small, .terminal { display: flex; align-items: center; gap: 8px; }
-  .heading { justify-content: space-between; margin-bottom: 10px; }
-  h3 { margin: 0; font-size: 15px; font-weight: 550; }
-  section { margin: 2px -10px; border-radius: 10px; }
-  section:has([aria-expanded="true"]) { background: #14161b; }
-  .summary {
-    width: 100%;
-    padding: 10px;
-    min-height: 46px;
-    border-radius: inherit;
-    gap: 10px;
-    text-align: left;
-  }
+  .heading, .controls, .status, .status small, .terminal { display: flex; align-items: center; gap: 8px; }
+  .heading { align-items: flex-start; justify-content: space-between; }
+  .summary { width: 100%; min-height: 60px; padding: 10px 14px; gap: 14px; text-align: left; }
   .summary:hover { background: var(--hover); }
-  .summary > :global(svg) { color: var(--muted); }
-  [aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
-  strong { font-weight: 500; }
-  /* The account status sits beside the name, so a row keeps its height when it appears. */
-  .name { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
-  .name small { overflow: hidden; }
-  .source { flex: none; margin-left: auto; font-size: 13px; color: var(--muted); transition: opacity 120ms; }
-  .source.checking { opacity: .5; }
+  .summary:focus-visible { border-radius: 12px; }
+  .summary > :global(svg) { color: var(--muted); transition: rotate 120ms; }
+  [aria-expanded="true"] > :global(svg) { rotate: 180deg; }
+  strong { font-weight: 550; }
   small, p { color: var(--muted); font-size: 13px; line-height: 1.5; }
-  small { gap: 5px; }
-  .source small { justify-content: end; }
-  .source :global(svg.verified) { color: #95d5b9; }
-  .details { padding: 0 10px 14px 39px; }
+  /* The account status has its own column, so a row keeps its height when it appears. */
+  .name { display: grid; flex: 1; min-width: 0; }
+  .name small { transition: opacity 120ms; }
+  .name .checking { opacity: .5; }
+  .status { flex: none; gap: 14px; }
+  .status small { gap: 6px; }
+  .status :global(svg.verified) { color: #95d5b9; }
+  .details { padding: 0 14px 16px 50px; }
   code { font-size: 12px; user-select: text; }
-  .details > code { display: block; margin-top: 4px; }
-  .controls { margin-top: 10px; flex-wrap: wrap; }
-  .terminal { margin-top: 12px; gap: 12px; }
-  .terminal button { color: var(--accent); flex: none; gap: 6px; }
-  button:not(.summary) { font-size: 13px; border-radius: 7px; padding: 6px 10px; }
-  button:not(.summary):hover:enabled { background: var(--selected); }
+  .command { display: block; width: fit-content; margin-top: 10px; padding: 5px 10px; background: #16181c; border-radius: 7px; }
+  .controls { margin-top: 12px; flex-wrap: wrap; }
+  .terminal { margin-top: 14px; padding-top: 14px; gap: 16px; border-top: 1px solid #30333a; }
+  .terminal p { flex: 1; }
+  .terminal button { flex: none; gap: 6px; }
+  button:not(.summary) { font-size: 13px; border-radius: 8px; padding: 6px 11px; }
+  button:not(.summary):hover:enabled { background: #ffffff0f; }
   button:disabled { cursor: default; opacity: .6; }
-  .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
-  .check, .guide { color: var(--accent); gap: 6px; margin-right: -10px; }
-  .guide { margin-left: auto; gap: 2px; }
-  .warning, [role="alert"] { color: #ffc097; }
+  .controls button:not(.guide), .terminal button { background: #2c3037; border: 1px solid #3d4149; }
+  .controls button:not(.guide):hover:enabled, .terminal button:hover:enabled { background: #32363e; border-color: #4a4f59; }
+  .check, .guide { color: var(--accent); gap: 6px; }
+  .check { margin-right: 4px; }
+  .guide { margin: 0 -11px 0 auto; gap: 3px; }
+  .status .warning, .warning, [role="alert"] { color: #ffc097; }
   p.warning { margin-bottom: 6px; }
-  [role="alert"] { margin-top: 6px; }
+  [role="alert"] { margin-top: 8px; }
+  .error { margin: 0 0 12px; }
   @media (max-height: 720px) {
-    .summary { padding-block: 8px; min-height: 40px; }
+    .summary { padding-block: 7px; min-height: 52px; }
   }
 </style>
