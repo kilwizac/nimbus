@@ -748,7 +748,7 @@
     const context: PromptContextPayload = {
       mode: contextMode,
       summary: formatCapsuleMarkdown(effectiveCapsule, selectedDecisions, options.selectedNegativeSpace, options.includeGit),
-      git: options.includeGit ? capsule.git : undefined,
+      git: options.includeGit ? $state.snapshot(capsule.git) : undefined,
       decisions: decisionTexts,
       negativeSpace: negativeTexts,
       readOnly: contextMode === 'cold-read' ? true : undefined
@@ -974,6 +974,7 @@
         if (decisions?.length) detailParts.push(`Decisions: ${decisions.join('; ')}`)
         if (negativeSpace?.length) detailParts.push(`Negative space: ${negativeSpace.join('; ')}`)
         if (attached.length) detailParts.push(`Attached: ${attached.map(a => a.title).join(', ')}`)
+        session.role = contextMode === 'cold-read' ? 'cold-read' : 'driver'
         append(thread, {
           type: 'divider',
           text: `${agents[usedAgent].name} joined · ${contextMode === 'cold-read' ? 'Cold read (read-only)' : contextMode === 'full' ? 'Full context' : 'Relay'}`,
@@ -1002,7 +1003,7 @@
             threadId: thread.id, readOnly: session.role === 'cold-read' ? true : undefined, context
           }
         : { id: usedSessionId, project: thread.project.path, agent: usedAgent, text }
-      const raw = await api.prompt(request)
+      const raw = await api.prompt($state.snapshot(request))
       const outcome: PromptOutcome = raw ?? (session.stopping ? 'stopped' : 'completed')
       session.outcome = outcome
       if (thread.agent === usedAgent) thread.outcome = outcome
@@ -1264,7 +1265,14 @@
               {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
               contextMode={active ? (active.pendingContextMode ?? 'relay') : undefined}
-              oncontextmode={active ? (mode => { if (active) active.pendingContextMode = mode }) : undefined}
+              oncontextmode={active ? (mode => {
+                if (!active) return
+                active.pendingContextMode = mode
+                const session = activeSession(active)
+                if (session.lastSeenTurnIndex === 0) {
+                  session.role = mode === 'cold-read' ? 'cold-read' : 'driver'
+                }
+              }) : undefined}
               {showContextBridge}
               attachedThreads={active?.attachedThreads}
               onattach={attachThread}
