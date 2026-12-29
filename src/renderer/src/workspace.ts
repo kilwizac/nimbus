@@ -1,5 +1,5 @@
 import type { PlanUpdateContent } from '@agentclientprotocol/sdk'
-import type { AgentId, Command, Project, Settings, SessionUpdate, Tool, Usage } from '../../shared/bridge'
+import type { AgentId, Command, Project, PromptOutcome, Settings, SessionUpdate, Tool, Usage } from '../../shared/bridge'
 
 export { agents } from '../../shared/bridge'
 
@@ -26,6 +26,10 @@ export interface Draft {
   customized?: boolean
 }
 
+export type ThreadAttention = 'ready' | 'problem' | 'terminal'
+export type ThreadState = 'waiting' | 'stopping' | 'working' | 'problem' | 'ready' | 'ended' | 'settled'
+export type AttentionSignal = 'waiting' | 'problem' | 'ready'
+
 export interface Thread extends Draft {
   terminal?: boolean
   project: Project
@@ -33,12 +37,64 @@ export interface Thread extends Draft {
   messages: Message[]
   reviews?: Extract<SessionUpdate, { type: 'review' }>[]
   busy: boolean
+  stopping?: boolean
   closed: boolean
+  archived?: boolean
+  archivedAt?: number
+  outcome?: PromptOutcome
+  attention?: ThreadAttention
 }
 
 export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
+
+export function threadState(thread: Thread): ThreadState {
+  if (thread.reviews?.length) return 'waiting'
+  if (thread.stopping) return 'stopping'
+  if (thread.busy) return 'working'
+  if (thread.attention === 'terminal') return 'waiting'
+  if (thread.attention === 'problem') return 'problem'
+  if (thread.attention === 'ready') return 'ready'
+  if (thread.closed) return 'ended'
+  return 'settled'
+}
+
+export function threadStatusLabel(thread: Thread) {
+  switch (threadState(thread)) {
+    case 'waiting': return thread.terminal ? 'Needs attention' : 'Needs review'
+    case 'stopping': return 'Stopping'
+    case 'working': return 'Running'
+    case 'problem': return thread.outcome === 'incomplete' ? 'Stopped early' : 'Ran into a problem'
+    case 'ready': return 'Finished'
+    case 'ended': return 'Ended'
+    case 'settled': return ''
+  }
+}
+
+export function isRunning(thread: Thread) {
+  return thread.busy || (!!thread.terminal && !thread.closed)
+}
+
+export function canArchive(thread: Thread) {
+  return !thread.terminal && !thread.archived && !thread.busy && !thread.reviews?.length
+}
+
+export function isSettledForArchive(thread: Thread) {
+  return canArchive(thread) && !thread.attention && !thread.draft.trim()
+}
+
+export function highestAttention(threads: Thread[]): AttentionSignal | undefined {
+  let signal: AttentionSignal | undefined
+  for (const thread of threads) {
+    if (thread.archived) continue
+    const state = threadState(thread)
+    if (state === 'waiting') return 'waiting'
+    if (state === 'problem') signal = 'problem'
+    else if (state === 'ready' && !signal) signal = 'ready'
+  }
+  return signal
+}
 
 export function append(thread: Draft | Thread, update: SessionUpdate | { type: 'user'; text: string }) {
   if (update.type === 'settings') {

@@ -1,12 +1,14 @@
 <script lang="ts">
   import { ArrowDown, ArrowUp, Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
-  import { agents, type Thread } from './workspace'
+  import { agents, threadState, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let { thread }: { thread: Thread } = $props()
+  let state = $derived(threadState(thread))
   let reply = $derived(thread.messages.findLast(m => m.type === 'text' || m.type === 'error'))
   let tool = $derived(thread.messages.findLast(m => m.type === 'tool' || m.type === 'user'))
   let activity = $derived(thread.reviews?.length ? 'Waiting for your response' :
+    thread.stopping ? 'Stopping…' :
     tool?.type === 'tool' && tool.tool?.status !== 'completed' ? tool.text : 'Working…')
 </script>
 
@@ -24,14 +26,24 @@
   {:else}
     <p>{reply?.text || (thread.busy ? 'Waiting for a reply…' : 'No reply yet.')}</p>
   {/if}
-  <div class={['activity', { working: thread.busy }]}>
-    {#if thread.closed}
+  <div class={['activity', state]}>
+    {#if state === 'waiting'}
+      {#if thread.terminal}
+        <CircleAlert size={14} /> Terminal needs attention
+      {:else}
+        <CircleAlert size={14} /><span class="truncate">{activity}</span>
+      {/if}
+    {:else if state === 'stopping' || state === 'working'}
+      <LoaderCircle size={14} class="spin" /><span class="truncate">{activity}</span>
+    {:else if state === 'problem'}
+      <CircleAlert size={14} /> {thread.outcome === 'incomplete' ? 'Stopped early' : 'Error'}
+    {:else if state === 'ready'}
+      <Check size={14} /> Finished
+    {:else if state === 'ended'}
       <CircleAlert size={14} /> Session ended
     {:else if thread.terminal}
       <Terminal size={14} /> Terminal open
-    {:else if thread.busy}
-      <LoaderCircle size={14} class="spin" /><span class="truncate">{activity}</span>
-    {:else if reply?.type === 'error'}
+    {:else if reply?.type === 'error' || thread.outcome === 'failed' || thread.outcome === 'unsent'}
       <CircleAlert size={14} /> Error
     {:else}
       <Check size={14} /> Idle
@@ -70,7 +82,10 @@
     overflow-wrap: anywhere;
   }
   .activity { height: 17px; color: var(--muted); }
-  .working { color: var(--accent); }
+  .working, .stopping { color: var(--accent); }
+  .waiting { color: #f6c676; }
+  .problem { color: #ffacac; }
+  .ready { color: #7fd1a5; }
   .instructions {
     flex: none;
     width: 100%;

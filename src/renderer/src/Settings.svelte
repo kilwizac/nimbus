@@ -2,7 +2,7 @@
   import { ArrowUpRight, Bot, Info, Keyboard, Palette, SlidersHorizontal } from '@lucide/svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
-  import { preferences, setPreference, terminalSizes } from './preferences.svelte'
+  import { preferences, setPreference, terminalSizes, type NotificationMode } from './preferences.svelte'
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
   import mark from '../../../brand/mark/nimbus-simplified.svg'
@@ -31,6 +31,7 @@
   let shortcuts = $derived([
     { name: 'Sessions', keys: [
       ['New session', modifier + ' N'],
+      ['Archive session', modifier + ' Shift A'],
       ['Search sessions', modifier + ' K'],
       ['Open project', modifier + ' O'],
       ['Toggle sidebar', modifier + ' B'],
@@ -130,13 +131,21 @@
         </div>
         <div class="setting">
           {@render about('notifications', 'Desktop notifications',
-            'When Nimbus is in the background, show when a chat finishes or needs you. Includes the session title.')}
-          <input type="checkbox" role="switch" id="notifications" aria-describedby="notifications-help"
-            checked={preferences.notifications} onchange={e => setPreference('notifications', e.currentTarget.checked)} />
+            preferences.notifications === 'off'
+              ? 'No desktop notifications while Nimbus is in the background.'
+              : preferences.notifications === 'attention'
+                ? 'When Nimbus is in the background, notify when an agent needs you or hits a problem. Includes the session title.'
+                : 'When Nimbus is in the background, notify when an agent needs you, hits a problem or finishes. Includes the session title.')}
+          <select id="notifications" aria-describedby="notifications-help" value={preferences.notifications}
+            onchange={e => setPreference('notifications', e.currentTarget.value as NotificationMode)}>
+            <option value="off">Off</option>
+            <option value="attention">Needs attention</option>
+            <option value="all">All updates</option>
+          </select>
         </div>
         <div class="setting">
           {@render about('confirm-close', 'Confirm before closing idle sessions',
-            'Closing removes the conversation. Nimbus always asks if work is still running.')}
+            'Closing removes the conversation. Archiving is instant, and Nimbus always asks if work is still running.')}
           <input type="checkbox" role="switch" id="confirm-close" aria-describedby="confirm-close-help"
             checked={preferences.confirmIdleClose} onchange={e => setPreference('confirmIdleClose', e.currentTarget.checked)} />
         </div>

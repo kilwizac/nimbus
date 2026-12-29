@@ -22,6 +22,8 @@ const nimbus: Nimbus = {
   openLink: link => ipcRenderer.invoke('app:link', link),
   setScale: scale => ipcRenderer.invoke('app:scale', scale),
   notify: alert => ipcRenderer.invoke('session:notify', alert),
+  dismissNotification: id => ipcRenderer.invoke('session:dismiss-notification', id),
+  setBadge: count => ipcRenderer.invoke('app:badge', count),
   onOpenSession(callback) {
     const listener = (_event: Electron.IpcRendererEvent, id: string) => callback(id)
     ipcRenderer.on('session:open', listener)
@@ -44,6 +46,7 @@ const nimbus: Nimbus = {
   prompt: (request) => ipcRenderer.invoke('session:prompt', request),
   answer: (id, requestId, answer) => ipcRenderer.invoke('session:answer', id, requestId, answer),
   cancel: (id) => ipcRenderer.invoke('session:cancel', id),
+  parkSession: (id) => ipcRenderer.invoke('session:park', id),
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
   onUpdate(callback) {
     const listener = (_event: Electron.IpcRendererEvent, id: string, update: SessionUpdate) =>

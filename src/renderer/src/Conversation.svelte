@@ -110,7 +110,7 @@
       {/if}
     {/each}
     {#if thread.busy && !thread.reviews?.length}
-      <div class="notice"><LoaderCircle class="spin" size={15} />{agents[thread.agent].name} is working…</div>
+      <div class="notice"><LoaderCircle class="spin" size={15} />{thread.stopping ? `Stopping ${agents[thread.agent].name}…` : `${agents[thread.agent].name} is working…`}</div>
     {/if}
   </div>
 </div>

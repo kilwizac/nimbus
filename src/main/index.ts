@@ -268,7 +268,7 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('session:notify', (value: unknown) => {
     const { id, title, body } = alertSchema.parse(value)
-    if (!sessions.has(id) || window.isFocused() || !Notification.isSupported()) return
+    if ((!sessions.has(id) && !terminals.has(id)) || window.isFocused() || !Notification.isSupported()) return
     alerts.get(id)?.close()
     const alert = new Notification({ title, body })
     alerts.set(id, alert)
@@ -279,9 +279,27 @@ function setupBridge(window: BrowserWindow) {
       window.focus()
       window.webContents.send('session:open', id)
     })
+    alert.on('close', () => {
+      if (alerts.get(id) === alert) alerts.delete(id)
+    })
     alert.show()
   })
+  handle('session:dismiss-notification', (id: unknown) => {
+    const key = z.uuid().parse(id)
+    alerts.get(key)?.close()
+    alerts.delete(key)
+  })
+  handle('app:badge', (value: unknown) => {
+    const count = z.int().min(0).max(999).parse(value)
+    if (process.platform === 'darwin') app.setBadgeCount(count)
+  })
   handle('session:cancel', (id: unknown) => sessions.get(z.uuid().parse(id))?.cancel())
+  handle('session:park', (id: unknown) => {
+    const key = z.uuid().parse(id)
+    alerts.get(key)?.close()
+    alerts.delete(key)
+    return sessions.get(key)?.park() ?? false
+  })
   handle('session:close', (id: unknown) => {
     const key = z.uuid().parse(id)
     sessions.get(key)?.close()
@@ -306,6 +324,7 @@ function setupBridge(window: BrowserWindow) {
     terminals.clear()
     for (const session of sessions.values()) session.close()
     sessions.clear()
+    if (process.platform === 'darwin') app.setBadgeCount(0)
   }
   window.webContents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) closeSessions()

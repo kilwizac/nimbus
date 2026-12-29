@@ -1,11 +1,17 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
+    Archive, ArchiveRestore, BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
     GitPullRequest, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
-  import { agentIds, chatAvailable, type AgentId, type Configuration, type MeteredAgent, type Workspace } from '../../shared/bridge'
-  import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
+  import {
+    agentIds, chatAvailable,
+    type AgentId, type Configuration, type MeteredAgent, type PromptOutcome, type Workspace
+  } from '../../shared/bridge'
+  import {
+    agents, append, canArchive, errorText, highestAttention, isRunning, isSettledForArchive,
+    threadState, threadStatusLabel, type Draft, type Thread, type ThreadNavigation
+  } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer from './Composer.svelte'
@@ -36,12 +42,18 @@
   let workspace = $state<Workspace>()
   let path = $state('')
   let threads = $state<Thread[]>([])
+  let activeThreads = $derived(threads.filter(t => !t.archived))
+  let archivedThreads = $derived(threads.filter(t => t.archived))
   // Recent sessions is newest first. Append new shortcuts at the bottom of the rail.
-  let rail = $derived(threads.toReversed())
+  let rail = $derived(activeThreads.toReversed())
   let navigation = $state.raw<ThreadNavigation>()
   let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
+  let windowFocused = $state(typeof document !== 'undefined' ? document.hasFocus() : true)
+  let undoArchive = $state<{ threads: Thread[]; message: string }>()
+  let undoTimer: ReturnType<typeof setTimeout> | undefined
+  let undoPaused = false
   const makeDraft = (agent: AgentId): Draft => ({ id: crypto.randomUUID(), draft: '', agent })
   let drafts = $state<Record<AgentId, Draft>>({
     codex: makeDraft('codex'),
@@ -57,7 +69,10 @@
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
-  let running = $derived(threads.filter(t => t.busy).length)
+  let running = $derived(activeThreads.filter(t => t.busy).length)
+  let waiting = $derived(activeThreads.filter(t => threadState(t) === 'waiting').length)
+  let settled = $derived(activeThreads.filter(isSettledForArchive))
+  let hiddenAttention = $derived(!sidebar ? highestAttention(activeThreads) : undefined)
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
@@ -66,6 +81,10 @@
   let models = $derived({ codex: modelFor('codex'), antigravity: modelFor('antigravity') })
   let notice = $derived(current.agent === 'claude' ? undefined
     : limitNotice(current.agent, selectedModel(current.settings), !active))
+
+  $effect(() => {
+    if (workspace) void api.setBadge(waiting).catch(() => {})
+  })
 
   function modelFor(agent: MeteredAgent) {
     if (current.agent === agent && current.settings) return selectedModel(current.settings)
@@ -151,8 +170,15 @@
     const stopUpdates = api.onUpdate((id, update) => {
       const thread = threads.find(item => item.id === id)
       if (thread) {
+        const hadReviews = (thread.reviews?.length ?? 0) > 0
         append(thread, update)
-        if (update.type === 'review') notify(thread, 'needs your input')
+        if (update.type === 'review') {
+          if (!update.refreshed && !hadReviews) notify(thread, 'needs your input', 'attention')
+        } else if (update.type === 'dismiss') {
+          if (!thread.reviews?.length) void api.dismissNotification(thread.id).catch(() => {})
+        } else if (!thread.busy && !thread.archived && (update.type === 'error' || update.type === 'closed')) {
+          if (active !== thread || !windowFocused) thread.attention = 'problem'
+        }
         return
       }
       const slot = agentIds.find(agent => drafts[agent].id === id)
@@ -162,6 +188,7 @@
     })
     return () => {
       unmounted = true
+      clearTimeout(undoTimer)
       stopAgentSetup()
       stopOpening()
       stopUpdates()
@@ -171,10 +198,59 @@
   })
 
   // The main process skips notifications while the window has focus.
-  function notify(thread: Thread, event: string) {
-    if (!preferences.notifications) return
-    api.notify({ id: thread.id, title: agents[thread.agent].name + ' ' + event, body: thread.title })
+  function notify(thread: Thread, event: string, level: 'attention' | 'completion') {
+    if (preferences.notifications === 'off') return
+    if (level === 'completion' && preferences.notifications !== 'all') return
+    const subject = thread.terminal ? 'Claude Code terminal' : agents[thread.agent].name
+    api.notify({ id: thread.id, title: subject + ' ' + event, body: thread.title })
       .catch(e => error = errorText(e))
+  }
+
+  function settleAttention(thread: Thread) {
+    thread.attention = undefined
+    void api.dismissNotification(thread.id).catch(() => {})
+  }
+
+  function handleFocus() {
+    windowFocused = true
+    if (active) settleAttention(active)
+  }
+
+  function handleBlur() {
+    windowFocused = false
+    navigation = undefined
+  }
+
+  function scheduleUndoHide() {
+    clearTimeout(undoTimer)
+    if (!undoArchive || undoPaused) return
+    undoTimer = setTimeout(() => {
+      undoArchive = undefined
+      undoTimer = undefined
+    }, 6000)
+  }
+
+  function clearUndo() {
+    clearTimeout(undoTimer)
+    undoTimer = undefined
+    undoPaused = false
+    undoArchive = undefined
+  }
+
+  function showUndo(batch: Thread[]) {
+    undoPaused = false
+    undoArchive = {
+      threads: batch,
+      message: batch.length === 1 ? 'Thread archived' : `${batch.length} settled threads archived`
+    }
+    scheduleUndoHide()
+  }
+
+  function clearUndoFor(id: string) {
+    if (!undoArchive) return
+    const remaining = undoArchive.threads.filter(t => t.id !== id)
+    if (!remaining.length) clearUndo()
+    else undoArchive = { ...undoArchive, threads: remaining }
   }
 
   function show(name: Panel, agent?: AgentId) {
@@ -266,6 +342,7 @@
     navigation = undefined
     panel = undefined
     active = thread
+    settleAttention(thread)
     if (!draft.draft) path = thread.project.path
     tick().then(() => composer?.focus())
   }
@@ -301,10 +378,62 @@
   }
 
   function confirmClose(thread: Thread) {
-    const running = thread.busy || (thread.terminal && !thread.closed)
-    if (!running && !preferences.confirmIdleClose) return closeSession(thread)
+    if (!isRunning(thread) && !preferences.confirmIdleClose) return closeSession(thread)
     closing = thread
     show('Close session')
+  }
+
+  function archiveThreads(batch: Thread[]) {
+    const targets = batch.filter(canArchive)
+    if (!targets.length) return
+    for (const thread of targets) {
+      thread.archived = true
+      thread.archivedAt = Date.now()
+      thread.attention = undefined
+      void api.parkSession(thread.id).catch(() => {})
+    }
+    if (active && targets.includes(active)) newSession()
+    showUndo(targets)
+  }
+
+  function unarchiveSession(thread: Thread, open = true) {
+    if (!thread.archived) return
+    thread.archived = false
+    thread.archivedAt = undefined
+    clearUndoFor(thread.id)
+    if (open) select(thread)
+  }
+
+  function undoLastArchive() {
+    if (!undoArchive) return
+    const restored = undoArchive.threads.filter(t => threads.includes(t) && t.archived)
+    clearUndo()
+    for (const thread of restored) {
+      thread.archived = false
+      thread.archivedAt = undefined
+    }
+    if (restored.length === 1 && !active) select(restored[0])
+  }
+
+  function cancelThread(thread: Thread) {
+    if (!thread.busy || thread.stopping) return
+    thread.stopping = true
+    thread.attention = undefined
+    void api.dismissNotification(thread.id).catch(() => {})
+    void api.cancel(thread.id)
+  }
+
+  function terminalAttention(thread: Thread) {
+    if (thread.closed || (active === thread && windowFocused)) return
+    const first = thread.attention !== 'terminal'
+    thread.attention = 'terminal'
+    if (first) notify(thread, 'needs your attention', 'attention')
+  }
+
+  function terminalExit(thread: Thread) {
+    thread.closed = true
+    if (thread.attention === 'terminal') thread.attention = undefined
+    void api.dismissNotification(thread.id).catch(() => {})
   }
 
   async function openTerminal() {
@@ -344,24 +473,51 @@
       pickedAgent = false
     }
     const thread = active
+    if (thread.archived) {
+      thread.archived = false
+      thread.archivedAt = undefined
+      clearUndoFor(thread.id)
+    }
     thread.draft = ''
     thread.busy = true
+    thread.stopping = false
+    thread.attention = undefined
+    thread.outcome = undefined
+    void api.dismissNotification(thread.id).catch(() => {})
     append(thread, { type: 'user', text })
     try {
-      const result = await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
-      if (result === 'unsent' && !thread.draft) thread.draft = text
-      notify(thread, result === 'unsent' ? 'couldn’t start' : 'is finished')
+      const raw = await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
+      const outcome: PromptOutcome = raw ?? (thread.stopping ? 'stopped' : 'completed')
+      thread.outcome = outcome
+      if (outcome === 'unsent' && !thread.draft) thread.draft = text
+      const viewing = active === thread && windowFocused
+      if (outcome === 'stopped') {
+        void api.dismissNotification(thread.id).catch(() => {})
+      } else if (outcome === 'completed') {
+        if (!viewing) thread.attention = 'ready'
+        notify(thread, 'is finished', 'completion')
+      } else if (outcome === 'incomplete') {
+        if (!viewing) thread.attention = 'problem'
+        notify(thread, 'stopped early', 'attention')
+      } else {
+        if (!viewing) thread.attention = 'problem'
+        notify(thread, outcome === 'unsent' ? 'couldn’t start' : 'ran into a problem', 'attention')
+      }
     } catch (e) {
       append(thread, { type: 'error', text: errorText(e) })
-      notify(thread, 'ran into a problem')
+      thread.outcome = 'failed'
+      if (active !== thread || !windowFocused) thread.attention = 'problem'
+      notify(thread, 'ran into a problem', 'attention')
       if (!thread.draft) thread.draft = text
     } finally {
       thread.busy = false
+      thread.stopping = false
     }
   }
 
   async function closeSession({ id }: Thread) {
     await api.closeSession(id)
+    clearUndoFor(id)
     threads = threads.filter(t => t.id !== id)
     if (active?.id === id) newSession()
     if (panel === 'Close session') panel = undefined
@@ -417,8 +573,15 @@
     if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
     // Esc closes the usage panel first. It shouldn't also stop the agent.
-    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen) void api.cancel(active.id)
-    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen) cancelThread(active)
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+    if (event.shiftKey) {
+      if (event.key.toLowerCase() === 'a' && active && canArchive(active)) {
+        archiveThreads([active])
+        event.preventDefault()
+      }
+      return
+    }
     switch (event.key.toLowerCase()) {
       case 'n': newSession(); break
       case 'k': show('Search'); break
@@ -432,14 +595,17 @@
 </script>
 
 <svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
-  onblur={() => navigation = undefined} />
+  onfocus={handleFocus} onblur={handleBlur} />
 
 <div class={['shell', { mac }]} style:--scale={workspace?.scale}>
   <header>
     <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
-      title="Toggle sidebar ({modifier}+B)" aria-expanded={sidebar} onclick={toggleSidebar}>
+      title={`Toggle sidebar (${modifier}+B)` + (hiddenAttention === 'waiting' ? ' · Needs your attention'
+        : hiddenAttention === 'problem' ? ' · Thread ran into a problem'
+        : hiddenAttention === 'ready' ? ' · Finished thread ready' : '')}
+      aria-expanded={sidebar} onclick={toggleSidebar}>
       <Wordmark width={66} />
-      <PanelLeft size={17} />
+      <span class={['toggle-icon', hiddenAttention]}><PanelLeft size={17} /></span>
     </button>
     {#if workspace}
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
@@ -448,13 +614,16 @@
 
   <div class="workspace">
     {#if workspace && (sidebar || navigation)}
-      <Sidebar {modifier} {running} {active} {navigation} {models} threads={rail} floating={!sidebar}
+      <Sidebar {modifier} {running} {waiting} {active} {navigation} {models} threads={rail} floating={!sidebar}
         onselect={select} onnew={() => newSession()} ondialog={show} />
     {/if}
     <main>
       {#if active}
         <div class="session-bar">
           <span class="truncate title" title={active.title}>{active.title}</span>
+          {#if active.archived}
+            <span class="badge">Archived</span>
+          {/if}
           {#if active.usage}
             {const usage = $derived(active.usage)}
             <span class="usage" title="Latest context and cost reported by the agent">
@@ -466,7 +635,18 @@
           {/if}
           <button class="icon" title={revealLabel} aria-label={revealLabel}
             onclick={() => active && reveal(active.project.path)}><FolderOpen size={18} /></button>
-          <button class="icon" title="Close session" aria-label="Close session"
+          {#if !active.terminal}
+            {#if active.archived}
+              <button class="icon" title="Unarchive session" aria-label="Unarchive session"
+                onclick={() => active && unarchiveSession(active, false)}><ArchiveRestore size={17} /></button>
+            {:else}
+              <button class="icon" aria-label="Archive session"
+                title={canArchive(active) ? `Archive session (${modifier}+Shift+A)` : 'Stop the agent before archiving'}
+                disabled={!canArchive(active)}
+                onclick={() => active && archiveThreads([active])}><Archive size={17} /></button>
+            {/if}
+          {/if}
+          <button class="icon" title={active.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
       {/if}
@@ -475,11 +655,24 @@
         <div class="error" role="alert">{error}<button class="icon" aria-label="Dismiss" onclick={() => error = ''}><X size={16} /></button></div>
       {/if}
 
+      {#if undoArchive && !panel}
+        <div class="undo" role="status"
+          onpointerenter={() => { undoPaused = true; clearTimeout(undoTimer) }}
+          onpointerleave={() => { undoPaused = false; scheduleUndoHide() }}
+          onfocusin={() => { undoPaused = true; clearTimeout(undoTimer) }}
+          onfocusout={() => { undoPaused = false; scheduleUndoHide() }}>
+          <span>{undoArchive.message}</span>
+          <button class="undo-action" onclick={undoLastArchive}>Undo</button>
+          <button class="icon" aria-label="Dismiss" onclick={clearUndo}><X size={15} /></button>
+        </div>
+      {/if}
+
       {#if workspace}
         <div class="stage">
           {#each threads.filter(t => t.terminal) as thread (thread.id)}
             <ClaudeTerminal id={thread.id} project={thread.project.path} visible={thread === active}
-              onexit={() => thread.closed = true} onnew={() => newSession()} />
+              onattention={() => terminalAttention(thread)}
+              onexit={() => terminalExit(thread)} onnew={() => newSession()} />
           {/each}
           {#if !active?.terminal}
             {#if active}
@@ -500,7 +693,7 @@
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
               modifiedEnter={preferences.modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
-              oncancel={() => active && api.cancel(active.id)} />
+              oncancel={() => active && cancelThread(active)} />
           {/if}
         </div>
       {/if}
@@ -514,13 +707,31 @@
 {/if}
 
 {#snippet sessionRow(thread: Thread)}
+  {const state = $derived(threadState(thread))}
+  {const status = $derived(threadStatusLabel(thread))}
   <div class="row">
-    <button class="item" title={thread.title} onclick={() => select(thread)} aria-current={active === thread}>
-      {#if thread.busy}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
+    <button class={['item', { archived: thread.archived }]} title={thread.title + (status ? ' · ' + status : '')}
+      onclick={() => select(thread)} aria-current={active === thread}>
+      {#if thread.busy && !thread.reviews?.length}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
       <span class="truncate">{thread.title}</span>
+      {#if thread.archived}
+        <span class="tag">Archived</span>
+      {:else if status && status !== 'Running'}
+        <span class={['tag', state]}>{status}</span>
+      {/if}
       {#if panel !== 'Projects'}<small class="truncate">{thread.project.name}</small>{/if}
     </button>
-    <button class="icon" title="Close session" aria-label="Close session" onclick={() => confirmClose(thread)}><X size={16} /></button>
+    {#if !thread.terminal}
+      {#if thread.archived}
+        <button class="icon" title="Unarchive session" aria-label="Unarchive session"
+          onclick={() => unarchiveSession(thread, false)}><ArchiveRestore size={16} /></button>
+      {:else if canArchive(thread)}
+        <button class="icon" title="Archive session" aria-label="Archive session"
+          onclick={() => archiveThreads([thread])}><Archive size={16} /></button>
+      {/if}
+    {/if}
+    <button class="icon" title={thread.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
+      onclick={() => confirmClose(thread)}><X size={16} /></button>
   </div>
 {/snippet}
 
@@ -541,7 +752,7 @@
             onclick={() => newSession(item.path)}><Plus size={17} /></button>
         </div>
         <div class="threads">
-          {#each threads.filter(t => t.project.path === item.path) as thread (thread.id)}
+          {#each [...activeThreads.filter(t => t.project.path === item.path), ...archivedThreads.filter(t => t.project.path === item.path)] as thread (thread.id)}
             {@render sessionRow(thread)}
           {:else}
             <small>No sessions yet</small>
@@ -552,14 +763,35 @@
       {#if panel === 'Search'}
         <input type="search" aria-label="Search sessions" placeholder="Search sessions and messages…" bind:value={query} />
       {:else}
-        <p>{running} running</p>
+        <div class="summary-bar">
+          <p>{running} running{#if waiting} · {waiting} waiting{/if}</p>
+          {#if settled.length}
+            <button class="text-action" onclick={() => archiveThreads(settled)}>Archive settled ({settled.length})</button>
+          {/if}
+        </div>
       {/if}
       <div class="results">
-        {#each threads.filter(t => !query || t.messages.some(m => m.text.toLowerCase().includes(query.toLowerCase()))) as thread (thread.id)}
-          {@render sessionRow(thread)}
+        {#if panel === 'Recent sessions'}
+          {#each activeThreads as thread (thread.id)}
+            {@render sessionRow(thread)}
+          {:else}
+            <p>{archivedThreads.length ? 'No active sessions.' : 'Your sessions will appear here after you send a message.'}</p>
+          {/each}
+          {#if archivedThreads.length}
+            <details class="archived-group" open={!activeThreads.length}>
+              <summary>Archived ({archivedThreads.length})</summary>
+              {#each archivedThreads as thread (thread.id)}
+                {@render sessionRow(thread)}
+              {/each}
+            </details>
+          {/if}
         {:else}
-          <p>{threads.length ? 'No matching sessions.' : 'Your sessions will appear here after you send a message.'}</p>
-        {/each}
+          {#each [...activeThreads, ...archivedThreads].filter(t => !query || t.messages.some(m => m.text.toLowerCase().includes(query.toLowerCase()))) as thread (thread.id)}
+            {@render sessionRow(thread)}
+          {:else}
+            <p>{threads.length ? 'No matching sessions.' : 'Your sessions will appear here after you send a message.'}</p>
+          {/each}
+        {/if}
       </div>
       {#if panel === 'Search' && !active}
         <div class="starters">
@@ -623,7 +855,20 @@
     border-radius: 5px;
   }
   .brand:hover { color: white; }
-  .brand :global(svg) { margin-left: 18px; color: var(--muted); }
+  .toggle-icon { position: relative; display: flex; align-items: center; margin-left: 18px; color: var(--muted); }
+  .toggle-icon.waiting::after, .toggle-icon.problem::after, .toggle-icon.ready::after {
+    content: '';
+    position: absolute;
+    top: -3px;
+    right: -4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid #111216;
+  }
+  .toggle-icon.waiting::after { background: #f6c676; }
+  .toggle-icon.problem::after { background: #f08d95; }
+  .toggle-icon.ready::after { background: #7fd1a5; }
   .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
     position: relative;
@@ -634,17 +879,27 @@
     --content: min(690px, 100% - 40px);
   }
   .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
+  .session-bar .icon:disabled { opacity: .4; cursor: default; }
+  .session-bar .icon:disabled:hover { background: none; color: var(--muted); }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
+  .badge {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    white-space: nowrap;
+  }
   .usage { display: flex; gap: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .usage strong { font-weight: 550; color: var(--text); }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   /* Floats over the session instead of pushing it down. */
-  .error {
+  .error, .undo {
     position: absolute;
     z-index: 1;
-    top: 70px;
     left: 50%;
     translate: -50%;
     display: flex;
@@ -652,13 +907,51 @@
     gap: 12px;
     max-width: var(--content);
     padding: 6px 8px 6px 16px;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px #0005;
+  }
+  .error {
+    top: 70px;
     overflow-wrap: anywhere;
     color: #ffb8b8;
     background: #2a1d20;
     border: 1px solid #5b373c;
-    border-radius: 12px;
-    box-shadow: 0 8px 24px #0005;
   }
+  .undo {
+    top: 16px;
+    font-size: 13px;
+    color: var(--text);
+    background: #1f222a;
+    border: 1px solid var(--edge);
+  }
+  .undo-action, .text-action { color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .undo-action:hover, .text-action:hover { text-decoration: underline; }
+  .summary-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .archived-group { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .archived-group summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 4px 0 8px;
+    list-style: none;
+  }
+  .archived-group summary::before { content: '▸ '; }
+  .archived-group[open] summary::before { content: '▾ '; }
+  .item.archived { color: var(--muted); }
+  .tag {
+    flex: none;
+    font-size: 11px;
+    line-height: 16px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    white-space: nowrap;
+  }
+  .tag.waiting { color: #f6c676; border-color: #5b4929; background: #2a2318; }
+  .tag.problem { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
+  .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
   .threads:last-child { margin-bottom: 0; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }

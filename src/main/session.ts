@@ -3,7 +3,7 @@ import {
   type ClientConnection, type RequestPermissionRequest, type RequestPermissionResponse,
   type NewSessionRequest, type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk'
-import { agents, type AgentId, type Answer, type Configuration, type SessionUpdate, type Tool } from '../shared/bridge'
+import { agents, type AgentId, type Answer, type Configuration, type PromptOutcome, type SessionUpdate, type Tool } from '../shared/bridge'
 import { BillingCheckError, requireClaudeBilling, SubscriptionError } from './accounts'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
@@ -172,7 +172,10 @@ export class Session {
           this.sessionId = undefined
           this.resumable = false
         } else {
-          this.emit({ type: 'error', text: this.disconnected(connection) })
+          this.emit({
+            type: this.resumable ? 'status' : 'error',
+            text: this.disconnected(connection)
+          })
         }
       }
     })
@@ -264,36 +267,41 @@ export class Session {
     }
   }
 
-  async prompt(text: string): Promise<void | 'unsent'> {
+  async prompt(text: string): Promise<PromptOutcome> {
     if (this.closed) throw new Error('Session closed. Start a new session to continue.')
     if (this.operation) throw new Error('This agent is already working.')
     this.operation = 'connecting'
     try {
       await this.ensureStarted()
-      if (this.closed || !this.sessionId || !this.connection) return
+      if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
       if (this.agent === 'claude') {
         this.operation = 'billing'
         this.billing = new AbortController()
         await requireClaudeBilling(this.launch, this.project, AbortSignal.any([this.connection.signal, this.billing.signal]))
       }
-      if (this.closed || this.stopping) return
+      if (this.closed || this.stopping) return this.stopping ? 'stopped' : 'failed'
       this.tools.clear()
       this.prompted = true
       this.operation = 'prompting'
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt: [{ type: 'text', text }]
       })
-      if (result.stopReason === 'cancelled') this.stopping = true
-      else if (!this.stopping && result.stopReason !== 'end_turn') {
-        this.emit({ type: 'status', text: 'Turn ended — ' + result.stopReason.replaceAll('_', ' ') })
+      if (result.stopReason === 'cancelled' || this.stopping) {
+        this.stopping = true
+        return 'stopped'
       }
+      if (result.stopReason !== 'end_turn') {
+        this.emit({ type: 'status', text: 'Turn ended — ' + result.stopReason.replaceAll('_', ' ') })
+        return 'incomplete'
+      }
+      return 'completed'
     } catch (error) {
-      if (this.closed || this.stopping) return
+      if (this.closed || this.stopping) return this.stopping ? 'stopped' : 'failed'
       this.finishTools()
       const message = this.failure(error)
       if (!this.sessionId) throw new Error(message)
       this.emit({ type: 'error', text: message })
-      if (!this.closed && this.operation !== 'prompting') return 'unsent'
+      return !this.closed && this.operation !== 'prompting' ? 'unsent' : 'failed'
     } finally {
       clearTimeout(this.stopTimer)
       this.reviews.cancel()
@@ -328,6 +336,16 @@ export class Session {
     }
     this.stopTimer = setTimeout(stop, 5000)
     void connection.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId }).catch(stop)
+  }
+
+  // Release the child process for an archived session when the agent can resume later.
+  park() {
+    if (this.closed || this.operation || this.startup || !this.resumable || !this.sessionId) return false
+    const connection = this.connection
+    if (!connection) return true
+    this.connection = undefined
+    connection.close()
+    return true
   }
 
   close() {

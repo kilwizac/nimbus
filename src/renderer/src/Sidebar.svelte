@@ -1,14 +1,15 @@
 <script lang="ts">
   import { Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
   import type { MeteredAgent } from '../../shared/bridge'
-  import type { Thread, ThreadNavigation } from './workspace'
+  import { threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
   import UsageButton from './UsageButton.svelte'
 
-  let { modifier, running, threads, active, navigation, floating, models, onselect, onnew, ondialog }: {
+  let { modifier, running, waiting = 0, threads, active, navigation, floating, models, onselect, onnew, ondialog }: {
     modifier: string
     running: number
+    waiting?: number
     threads: Thread[]
     active?: Thread
     navigation?: ThreadNavigation
@@ -40,27 +41,28 @@
 
   <div class={['threads', { peek }]}>
     <button class="history" aria-label="Recent sessions" aria-keyshortcuts="Control+Space"
-      title="Recent sessions · {running} running · Hold Ctrl+Space to peek"
+      title={`Recent sessions · ${running} running${waiting ? ` · ${waiting} waiting` : ''} · Hold Ctrl+Space to peek`}
       onclick={() => ondialog('Recent sessions')}>
       <Clock3 size={17} />
       {#if peek}
         <span>Threads</span>
-        <small>{running} running</small>
+        <small>{running} running{#if waiting} · {waiting} waiting{/if}</small>
       {/if}
     </button>
 
     <div class="list">
       {#each threads as thread, i (thread.id)}
         {const current = $derived(active === thread)}
+        {const state = $derived(threadState(thread))}
+        {const status = $derived(threadStatusLabel(thread))}
         {const shortcut = $derived(i < 9 ? ' (' + modifier + '+' + (i + 1) + ')' : '')}
-        {const name = $derived(thread.title + ' · ' + thread.project.name +
-          (thread.reviews?.length ? ' · Needs review' : thread.busy ? ' · Running' : ''))}
+        {const name = $derived(thread.title + ' · ' + thread.project.name + (status ? ' · ' + status : ''))}
         <div class="slot" {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
           <button class={['thread', { current, highlighted: navigation?.thread === thread }]}
             aria-label={name} aria-current={current} title={name + shortcut}
             aria-keyshortcuts={i < 9 ? (modifier === '⌘' ? 'Meta+' : 'Control+') + (i + 1) : undefined}
             onclick={() => onselect(thread)}>
-            <span class={['mark', { busy: thread.busy, waiting: thread.reviews?.length }]}>
+            <span class={['mark', state]}>
               {#if thread.terminal}
                 <Terminal size={18} />
               {:else}
@@ -70,7 +72,7 @@
             {#if peek}
               <span class="details">
                 <span class="truncate">{thread.title}</span>
-                <small class="truncate">{current ? 'Open · ' : ''}{thread.project.name}</small>
+                <small class="truncate">{current ? 'Open · ' : ''}{status && state !== 'working' ? status + ' · ' : ''}{thread.project.name}</small>
               </span>
               {#if i < 9}<kbd>{i + 1}</kbd>{/if}
             {/if}
@@ -156,7 +158,8 @@
   .slot, .mark { display: flex; align-items: center; justify-content: center; }
   .slot { height: 52px; }
   .mark { position: relative; width: 40px; height: 40px; flex: none; }
-  .busy::after {
+  .mark.ended { opacity: .55; }
+  .working::after, .stopping::after, .waiting::after, .problem::after, .ready::after {
     content: '';
     position: absolute;
     top: 26px;
@@ -165,16 +168,22 @@
     height: 6px;
     border-radius: 50%;
     border: 2px solid #14161b;
-    background: var(--accent);
   }
+  .working::after { background: var(--accent); }
+  .stopping::after { background: #7985a8; }
+  .ready::after { background: #7fd1a5; }
+  .problem::after { background: #f08d95; width: 7px; height: 7px; }
+  .waiting::after { background: #f6c676; width: 8px; height: 8px; animation: arrive 260ms ease-out; }
+  @keyframes arrive { from { scale: .5; opacity: .4; } to { scale: 1; opacity: 1; } }
   .current { background: #2b3344; }
-  .waiting::after { background: #f6c676; width: 8px; height: 8px; }
-  .current .busy::after { border-color: #2b3344; }
+  .current .mark::after { border-color: #2b3344; }
+  .peek .current .mark::after { border-color: #272b34; }
   .highlighted {
     anchor-name: --thread;
     background: #242c40;
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
+  .highlighted .mark::after { border-color: #242c40; }
 
   .peek {
     position: absolute;

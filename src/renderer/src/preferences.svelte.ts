@@ -1,6 +1,8 @@
 import { agentIds } from '../../shared/bridge'
 
 export const terminalSizes = [12, 14, 16, 18]
+export const notificationModes = ['off', 'attention', 'all'] as const
+export type NotificationMode = (typeof notificationModes)[number]
 
 const keys = {
   defaultAgent: 'default-agent',
@@ -12,11 +14,18 @@ const keys = {
 
 const saved = (key: keyof typeof keys) => localStorage.getItem(keys[key])
 
+function savedNotifications(): NotificationMode {
+  const value = saved('notifications')
+  if (value === 'true' || value === 'all') return 'all'
+  if (value === 'attention') return 'attention'
+  return 'off'
+}
+
 export const preferences = $state({
   defaultAgent: agentIds.find(id => id === saved('defaultAgent')) ?? 'codex',
   modifiedEnter: saved('modifiedEnter') === 'true',
   confirmIdleClose: saved('confirmIdleClose') !== 'false',
-  notifications: saved('notifications') === 'true',
+  notifications: savedNotifications(),
   terminalSize: terminalSizes.find(size => String(size) === saved('terminalSize')) ?? 14
 })
 

@@ -51,7 +51,7 @@ test('late diff details replace a path-only request without authorizing a stale 
   queue.refresh({ toolCallId: 'a', kind: 'edit',
     content: [{ type: 'diff', path: 'src/auth.ts', oldText: 'old', newText: 'new' }] })
   const updated = requests()[2]
-  expect(updated.review).toMatchObject({ missingEdit: false, options })
+  expect(updated).toMatchObject({ refreshed: true, review: { missingEdit: false, options } })
   expect(() => queue.answer(blocked.id, { optionId: 'apply' })).toThrow(/no longer active/)
   queue.answer(updated.id, { optionId: 'apply' })
   expect(await first).toEqual({ optionId: 'apply' })
@@ -90,7 +90,7 @@ test('Stop dismisses approvals immediately and resumes after the cancel timeout 
     await pending
     expect(cancelled()).toEqual(['pending'])
     expect(updates).not.toContainEqual({ type: 'closed' })
-    await session.prompt('continue')
+    expect(await session.prompt('continue')).toBe('completed')
     expect(calls()).toEqual(['session/new', 'slow', 'session/cancel', 'session/resume', 'continue'])
     expect(updates.filter(u => u.type === 'error')).toEqual([])
   } finally {
@@ -101,14 +101,14 @@ test('Stop dismisses approvals immediately and resumes after the cancel timeout 
 test('a crash dismisses pending reviews and failed resume can retry without silently starting a new chat', async () => {
   const { session, calls, reviews, updates, cancelled } = peer('retry')
   try {
-    await session.prompt('crash')
+    await expect(session.prompt('crash')).resolves.toBe('failed')
     expect(reviews()).toHaveLength(1)
     expect(updates).toContainEqual({ type: 'dismiss', id: reviews()[0].id })
     expect(cancelled()).toEqual(['pending'])
     expect(updates.at(-1)).toMatchObject({ type: 'error', text: expect.stringContaining('disconnected') })
     expect(await session.prompt('blocked')).toBe('unsent')
     expect(updates.at(-1)).toMatchObject({ type: 'error', text: expect.stringContaining('Could not resume') })
-    await session.prompt('continue')
+    expect(await session.prompt('continue')).toBe('completed')
     expect(calls()).toEqual(['session/new', 'crash', 'session/resume', 'session/resume', 'continue'])
     expect(updates).not.toContainEqual({ type: 'closed' })
   } finally {
@@ -120,13 +120,13 @@ test('Stop interrupts a stalled resume and preserves the session for another att
   test.setTimeout(10_000)
   const { session, calls, updates } = peer('hang')
   try {
-    await session.prompt('crash')
+    await expect(session.prompt('crash')).resolves.toBe('failed')
     const pending = session.prompt('blocked')
     await expect.poll(calls).toContain('session/resume')
     session.cancel()
-    await pending
+    await expect(pending).resolves.toBe('stopped')
     expect(updates.at(-1)).toMatchObject({ type: 'status', text: expect.stringContaining('Stopped') })
-    await session.prompt('continue')
+    expect(await session.prompt('continue')).toBe('completed')
     expect(calls()).toEqual(['session/new', 'crash', 'session/resume', 'session/resume', 'continue'])
   } finally {
     session.close()
@@ -136,11 +136,11 @@ test('Stop interrupts a stalled resume and preserves the session for another att
 test('a permission mode change on resume blocks the queued prompt until the user can review it', async () => {
   const { session, calls, updates } = peer('changed')
   try {
-    await session.prompt('crash')
+    await expect(session.prompt('crash')).resolves.toBe('failed')
     expect(await session.prompt('blocked')).toBe('unsent')
     expect(updates.at(-1)).toMatchObject({ type: 'error', text: expect.stringContaining('Permission mode changed') })
     expect((await session.configure()).mode?.current).toBe('auto')
-    await session.prompt('continue')
+    expect(await session.prompt('continue')).toBe('completed')
     expect(calls()).toEqual(['session/new', 'crash', 'session/resume', 'continue'])
   } finally {
     session.close()
@@ -150,7 +150,7 @@ test('a permission mode change on resume blocks the queued prompt until the user
 test('a disconnected agent without resume support is never replaced with a fresh conversation', async () => {
   const { session, calls, updates } = peer('unsupported')
   try {
-    await session.prompt('crash')
+    await expect(session.prompt('crash')).resolves.toBe('failed')
     expect(updates).toContainEqual({ type: 'closed' })
     await expect(session.prompt('continue')).rejects.toThrow(/Session closed/)
     expect(calls()).toEqual(['session/new', 'crash'])
@@ -383,11 +383,52 @@ test('cancel during a prompt that joined an in-flight preload aborts cleanly', a
     await new Promise(resolve => setTimeout(resolve, 20))
     session.cancel()
     await expect(preloading).rejects.toThrow()
-    await prompting
+    await expect(prompting).resolves.toBe('stopped')
     expect(updates.at(-1)).toEqual({ type: 'status', text: 'Stopped' })
     expect(updates.filter(u => u.type === 'error')).toEqual([])
     expect(updates).not.toContainEqual({ type: 'closed' })
     expect(calls()).not.toContain('session/prompt')
+  } finally {
+    session.close()
+  }
+})
+
+test('park releases a resumable child process silently and resumes on the next prompt', async () => {
+  const { session, calls, updates } = peer()
+  try {
+    expect(await session.prompt('first')).toBe('completed')
+    expect(session.park()).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(updates.filter(u => u.type === 'error')).toEqual([])
+    expect(updates).not.toContainEqual({ type: 'closed' })
+    expect(await session.prompt('after archive')).toBe('completed')
+    expect(calls()).toEqual(['session/new', 'first', 'session/resume', 'after archive'])
+  } finally {
+    session.close()
+  }
+})
+
+test('park keeps a non-resumable session intact and incomplete stop reasons report incomplete', async () => {
+  const { session, calls, updates } = inlinePeer('park-and-incomplete', `
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line)
+      record(method)
+      if (method === 'initialize') {
+        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      } else if (method === 'session/new') {
+        send({ id, result: { sessionId: 's1', modes } })
+      } else if (method === 'session/prompt') {
+        const text = params.prompt[0].text
+        send({ id, result: { stopReason: text === 'cutoff' ? 'max_tokens' : 'end_turn' } })
+      }
+    }
+  `)
+  try {
+    expect(await session.prompt('cutoff')).toBe('incomplete')
+    expect(updates.at(-1)).toEqual({ type: 'status', text: 'Turn ended — max tokens' })
+    expect(session.park()).toBe(false)
+    expect(await session.prompt('still live')).toBe('completed')
+    expect(calls().filter(entry => entry === 'session/new')).toHaveLength(1)
   } finally {
     session.close()
   }

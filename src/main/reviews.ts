@@ -44,13 +44,15 @@ export class Reviews {
       this.dismiss(request)
       request.id = randomUUID()
       request.review = permission(tool, request.options)
-      this.show(request)
+      this.show(request, true)
     }
   }
 
-  private show(request: Pending) {
+  private show(request: Pending, refreshed = false) {
     this.pending.set(request.id, request)
-    this.emit({ type: 'review', id: request.id, review: request.review })
+    this.emit(refreshed
+      ? { type: 'review', id: request.id, review: request.review, refreshed: true }
+      : { type: 'review', id: request.id, review: request.review })
   }
 
   private dismiss(request: Pending) {

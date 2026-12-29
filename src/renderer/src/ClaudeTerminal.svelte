@@ -6,10 +6,11 @@
   import { preferences } from './preferences.svelte'
   import { errorText } from './workspace'
 
-  let { id, project, visible, onexit, onnew }: {
+  let { id, project, visible, onattention, onexit, onnew }: {
     id: string
     project: string
     visible: boolean
+    onattention?: () => void
     onexit: () => void
     onnew: () => void
   } = $props()
@@ -57,6 +58,16 @@
       view = { terminal, fit }
 
       // The emulator owns the screen. No terminal data enters conversation history.
+      // Only explicit attention signals (BEL / OSC 9 / OSC 777) surface to the workspace.
+      const bell = terminal.onBell(() => { if (!ended) onattention?.() })
+      const osc9 = terminal.parser.registerOscHandler(9, () => {
+        if (!ended) onattention?.()
+        return true
+      })
+      const osc777 = terminal.parser.registerOscHandler(777, () => {
+        if (!ended) onattention?.()
+        return true
+      })
       const unsubscribe = api.onClaudeTerminal(id, data => {
         if (data === null) {
           terminal.options.disableStdin = true
@@ -83,6 +94,9 @@
       cleanup = () => {
         view = undefined
         observer.disconnect()
+        bell.dispose()
+        osc9.dispose()
+        osc777.dispose()
         unsubscribe()
         terminal.dispose()
       }

@@ -13,7 +13,7 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
     await page.getByRole('button', { name: 'Settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await settings.getByLabel('Send message with').selectOption({ label: process.platform === 'darwin' ? '⌘ + Enter' : 'Ctrl + Enter' })
-    await settings.getByRole('switch', { name: 'Desktop notifications' }).check()
+    await settings.getByLabel('Desktop notifications').selectOption('attention')
     await settings.getByRole('switch', { name: 'Confirm before closing' }).uncheck()
     await settings.getByRole('tab', { name: 'Keyboard shortcuts' }).click()
     await expect(settings.getByRole('tabpanel')).toContainText('Enter or Shift Enter')
@@ -43,7 +43,7 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
     await page.getByRole('button', { name: 'Settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await expect(settings.getByLabel('Send message with')).toHaveValue('true')
-    await expect(settings.getByRole('switch', { name: 'Desktop notifications' })).toBeChecked()
+    await expect(settings.getByLabel('Desktop notifications')).toHaveValue('attention')
     await expect(settings.getByRole('switch', { name: 'Confirm before closing' })).not.toBeChecked()
     await settings.getByRole('tab', { name: 'Appearance' }).click()
     await expect(settings.getByLabel('Interface size')).toHaveValue('125')
@@ -136,7 +136,7 @@ test('notifications and close confirmations follow the preferences', async ({}, 
     await dialog.getByRole('button', { name: 'Cancel' }).click()
 
     await page.keyboard.press('Control+,')
-    await dialog.getByRole('switch', { name: 'Desktop notifications' }).check()
+    await dialog.getByLabel('Desktop notifications').selectOption('attention')
     await dialog.getByRole('switch', { name: 'Confirm before closing' }).uncheck()
     await page.keyboard.press('Escape')
     await close.click()
@@ -149,6 +149,16 @@ test('notifications and close confirmations follow the preferences', async ({}, 
     await close.click()
     await expect(dialog).toContainText('stop the agent')
     await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await finish()
+    // "Needs attention" stays quiet for normal completions.
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+    expect(await alerts()).toEqual([])
+
+    await page.keyboard.press('Control+,')
+    await dialog.getByLabel('Desktop notifications').selectOption('all')
+    await page.keyboard.press('Escape')
+    await message.fill('Third')
+    await message.press('Enter')
     await finish()
     await expect.poll(alerts).toMatchObject([{ title: 'Codex is finished', body: 'Second' }])
 
@@ -187,20 +197,23 @@ test('a background chat sends one native notification that opens its session', a
     await app.evaluate(({ BrowserWindow, Notification, dialog }, folder) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
       const shown: Electron.Notification[] = []
+      const closed: string[] = []
       const focus = { value: true }
-      Object.assign(globalThis, { shown, focus })
+      Object.assign(globalThis, { shown, closed, focus })
       Notification.isSupported = () => true
       Notification.prototype.show = function () { shown.push(this) }
+      Notification.prototype.close = function () { closed.push(this.title) }
       BrowserWindow.getAllWindows()[0].isFocused = () => focus.value
     }, cwd)
-    type State = { shown: Electron.Notification[]; focus: { value: boolean } }
+    type State = { shown: Electron.Notification[]; closed: string[]; focus: { value: boolean } }
     const shown = () => app.evaluate(() =>
       (globalThis as unknown as State).shown.map(({ title, body }) => ({ title, body })))
+    const closed = () => app.evaluate(() => (globalThis as unknown as State).closed)
     await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
     await page.keyboard.press('Control+o')
     await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(cwd)
     await page.keyboard.press('Control+,')
-    await page.getByRole('switch', { name: 'Desktop notifications' }).check()
+    await page.getByLabel('Desktop notifications').selectOption('all')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Antigravity', exact: true }).click()
     const message = page.getByRole('textbox', { name: 'Message' })
@@ -219,9 +232,18 @@ test('a background chat sends one native notification that opens its session', a
     await expect(log).toHaveCount(0)
     await app.evaluate(() => { (globalThis as unknown as State).shown[0].emit('click') })
     await expect(log).toContainText('received while focused')
+    await expect.poll(closed).toContain('Antigravity needs your input')
     await page.getByRole('button', { name: 'Deny', exact: true }).click()
     await expect.poll(shown).toHaveLength(2)
     expect((await shown())[1].title).toBe('Antigravity is finished')
+
+    // Stopping a turn yourself never fires a "finished" notification.
+    await message.fill('wait')
+    await message.press('Enter')
+    await expect(log).toContainText('Waiting for cancellation')
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await expect(log).toContainText('Stopped')
+    expect(await shown()).toHaveLength(2)
   } finally {
     await app.close()
     unlinkSync(executable)

@@ -143,10 +143,12 @@ export type Review =
   | { kind: 'form'; message: string; form: Form }
 export type Answer = { optionId: string } | { answers: Record<string, ElicitationContentValue> } | null
 
+export type PromptOutcome = 'completed' | 'stopped' | 'incomplete' | 'failed' | 'unsent'
+
 export type SessionUpdate =
   | { type: 'settings'; settings: Settings }
   | { type: 'closed' }
-  | { type: 'review'; id: string; review: Review }
+  | { type: 'review'; id: string; review: Review; refreshed?: boolean }
   | { type: 'dismiss'; id: string }
   | { type: 'text' | 'thought'; text: string; messageId?: string }
   | { type: 'tool'; tool: Tool }
@@ -170,6 +172,8 @@ export interface Nimbus {
   openLink(link: Link): Promise<void>
   setScale(scale: Scale): Promise<void>
   notify(alert: Alert): Promise<void>
+  dismissNotification(id: string): Promise<void>
+  setBadge(count: number): Promise<void>
   onOpenSession(callback: (id: string) => void): () => void
   openClaudeTerminal(request: TerminalSize & { id: string; project: string }): Promise<void>
   writeClaudeTerminal(id: string, data: string): Promise<void>
@@ -180,9 +184,10 @@ export interface Nimbus {
   pickFiles(project: string): Promise<string[]>
   preload(request: SessionKey): Promise<Settings | null>
   configure(request: Configuration): Promise<Settings>
-  prompt(request: Prompt): Promise<void | 'unsent'>
+  prompt(request: Prompt): Promise<PromptOutcome | void>
   answer(id: string, requestId: string, answer: Answer): Promise<void>
   cancel(id: string): Promise<void>
+  parkSession(id: string): Promise<boolean>
   closeSession(id: string): Promise<void>
   onUpdate(callback: (id: string, update: SessionUpdate) => void): () => void
 }

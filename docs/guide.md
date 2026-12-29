@@ -58,13 +58,14 @@ Nimbus doesn't read Claude subscription limits. Open the terminal from the panel
 
 ![The thread list open over a conversation, with a preview of another thread where Codex is waiting for a response](threads.png)
 
-Each open thread has an icon in the sidebar, in the order you created them. A blue dot means the agent is working. An amber dot means it needs you.
+Each open thread has an icon in the sidebar, in the order you created them. A blue dot means the agent is working, an amber dot means it needs you (or a background terminal signaled for attention), a coral dot means it ran into a problem, and a green dot means a background turn finished cleanly. Opening a thread settles its finished or error dot; peeking leaves it alone. When the sidebar is hidden, the sidebar toggle shows the highest-priority dot.
 
 - **Peek.** Hold **Ctrl+Space** to see every thread. Use **↑** and **↓** to preview replies. Press **Enter** to open one, or release Space to go back to what you were doing.
 - **Cycle.** Hold **Ctrl** and tap **Tab** to move down the list. Release Ctrl to open the highlighted thread.
 - **Jump.** Press **Ctrl+1** through **Ctrl+9** to open a thread by its number. Peek shows the numbers.
+- **Archive.** Press **Ctrl+Shift+A** or choose the archive icon in the session bar to move a settled chat off the sidebar without deleting it. Archived chats stay searchable with **Ctrl+K** and appear under **Recent sessions**, where you can also **Archive settled** threads at once. Sending a follow-up in an archived chat brings it back automatically, resuming the agent process when supported.
 
-**Recent sessions** lists every chat and terminal you have open. Search with **Ctrl+K** looks through chat messages, but not terminal output.
+**Recent sessions** lists every active and archived chat and open terminal. Search with **Ctrl+K** looks through chat messages, including archived threads, but not terminal output.
 
 ## Keyboard shortcuts
 
@@ -73,6 +74,7 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | Shortcut | Action |
 | --- | --- |
 | **Ctrl+N** | New session |
+| **Ctrl+Shift+A** | Archive settled session |
 | **Ctrl+O** | Open a project |
 | **Ctrl+K** | Search sessions |
 | **Ctrl+B** | Show or hide the sidebar |
@@ -91,7 +93,7 @@ You can change the send key to **Ctrl+Enter** in **Settings → General**. While
 
 Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
-- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** tell you when a chat finishes or needs you while Nimbus is in the background. They're off by default and show the session title, which comes from your first message. Terminals don't send them. You can also turn off the confirmation for closing idle sessions. Nimbus always asks before closing one that is still working or a terminal that is still open.
+- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also turn off the confirmation for closing idle sessions. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Appearance.** Change the size of the whole interface or just the terminal text.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
 - **Keyboard shortcuts** and **About.** Look up a shortcut, find your version or report a bug.
