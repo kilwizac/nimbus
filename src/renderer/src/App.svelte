@@ -5,7 +5,7 @@
   } from '@lucide/svelte'
   import {
     agentIds, chatAvailable,
-    type AgentId, type Configuration, type ContextMode, type HandoffCapsule, type MeteredAgent,
+    type AgentId, type Configuration, type ContextMode, type HandoffCapsule,
     type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
@@ -94,12 +94,11 @@
   let worktreeBusy = $state(false)
   let worktreeMessage = $state<{ text: string; tone: 'ok' | 'warn' }>()
   // The model each agent would use next: the open session's, or the newest one that has started.
-  let models = $derived({ codex: modelFor('codex'), antigravity: modelFor('antigravity') })
+  let models = $derived({ codex: modelFor('codex'), claude: modelFor('claude'), antigravity: modelFor('antigravity') })
   let otherAvailableAgents = $derived(
     workspace ? agentIds.filter(a => a !== current.agent && chatAvailable(workspace!.launchers[a])) : []
   )
-  let notice = $derived(current.agent === 'claude' ? undefined
-    : limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
+  let notice = $derived(limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
   // Worth showing only once there's little room left. The session menu always has the numbers.
   let contextUsed = $derived(active?.usage && active.usage.size > 0 ? Math.round(active.usage.used / active.usage.size * 100) : 0)
   let matchingThreads = $derived([...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)))
@@ -129,7 +128,7 @@
     if (workspace) void api.setBadge(waiting).catch(() => {})
   })
 
-  function modelFor(agent: MeteredAgent) {
+  function modelFor(agent: AgentId) {
     if (current.agent === agent && current.settings) return selectedModel(current.settings)
     return selectedModel(threads.find(thread => thread.agent === agent && thread.settings)?.settings)
       ?? selectedModel(drafts[agent].settings)
@@ -1283,7 +1282,7 @@
 
 {#if workspace}
   <UsagePanel {workspace} {models} {active} floating={!sidebar} onopen={open => usageOpen = open}
-    onsetup={agent => show('Settings', agent)} onterminal={showTerminal} />
+    onsetup={agent => show('Settings', agent)} onsettings={() => show('Settings')} onterminal={showTerminal} />
 {/if}
 
 {#if active && !active.terminal && activeParticipants.length > 1}

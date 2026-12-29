@@ -46,13 +46,13 @@ If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to re
 
 ## Check your usage
 
-The two bars above the gear in the sidebar show what's left of your plan limits, with Codex on top and Antigravity below. Click them to see every limit and when it resets.
+The two bars above the gear in the sidebar show what's left of your plan limits, with Codex on top and Antigravity below. Claude joins them in the middle if you turn its limits on. Click them to see every limit and when it resets.
 
 Antigravity has separate limits for Gemini models and for Claude and GPT models. **In use** marks the set your current model draws from, and the bar follows it. If the limit behind your next message drops to 20% or runs out, a note appears next to the message box. You can still send, in case credits cover it.
 
 Nimbus checks when you open the panel and after a turn ends. Once an agent has reported its limits, Nimbus also checks when it starts and about every five minutes while you're using the window. These checks don't send a prompt. If one fails, you see the last reading and its time.
 
-Nimbus doesn't read Claude subscription limits. Open the terminal from the panel and type `/usage`. [Connect your agents](agents.md#plan-limits) explains why.
+Claude subscription limits are off by default. Turn on **Show Claude plan limits** in **Settings → General** to see them here, or open the terminal from the panel and type `/usage`. Some Claude models have a weekly limit of their own on top of the plan's. [Connect your agents](agents.md#plan-limits) explains how Nimbus reads them and why you have to opt in.
 
 ## Switch between threads
 

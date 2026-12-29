@@ -69,9 +69,11 @@ Nimbus shows the limits that each provider's own tools report. It uses your exis
 | --- | --- |
 | Codex | `quota/status` from the Codex ACP adapter, which asks OpenAI's local app server for your [rate limits](https://learn.chatgpt.com/docs/app-server) |
 | Antigravity | [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/), in version 1.5.22 or newer. Nimbus checks `agy login --status` first, so a check never starts a sign-in |
-| Claude | Nothing. Type `/usage` in the Claude Code terminal |
+| Claude, if you turn it on | `quota/status` from the Claude ACP adapter, which asks your local Claude Code |
 
-Anthropic requires prior approval to offer Claude.ai [rate limits](https://code.claude.com/docs/en/agent-sdk/overview#get-started) in third-party products, and its docs don't say whether displaying them counts. Nimbus leaves them to the CLI. Don't add a background `claude` call to read them without Anthropic's written approval.
+Claude limits are off until you turn on **Settings → General → Show Claude plan limits**. Nimbus then checks `claude auth status`, and only with a subscription does it start a short Claude Code session to read them. That session gets no prompt, tools, hooks, MCP servers or user settings, and leaves no history. Nimbus never reads or stores your Claude login token.
+
+Anthropic doesn't allow third-party developers to offer Claude.ai [rate limits](https://code.claude.com/docs/en/agent-sdk/overview#get-started) without prior approval, and its docs don't say whether displaying your own counts. Nimbus has no such approval, so keep this setting opt-in and off by default. The read also relies on a Claude Code feature marked experimental, so an update can break it. You can always type `/usage` in the Claude Code terminal instead.
 
 Some accounts have no limits to show, such as API-key logins and accounts whose organization hides them.
 

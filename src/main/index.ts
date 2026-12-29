@@ -2,8 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, she
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
-  agentIds, agents, links, meteredAgents, scales,
-  type AgentId, type AgentSetup, type Limits, type MeteredAgent, type SessionKey, type Project,
+  agentIds, agents, links, scales,
+  type AgentId, type AgentSetup, type Limits, type SessionKey, type Project,
   type Tool, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
@@ -100,8 +100,10 @@ function setupBridge(window: BrowserWindow) {
   const ledger = new ThreadLedger()
   const worktrees = new WorktreeManager()
   const accounts = new Map<AgentId, AbortController>()
-  const limitReads = new Map<MeteredAgent, { result: Promise<Limits>; cancel: AbortController }>()
-  const limitsReadAt = new Map<MeteredAgent, number>()
+  const limitReads = new Map<AgentId, { result: Promise<Limits>; cancel: AbortController }>()
+  const limitsReadAt = new Map<AgentId, number>()
+  // Off until the renderer passes on the user's choice, so nothing here can read Claude's limits first.
+  let claudeLimits = false
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
   let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
@@ -190,8 +192,9 @@ function setupBridge(window: BrowserWindow) {
     applyScale(window)
   })
 
-  // One read per agent at a time. Never opens a project, starts a conversation or sends a prompt.
-  function getLimits(agent: MeteredAgent) {
+  // One read per agent at a time. Never opens a project or sends a prompt.
+  function getLimits(agent: AgentId) {
+    if (agent === 'claude' && !claudeLimits) return Promise.resolve<Limits>({ state: 'unsupported' })
     const running = limitReads.get(agent)
     if (running) return running.result
     const launch = getLaunch(agent)
@@ -204,13 +207,20 @@ function setupBridge(window: BrowserWindow) {
     limitReads.set(agent, { result, cancel })
     return result
   }
-  async function updateLimits(id: AgentId, minAge = 0) {
-    const agent = meteredAgents.find(item => item === id)
-    if (!agent || window.isDestroyed() || Date.now() - (limitsReadAt.get(agent) ?? 0) < minAge) return
+  async function updateLimits(agent: AgentId, minAge = 0) {
+    if (agent === 'claude' && !claudeLimits) return
+    if (window.isDestroyed() || Date.now() - (limitsReadAt.get(agent) ?? 0) < minAge) return
     const limits = await getLimits(agent)
     if (!window.isDestroyed()) window.webContents.send('agent:limits-update', agent, limits)
   }
-  handle('agent:limits', (value: unknown) => getLimits(z.enum(meteredAgents).parse(value)))
+  handle('agent:limits', (value: unknown) => getLimits(z.enum(agentIds).parse(value)))
+  handle('agent:claude-limits', (value: unknown) => {
+    claudeLimits = z.boolean().parse(value)
+    if (claudeLimits) return
+    limitReads.get('claude')?.cancel.abort()
+    limitReads.delete('claude')
+    limitsReadAt.delete('claude')
+  })
 
   const agentSchema = z.enum(agentIds)
   handle('agent:check-clis', () => runCliCheck(false))
@@ -229,7 +239,7 @@ function setupBridge(window: BrowserWindow) {
       // Account setup never opens a project, starts a conversation or sends a prompt.
       const state = await runAccountAction(agent, action, launch, app.getPath('userData'), controller.signal)
       // The new account has its own limits.
-      if (action === 'login' && state === 'signed-in') void updateLimits(agent)
+      if (action === 'login' && (state === 'signed-in' || state === 'subscription')) void updateLimits(agent)
       return state
     } finally {
       if (accounts.get(agent) === controller) accounts.delete(agent)
@@ -478,6 +488,7 @@ function setupBridge(window: BrowserWindow) {
     for (const { cancel } of limitReads.values()) cancel.abort()
     limitReads.clear()
     limitsReadAt.clear()
+    claudeLimits = false
     for (const alert of alerts.values()) alert.close()
     alerts.clear()
     for (const terminal of terminals.values()) terminal.close()

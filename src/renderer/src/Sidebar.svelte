@@ -1,6 +1,6 @@
 <script lang="ts">
   import { CornerDownLeft, Plus, Search, Settings, Terminal } from '@lucide/svelte'
-  import type { MeteredAgent } from '../../shared/bridge'
+  import type { AgentId } from '../../shared/bridge'
   import { agents, threadParticipants, threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
@@ -14,7 +14,7 @@
     active?: Thread
     navigation?: ThreadNavigation
     floating: boolean
-    models: Partial<Record<MeteredAgent, string>>
+    models: Partial<Record<AgentId, string>>
     onselect: (thread: Thread) => void
     onnew: () => void
     ondialog: (name: 'Threads' | 'Settings') => void

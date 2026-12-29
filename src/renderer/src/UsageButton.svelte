@@ -1,13 +1,12 @@
 <script lang="ts">
-  import { meteredAgents, type MeteredAgent } from '../../shared/bridge'
-  import { agents } from './workspace'
-  import { agentWindows, tightest } from './usage.svelte'
+  import type { AgentId } from '../../shared/bridge'
+  import { agentWindows, planName, shownAgents, tightest } from './usage.svelte'
 
-  let { models }: { models: Partial<Record<MeteredAgent, string>> } = $props()
+  let { models }: { models: Partial<Record<AgentId, string>> } = $props()
 
-  let bars = $derived(meteredAgents.map(id => ({ id, left: tightest(agentWindows(id, models[id]))?.left })))
+  let bars = $derived(shownAgents().map(id => ({ id, left: tightest(agentWindows(id, models[id]))?.left })))
   let summary = $derived(bars.map(({ id, left }) =>
-    agents[id].name + (left === undefined ? ': no reading' : ' ' + left + '% left')).join(' · '))
+    planName(id) + (left === undefined ? ': no reading' : ' ' + left + '% left')).join(' · '))
 </script>
 
 <button aria-label="Usage" title="Usage · {summary}" popovertarget="usage">

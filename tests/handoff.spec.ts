@@ -8,7 +8,7 @@ import { Session } from '../src/main/session'
 import { formatCapsuleMarkdown } from '../src/renderer/src/workspace'
 import type {
   AgentId, Answer, Configuration, HandoffCapsule, HandoffPrepareRequest,
-  Limits, MeteredAgent, Prompt, PromptOutcome, ReviewAuditRequest, SessionUpdate
+  Limits, Prompt, PromptOutcome, ReviewAuditRequest, SessionUpdate
 } from '../src/shared/bridge'
 
 const SCREENSHOT_DIR = 'C:\\Users\\zacha\\.gemini\\antigravity\\brain\\17ce253b-d846-40f2-b0bd-b37e67a182bf'
@@ -699,7 +699,7 @@ test('quota-reached 1-click relay and closed-session recovery switch seamlessly 
         projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: false, version: '0.1.0', scale: 100,
         launchers: { codex: installed, claude: installed, antigravity: installed }
       }))
-      handle('agent:limits', (_e, agent: MeteredAgent): Limits => {
+      handle('agent:limits', (_e, agent: AgentId): Limits => {
         const resetsAt = Date.now() + 2 * 3_600_000
         if (agent === 'codex') {
           return { state: 'ready', pools: [{ models: [], windows: [{ label: '5-hour', left: 0, resetsAt }] }] }

@@ -1,26 +1,30 @@
 <script lang="ts">
   import { RefreshCw } from '@lucide/svelte'
-  import { agentIds, meteredAgents, type AgentId, type LimitWindow, type MeteredAgent, type Workspace } from '../../shared/bridge'
-  import { agents, type Thread } from './workspace'
+  import { agentIds, type AgentId, type LimitWindow, type Usage, type Workspace } from '../../shared/bridge'
+  import type { Thread } from './workspace'
+  import { preferences } from './preferences.svelte'
   import AgentIcon from './AgentIcon.svelte'
-  import { clock, clockTime, left, poolInUse, readAll, readings, untilReset, type Reading } from './usage.svelte'
+  import {
+    clock, clockTime, left, planName, poolsInUse, readAll, readings, shownAgents, untilReset, type Reading
+  } from './usage.svelte'
 
-  let { workspace, models, active, floating, onopen, onsetup, onterminal }: {
+  let { workspace, models, active, floating, onopen, onsetup, onsettings, onterminal }: {
     workspace: Workspace
-    models: Partial<Record<MeteredAgent, string>>
+    models: Partial<Record<AgentId, string>>
     active?: Thread
     floating: boolean
     onopen: (open: boolean) => void
     onsetup: (agent: AgentId) => void
+    onsettings: () => void
     onterminal: () => void
   } = $props()
 
   let panel = $state<HTMLDivElement>()
-  let loading = $derived(meteredAgents.some(id => readings[id].loading))
+  let loading = $derived(shownAgents().some(id => readings[id].loading))
   // Claude reports an estimated session cost on ACP chat turns.
   let cost = $derived(active?.agent === 'claude' && !active.terminal ? active.usage?.cost : undefined)
   let updated = $derived.by(() => {
-    const times = meteredAgents.flatMap(id => readings[id].issue ? [] : readings[id].readAt ?? [])
+    const times = shownAgents().flatMap(id => readings[id].issue ? [] : readings[id].readAt ?? [])
     if (!times.length) return loading ? 'Reading limits…' : 'No limits to show'
     const minutes = Math.floor((clock.now - Math.min(...times)) / 60_000)
     return minutes < 1 ? 'Updated just now' : 'Updated ' + minutes + ' min ago'
@@ -37,8 +41,8 @@
     action()
   }
 
-  function note(id: MeteredAgent, reading: Reading) {
-    const { name } = agents[id]
+  function note(id: AgentId, reading: Reading) {
+    const name = planName(id)
     if (!workspace.launchers[id].source) return { text: name + ' isn’t set up.', action: 'Set up' }
     switch (reading.issue) {
       case 'setup': return { text: 'Sign in to see your limits.', action: 'Set up' }
@@ -64,6 +68,10 @@
   </div>
 {/snippet}
 
+{#snippet sessionCost({ amount, currency }: NonNullable<Usage['cost']>)}
+  {amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {currency} estimated in this session.
+{/snippet}
+
 <div id="usage" class={['usage', { floating }]} popover="auto" role="dialog" aria-label="Usage"
   bind:this={panel} onbeforetoggle={toggled}>
   <header>
@@ -73,13 +81,12 @@
   </header>
 
   {#each agentIds as id (id)}
-    <section aria-label={id === 'claude' ? 'Claude' : agents[id].name}>
-      {#if id === 'claude'}
+    <section aria-label={planName(id)}>
+      {#if id === 'claude' && !preferences.claudeLimits}
         <h3><AgentIcon agent="claude" />Claude<small>{cost ? 'Session cost' : 'Subscription'}</small></h3>
-        <!-- Nimbus never reads Claude plan limits. The CLI shows them. -->
         <div class="note">
           {#if cost}
-            <span>No plan limits. {cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {cost.currency} estimated in this session.</span>
+            <span>{@render sessionCost(cost)}</span>
           {:else if workspace.claudeTerminal}
             <span>Type /usage in Claude Code.</span>
             <button onclick={() => leave(onterminal)}>Open terminal</button>
@@ -88,19 +95,25 @@
             <button onclick={() => leave(() => onsetup('claude'))}>Set up</button>
           {/if}
         </div>
+        {#if workspace.launchers.claude.source}
+          <div class="note">
+            <span>Nimbus can show your plan limits here.</span>
+            <button onclick={() => leave(onsettings)}>Open settings</button>
+          </div>
+        {/if}
       {:else}
         {const reading = $derived(readings[id])}
         {const stale = $derived(reading.issue === 'failed')}
         {const message = $derived(note(id, reading))}
-        {const inUse = $derived(models[id] ? poolInUse(id, models[id]) : undefined)}
+        {const inUse = $derived(models[id] ? poolsInUse(id, models[id]) : [])}
         <h3>
-          <AgentIcon agent={id} />{agents[id].name}
+          <AgentIcon agent={id} />{planName(id)}
           {#if stale && reading.limits && reading.readAt}<small>As of {clockTime(reading.readAt)}</small>{/if}
         </h3>
         {#if reading.limits}
           {#each reading.limits.pools as pool, i (i)}
             {#if pool.name}
-              <h4>{pool.name}{' '}{#if pool === inUse}<span>In use</span>{/if}</h4>
+              <h4>{pool.name}{' '}{#if inUse.includes(pool)}<span>In use</span>{/if}</h4>
             {/if}
             {#each pool.windows as item (item.label)}{@render meter(item, stale)}{/each}
           {/each}
@@ -117,6 +130,7 @@
             {/if}
           </div>
         {/if}
+        {#if id === 'claude' && cost}<p>{@render sessionCost(cost)}</p>{/if}
       {/if}
     </section>
   {/each}

@@ -1,6 +1,7 @@
 import {
-  meteredAgents, type AgentId, type LimitPool, type LimitWindow, type Limits, type MeteredAgent, type Settings, type Workspace
+  agentIds, type AgentId, type LimitPool, type LimitWindow, type Limits, type Settings, type Workspace
 } from '../../shared/bridge'
+import { preferences, setPreference } from './preferences.svelte'
 import { agents } from './workspace'
 
 type Ready = Extract<Limits, { state: 'ready' }>
@@ -15,23 +16,34 @@ const minute = 60_000
 const maxAge = 5 * minute
 const storageKey = 'limit-agents'
 
-export const readings = $state<Record<MeteredAgent, Reading>>({
-  codex: { loading: false }, antigravity: { loading: false }
+export const readings = $state<Record<AgentId, Reading>>({
+  codex: { loading: false }, claude: { loading: false }, antigravity: { loading: false }
 })
 export const clock = $state({ now: Date.now() })
+
+// Claude's limits are opt-in.
+export function shownAgents() {
+  return agentIds.filter(id => id !== 'claude' || preferences.claudeLimits)
+}
+
+// The plan belongs to Claude, not to the agent that uses it.
+export function planName(agent: AgentId) {
+  return agent === 'claude' ? 'Claude' : agents[agent].name
+}
 
 // Read in the background only for agents that have reported limits before, so
 // opening Nimbus doesn't start a CLI you don't use.
 const known = new Set((localStorage.getItem(storageKey) ?? '').split(',').filter(Boolean))
 
-function remember(agent: MeteredAgent, reports: boolean) {
+function remember(agent: AgentId, reports: boolean) {
   if (known.has(agent) === reports) return
   if (reports) known.add(agent)
   else known.delete(agent)
   localStorage.setItem(storageKey, [...known].join())
 }
 
-export function applyLimits(agent: MeteredAgent, result: Limits) {
+export function applyLimits(agent: AgentId, result: Limits) {
+  if (!shownAgents().includes(agent)) return
   const reading = readings[agent]
   clock.now = Date.now()
   if (result.state === 'ready') {
@@ -46,9 +58,9 @@ export function applyLimits(agent: MeteredAgent, result: Limits) {
   }
 }
 
-const triedAt = { codex: 0, antigravity: 0 }
+const triedAt = { codex: 0, claude: 0, antigravity: 0 }
 
-async function read(agent: MeteredAgent) {
+async function read(agent: AgentId) {
   const reading = readings[agent]
   if (reading.loading) return
   triedAt[agent] = Date.now()
@@ -63,16 +75,27 @@ async function read(agent: MeteredAgent) {
 }
 
 export function readAll(workspace: Workspace, age = 0) {
-  for (const agent of meteredAgents) {
+  for (const agent of shownAgents()) {
     if (workspace.launchers[agent].source && Date.now() - (readings[agent].readAt ?? 0) >= age) void read(agent)
   }
 }
 
+export async function setClaudeLimits(on: boolean, workspace: Workspace) {
+  setPreference('claudeLimits', on)
+  if (!on) {
+    readings.claude = { loading: false }
+    remember('claude', false)
+  }
+  await window.nimbus.setClaudeLimits(on)
+  if (on && preferences.claudeLimits && workspace.launchers.claude.source) void read('claude')
+}
+
 export function watchLimits(workspace: Workspace) {
+  if (preferences.claudeLimits) void window.nimbus.setClaudeLimits(true)
   function refresh() {
     clock.now = Date.now()
     if (!document.hasFocus()) return
-    for (const agent of meteredAgents) {
+    for (const agent of shownAgents()) {
       const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
       if (known.has(agent) && workspace.launchers[agent].source && clock.now - last >= maxAge) void read(agent)
     }
@@ -101,17 +124,20 @@ export function selectedModel(settings?: Settings) {
   return model?.options.find(item => item.value === model.current)?.name ?? model?.current
 }
 
-// Antigravity meters its models in separate pools. Only one of them applies to the next message.
-export function poolInUse(agent: MeteredAgent, model?: string): LimitPool | undefined {
+// Antigravity meters its models in separate pools, and only one applies to the next message.
+// A Claude model with its own limit draws from the plan's limits as well.
+export function poolsInUse(agent: AgentId, model?: string): LimitPool[] {
   const pools = readings[agent].limits?.pools ?? []
   const match = model && pools.find(pool => pool.models.some(name => model.toLowerCase().startsWith(name.toLowerCase())))
-  return match || (agent === 'codex' || pools.length === 1 ? pools[0] : undefined)
+  if (agent === 'claude') return pools.filter(pool => !pool.models.length || pool === match)
+  if (match) return [match]
+  return agent === 'codex' || pools.length === 1 ? pools.slice(0, 1) : []
 }
 
-export function agentWindows(agent: MeteredAgent, model?: string) {
-  const pool = poolInUse(agent, model)
+export function agentWindows(agent: AgentId, model?: string) {
+  const pools = poolsInUse(agent, model)
   // Until a model is known, show the lowest limit instead of implying there's room.
-  return pool ? pool.windows : readings[agent].limits?.pools.flatMap(item => item.windows) ?? []
+  return (pools.length ? pools : readings[agent].limits?.pools ?? []).flatMap(item => item.windows)
 }
 
 export function untilReset(time?: number) {
@@ -143,23 +169,24 @@ export interface Notice {
 }
 
 // Speaks up only when the limit behind the next message is low or used up.
-export function limitNotice(agent: MeteredAgent, model: string | undefined, canSwitch: boolean): Notice | undefined {
-  const pool = poolInUse(agent, model)
-  const item = pool && tightest(pool.windows)
+export function limitNotice(agent: AgentId, model: string | undefined, canSwitch: boolean): Notice | undefined {
+  const pools = poolsInUse(agent, model)
+  const item = tightest(pools.flatMap(pool => pool.windows))
   if (!item || item.left > 20) return
-  const limit = (pool.name ?? agents[agent].name) + ' ' + item.label.toLowerCase() + ' limit'
+  const limit = (pools.find(pool => pool.windows.includes(item))?.name ?? planName(agent)) + ' ' + item.label.toLowerCase() + ' limit'
   if (item.left > 0) {
     const reset = untilReset(item.resetsAt)
     return { reached: false, message: item.left + '% left in the ' + limit, detail: reset ? 'Resets in ' + reset : '' }
   }
-  const other = meteredAgents.find(id => id !== agent)!
-  const room = canSwitch && (tightest(agentWindows(other))?.left ?? 0) > 20
+  const room = (id: AgentId) => tightest(agentWindows(id))?.left ?? 0
+  const other = canSwitch
+    ? shownAgents().filter(id => id !== agent && room(id) > 20).sort((a, b) => room(b) - room(a)).at(0) : undefined
   return {
     reached: true, message: limit + ' reached',
     detail: [
       item.resetsAt && 'Resets ' + resetDay(item.resetsAt) + '.',
-      readings[agent].limits?.credits ? 'Credits cover extra use.' : room && agents[other].name + ' has room.'
+      readings[agent].limits?.credits ? 'Credits cover extra use.' : other && planName(other) + ' has room.'
     ].filter(Boolean).join(' '),
-    ...(room && { switchTo: other })
+    ...(other && { switchTo: other })
   }
 }

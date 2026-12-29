@@ -6,6 +6,7 @@
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
   import { preferences, setPreference, terminalSizes, type NotificationMode } from './preferences.svelte'
+  import { setClaudeLimits } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
@@ -96,6 +97,11 @@
     }
   }
 
+  function toggleClaudeLimits(on: boolean) {
+    error = ''
+    setClaudeLimits(on, workspace).catch(() => error = 'Couldn’t change the Claude limits setting.')
+  }
+
   function open(link: Link) {
     error = ''
     window.nimbus.openLink(link).catch(() => error = 'Couldn’t open the browser.')
@@ -155,6 +161,16 @@
           {/snippet}
           {@render setting('send-key', 'Send message with', preferences.modifiedEnter
             ? 'Enter adds a new line.' : 'Shift + Enter adds a new line.', sendKey)}
+        </div>
+        <h4>Usage</h4>
+        <div class="group">
+          {#snippet claudeLimits()}
+            <input type="checkbox" role="switch" id="claude-limits" aria-describedby="claude-limits-help"
+              checked={preferences.claudeLimits} onchange={e => toggleClaudeLimits(e.currentTarget.checked)} />
+          {/snippet}
+          {@render setting('claude-limits', 'Show Claude plan limits',
+            'Asks Claude Code for them in the background, without sending a prompt. Anthropic restricts showing these limits in other apps.',
+            claudeLimits)}
         </div>
         <h4>Alerts</h4>
         <div class="group">

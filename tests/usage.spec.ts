@@ -2,8 +2,8 @@ import { _electron, expect, test } from '@playwright/test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseAntigravity, parseCodex, readLimits } from '../src/main/usage'
-import type { Configuration, Limits, MeteredAgent } from '../src/shared/bridge'
+import { parseAntigravity, parseClaude, parseCodex, readLimits } from '../src/main/usage'
+import type { AgentId, Configuration, Limits, Nimbus } from '../src/shared/bridge'
 
 const fixture = fileURLToPath(new URL('./usage-agent.mjs', import.meta.url))
 const hours = (count: number) => new Date(Date.now() + count * 3_600_000).toISOString()
@@ -21,7 +21,7 @@ const groups = [
 ]
 const usage = (list?: object[]) => ({ status: 'SUCCESS', account: 'private@example.org', command: { name: 'usage', data: { groups: list } } })
 
-function run(agent: MeteredAgent, options: object, signal = new AbortController().signal) {
+function run(agent: AgentId, options: object, signal = new AbortController().signal) {
   const cwd = test.info().outputDir
   mkdirSync(cwd, { recursive: true })
   const log = join(cwd, 'calls')
@@ -33,7 +33,7 @@ function run(agent: MeteredAgent, options: object, signal = new AbortController(
     writeFileSync(join(cwd, name), body.replace('process.argv.slice(2)', `['${name}', ...process.argv.slice(2)]`))
   }
   const result = readLimits(agent, {
-    file: process.execPath, args: agent === 'codex' ? [fixture] : ['acp'],
+    file: process.execPath, args: agent === 'antigravity' ? ['acp'] : [fixture],
     env: { FIXTURE: JSON.stringify({ ...options, log }) }, source: 'installed'
   }, cwd, signal)
   return { result, calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean) }
@@ -68,6 +68,51 @@ test('Codex names windows by length and separates credits and model limits', () 
   ] })
   expect(parseCodex({ pools: [credits] })).toEqual({ state: 'unsupported' })
   expect(() => parseCodex({ pools: 'private' })).toThrow()
+})
+
+const claudeQuota = { pools: [
+  { poolId: 'plan', label: 'Plan usage', meters: [
+    { usedPercent: 22.4, window: 'PT5H', resetsAt: hours(2) }, { usedPercent: 41, window: 'P7D', resetsAt: hours(60) },
+    { usedPercent: 50, window: 'P7D', resetsAt: hours(60) }
+  ] },
+  { poolId: 'seven_day_opus', label: 'Opus weekly', meters: [{ usedPercent: 85, window: 'P7D', resetsAt: hours(60) }] },
+  { poolId: 'extra_usage', label: 'Extra usage', meters: [{ usedPercent: 12, label: 'Monthly spend limit' }] }
+] }
+
+test('Claude separates plan and model limits and leaves out extra usage', () => {
+  expect(parseClaude(claudeQuota)).toEqual({ state: 'ready', pools: [
+    { models: [], windows: [
+      { label: '5-hour', left: 78, resetsAt: expect.any(Number) }, { label: 'Weekly', left: 59, resetsAt: expect.any(Number) }
+    ] },
+    { name: 'Opus', models: ['Opus'], windows: [{ label: 'Weekly', left: 15, resetsAt: expect.any(Number) }] }
+  ] })
+  // The adapter answers with no pools when its own read fails.
+  expect(parseClaude({ pools: [] })).toEqual({ state: 'failed' })
+})
+
+test('Claude limits come from an isolated session without a prompt', async () => {
+  const auth = (fields: object) => JSON.stringify({ loggedIn: true, apiProvider: 'firstParty', ...fields })
+  const status = '--cli auth status --json'
+  let read = run('claude', { auth: auth({ authMethod: 'claude.ai' }), quota: { result: claudeQuota } })
+  expect((await read.result).state).toBe('ready')
+  const [check, start, session, ...rest] = read.calls()
+  expect([check, start]).toEqual([status, 'initialize'])
+  expect(JSON.parse(session.replace('session/new ', ''))).toEqual({
+    cwd: test.info().outputDir, mcpServers: [], _meta: { claudeCode: { options: {
+      settingSources: [], strictMcpConfig: true, tools: [], persistSession: false, allowDangerouslySkipPermissions: false
+    } } }
+  })
+  expect(rest).toEqual(['quota/status'])
+
+  // Without a subscription there is nothing to read, so no session starts.
+  for (const [reply, state] of [
+    [auth({ authMethod: 'api_key', apiKeySource: 'ANTHROPIC_API_KEY' }), 'unsupported'],
+    [JSON.stringify({ loggedIn: false }), 'setup'], ['private CLI output', 'failed']
+  ]) {
+    read = run('claude', { auth: reply })
+    expect(await read.result).toEqual({ state })
+    expect(read.calls()).toEqual([status])
+  }
 })
 
 test('reading limits runs only fixed commands and never signs in or prompts', async () => {
@@ -120,7 +165,7 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
         const calls: string[] = []
         const state = { calls, codex: 64, fail: false }
         Object.assign(globalThis, { limits: state })
-        handle('agent:limits', (_event, agent: MeteredAgent): Limits => {
+        handle('agent:limits', (_event, agent: AgentId): Limits => {
           calls.push(agent)
           if (state.fail) return { state: 'failed' }
           const resetsAt = Date.now() + 27 * hour - 1000
@@ -226,3 +271,89 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
     }
   })
 }
+
+test('Claude limits stay unread until they are turned on in settings', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    // With the real handler, a read is refused while the setting is off, whatever the renderer asks.
+    const ask = () => page.evaluate(() => (globalThis as unknown as { nimbus: Nimbus }).nimbus.limits('claude'))
+    expect(await ask()).toEqual({ state: 'unsupported' })
+    await app.evaluate(({ ipcMain }) => {
+      const calls: string[] = []
+      Object.assign(globalThis, { calls })
+      const handle = (name: string, action: Parameters<typeof ipcMain.handle>[1]) => {
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, action)
+      }
+      const installed = { source: 'installed' }
+      handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: true, version: '0.1.0', scale: 100,
+        launchers: { codex: installed, claude: installed, antigravity: installed }
+      }))
+      handle('agent:claude-limits', (_event, on: boolean) => { calls.push('claude ' + (on ? 'on' : 'off')) })
+      handle('agent:limits', (_event, agent: AgentId): Limits => {
+        calls.push(agent)
+        const resetsAt = Date.now() + 27 * 3_600_000 - 1000
+        if (agent !== 'claude') return { state: 'ready', pools: [{ models: [], windows: [{ label: 'Weekly', left: 64, resetsAt }] }] }
+        return { state: 'ready', pools: [
+          { models: [], windows: [{ label: '5-hour', left: 78, resetsAt }, { label: 'Weekly', left: 59, resetsAt }] },
+          { name: 'Opus', models: ['Opus'], windows: [{ label: 'Weekly', left: 15, resetsAt }] }
+        ] }
+      })
+      let model = 'sonnet'
+      handle('session:configure', (_event, { change }: Configuration) => {
+        model = change?.value ?? model
+        return { model: { current: model, options: [{ value: 'sonnet', name: 'Sonnet 5.6' }, { value: 'opus', name: 'Opus 5.6' }] } }
+      })
+    })
+    await page.reload()
+    const calls = () => app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls.splice(0))
+    const button = (name: string | RegExp) => page.getByRole('button', { name, exact: true })
+    const claude = page.getByRole('dialog', { name: 'Usage' }).getByRole('region', { name: 'Claude', exact: true })
+    const toggle = page.getByRole('switch', { name: 'Show Claude plan limits' })
+
+    await button('Usage').click()
+    await expect(claude.getByRole('meter')).toHaveCount(0)
+    expect((await calls()).toSorted()).toEqual(['antigravity', 'codex'])
+    await claude.getByRole('button', { name: 'Open settings' }).click()
+    await expect(toggle).not.toBeChecked()
+    await toggle.check()
+    await expect.poll(calls).toEqual(['claude on', 'claude'])
+    await page.keyboard.press('Escape')
+    await expect(button('Usage')).toHaveAttribute('title', /Claude 59% left/)
+    await button('Usage').click()
+    await expect(claude.getByRole('meter')).toHaveCount(3)
+    await expect(claude.getByRole('meter').first()).toHaveAttribute('aria-valuetext', '78% left, resets in 1d 3h')
+    await page.keyboard.press('Escape')
+
+    // A model's own limit applies on top of the plan's.
+    const notice = page.getByText('15% left in the Opus weekly limit')
+    await button('Claude Agent').click()
+    await button(/ model: /).click()
+    await expect(notice).toHaveCount(0)
+    await button('Opus 5.6').click()
+    await expect(notice).toBeInViewport({ ratio: 1 })
+    await expect(button('Usage')).toHaveAttribute('title', /Claude 15% left/)
+
+    // The choice survives a reload, and the main process hears it before the first read.
+    await calls()
+    await page.reload()
+    await expect.poll(async () => (await app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)).length).toBe(4)
+    expect((await calls())[0]).toBe('claude on')
+    await page.keyboard.press('Control+,')
+    await toggle.uncheck()
+    await expect.poll(calls).toEqual(['claude off'])
+    await page.keyboard.press('Escape')
+    await button('Usage').click()
+    await button('Refresh usage').click()
+    await expect(claude.getByRole('meter')).toHaveCount(0)
+    expect(await calls()).not.toContain('claude')
+    await expect(button('Usage')).not.toHaveAttribute('title', /Claude/)
+    expect(errors).toEqual([])
+  } finally {
+    await app.close()
+  }
+})

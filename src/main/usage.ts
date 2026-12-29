@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { RequestError } from '@agentclientprotocol/sdk'
+import { methods, RequestError } from '@agentclientprotocol/sdk'
 import { z } from 'zod'
-import type { LimitPool, LimitWindow, Limits, MeteredAgent } from '../shared/bridge'
+import type { AgentId, LimitPool, LimitWindow, Limits } from '../shared/bridge'
 import { runAccountAction } from './accounts'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'
@@ -26,7 +26,8 @@ function limitWindow(label: string, percent: number, reset?: string | null): Lim
   return left < 100 && time > Date.now() ? { label, left, resetsAt: time } : { label, left }
 }
 
-const codexQuota = z.object({
+// The Codex and Claude adapters both answer quota/status in this shape.
+const quotaStatus = z.object({
   pools: z.array(z.object({
     poolId: z.string(),
     label: name.nullish().catch(undefined),
@@ -53,7 +54,7 @@ function windowName(duration?: string | null) {
 }
 
 export function parseCodex(value: unknown): Limits {
-  const { pools } = codexQuota.parse(value)
+  const { pools } = quotaStatus.parse(value)
   const limits: LimitPool[] = []
   let credits: number | undefined
   for (const pool of pools) {
@@ -72,6 +73,28 @@ export function parseCodex(value: unknown): Limits {
     else limits.push({ name: pool.label ?? pool.poolId.slice(0, 60), windows, models: pool.label ? [pool.label] : [] })
   }
   return limits.length ? { state: 'ready', pools: limits, credits } : { state: 'unsupported' }
+}
+
+export function parseClaude(value: unknown): Limits {
+  const limits: LimitPool[] = []
+  for (const pool of quotaStatus.parse(value).pools) {
+    // Extra usage is a spending cap, not a plan limit.
+    if (pool.poolId === 'extra_usage') continue
+    const windows: LimitWindow[] = []
+    for (const meter of pool.meters) {
+      const label = windowName(meter.window)
+      if (!label || meter.usedPercent == null || windows.some(item => item.label === label)) continue
+      windows.push(limitWindow(label, 100 - meter.usedPercent, meter.resetsAt))
+    }
+    if (!windows.length) continue
+    if (pool.poolId === 'plan') limits.unshift({ windows, models: [] })
+    else if (pool.label) {
+      const model = pool.label.replace(/ weekly$/i, '')
+      limits.push({ name: model, windows, models: [model] })
+    }
+  }
+  // The adapter hides a failed read behind an empty reply.
+  return limits.length ? { state: 'ready', pools: limits } : { state: 'failed' }
 }
 
 const antigravityUsage = z.object({
@@ -110,13 +133,19 @@ export function parseAntigravity(value: unknown): Limits {
   return pools.length ? { state: 'ready', pools } : { state: 'unsupported' }
 }
 
-async function readCodex(launch: Launch, cwd: string, signal: AbortSignal): Promise<Limits> {
+async function readQuota(launch: Launch, cwd: string, signal: AbortSignal, claude = false): Promise<Limits> {
   const connection = connect(launch, cwd)
+  const options = { cancellationSignal: signal, stopWaitingOnCancel: true }
   try {
     await initialize(connection, signal)
-    return parseCodex(await connection.agent.request('quota/status', {}, {
-      cancellationSignal: signal, stopWaitingOnCancel: true
-    }))
+    // Claude Code only reports limits inside a session. This one gets no prompt, tools, hooks,
+    // MCP servers or user settings, and leaves no history.
+    if (claude) await connection.agent.request(methods.agent.session.new, {
+      cwd, mcpServers: [], _meta: { claudeCode: { options: {
+        settingSources: [], strictMcpConfig: true, tools: [], persistSession: false, allowDangerouslySkipPermissions: false
+      } } }
+    }, options)
+    return (claude ? parseClaude : parseCodex)(await connection.agent.request('quota/status', {}, options))
   } catch (error) {
     if (error instanceof RequestError) {
       if (error.code === RequestError.authRequired().code) return { state: 'setup' }
@@ -126,6 +155,14 @@ async function readCodex(launch: Launch, cwd: string, signal: AbortSignal): Prom
   } finally {
     connection.close()
   }
+}
+
+async function readClaude(launch: Launch, cwd: string, signal: AbortSignal): Promise<Limits> {
+  const account = await runAccountAction('claude', 'check', launch, cwd, signal)
+  if (account === 'subscription') return readQuota(launch, cwd, signal, true)
+  if (account === 'setup') return { state: 'setup' }
+  // API keys and cloud providers have no plan limits.
+  return { state: account === 'api-key' || account === 'cloud' ? 'unsupported' : 'failed' }
 }
 
 async function readAntigravity(launch: Launch, cwd: string, signal: AbortSignal): Promise<Limits> {
@@ -149,16 +186,17 @@ async function readAntigravity(launch: Launch, cwd: string, signal: AbortSignal)
   return parseAntigravity(JSON.parse((await run('usage', '--json')).stdout))
 }
 
-// Both reads use the user's own CLI and sign-in, start no conversation and send
-// no prompt. Nimbus never reads Claude subscription limits. See docs/agents.md.
+// Every read uses the user's own CLI and sign-in, and sends no prompt. Claude's
+// limits are opt-in, and the caller checks for that. See docs/agents.md.
 export async function readLimits(
-  agent: MeteredAgent, launch: Launch, cwd: string, cancel: AbortSignal
+  agent: AgentId, launch: Launch, cwd: string, cancel: AbortSignal
 ): Promise<Limits> {
   // Google's service can take more than a minute to answer.
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(agent === 'codex' ? 45_000 : 120_000)])
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(agent === 'antigravity' ? 120_000 : 45_000)])
   try {
     signal.throwIfAborted()
-    return await (agent === 'codex' ? readCodex : readAntigravity)(launch, cwd, signal)
+    if (agent === 'codex') return await readQuota(launch, cwd, signal)
+    return await (agent === 'claude' ? readClaude : readAntigravity)(launch, cwd, signal)
   } catch {
     // Never forward command output or child-process errors over IPC.
     return { state: 'failed' }
