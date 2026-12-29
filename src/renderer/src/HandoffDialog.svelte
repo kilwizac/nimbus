@@ -17,7 +17,7 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, CircleAlert, Copy, GitBranch, LoaderCircle, Terminal } from '@lucide/svelte'
   import { agentIds, chatAvailable, type HandoffCapsule, type Workspace } from '../../shared/bridge'
-  import { agents, type Thread } from './workspace'
+  import { agents, contextModes, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let {
@@ -177,8 +177,8 @@
           <button type="button" role="radio" aria-checked={mode === 'capsule'}
             class={['mode', { selected: mode === 'capsule' }]}
             onclick={() => mode = 'capsule'}>
-            <strong>Handoff capsule</strong>
-            <small>Goal, git state, decisions &amp; negative space</small>
+            <strong>{contextModes.relay.label}</strong>
+            <small>{contextModes.relay.about}</small>
           </button>
           <button type="button" role="radio" aria-checked={mode === 'fork'}
             disabled={!canNativeFork}
@@ -191,8 +191,8 @@
           <button type="button" role="radio" aria-checked={mode === 'cold-read'}
             class={['mode', { selected: mode === 'cold-read' }]}
             onclick={() => mode = 'cold-read'}>
-            <strong>Cold read (read-only)</strong>
-            <small>Fresh eyes without prior decisions</small>
+            <strong>{contextModes['cold-read'].label}</strong>
+            <small>{contextModes['cold-read'].about} Read-only.</small>
           </button>
         </div>
       </section>
@@ -243,7 +243,7 @@
 
       {#if showDecisions && capsule.decisions.length > 0}
         <div class="group">
-          <span class="sublabel">Decisions</span>
+          <span class="sublabel">Plan</span>
           {#each capsule.decisions as decision (decision.id)}
             <label class="check">
               <input type="checkbox" checked={selectedDecisions.includes(decision.id)}
@@ -256,7 +256,7 @@
 
       {#if capsule.negativeSpace.length > 0}
         <div class="group">
-          <span class="sublabel">Negative space</span>
+          <span class="sublabel">What went wrong</span>
           {#each capsule.negativeSpace as item (item.id)}
             <label class="check">
               <input type="checkbox" checked={selectedNegativeSpace.includes(item.id)}

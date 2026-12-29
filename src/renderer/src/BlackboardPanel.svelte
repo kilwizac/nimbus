@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Check, CircleAlert, FileCode, LoaderCircle } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
-  import { agents, threadParticipants, type Thread } from './workspace'
+  import { agents, contextModes, threadParticipants, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let {
@@ -92,7 +92,7 @@
             <div class="line">
               <strong>{agents[row.agent].name}</strong>
               <span class={['role', { cold: row.role === 'cold-read' }]}>
-                {row.role === 'cold-read' ? 'Cold read' : 'Driver'}
+                {row.role === 'cold-read' ? contextModes['cold-read'].label : 'Driver'}
               </span>
             </div>
             <small class="stats">
@@ -157,8 +157,8 @@
     {/if}
   </section>
 
-  <section aria-label="Negative space">
-    <h3>Negative space <small>{negativeSpace.length}</small></h3>
+  <section aria-label="What went wrong">
+    <h3>What went wrong <small>{negativeSpace.length}</small></h3>
     {#if negativeSpace.length}
       <ul class="neg-list">
         {#each negativeSpace as item (item.id)}

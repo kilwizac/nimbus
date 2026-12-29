@@ -113,6 +113,13 @@ export interface Thread extends Draft {
   terminalBanner?: string
 }
 
+// What an agent joining a thread sees along with your next message.
+export const contextModes: Record<ContextMode, { label: string; about: string; readOnly?: boolean }> = {
+  relay: { label: 'Summary', about: 'The goal, the plan, code changes and what went wrong.' },
+  'cold-read': { label: 'Changes only', about: 'Code changes and what went wrong. Good for an unbiased review.', readOnly: true },
+  full: { label: 'Recent messages', about: 'The last 24 messages, code changes and what went wrong.' }
+}
+
 export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
@@ -225,6 +232,10 @@ export function needsContextBridge(thread: Thread, targetAgent: AgentId): boolea
   return session.lastSeenTurnIndex < turns
 }
 
+export function nextContextMode(thread: Thread): ContextMode {
+  return thread.pendingContextMode ?? (thread.sessions?.[thread.agent]?.role === 'cold-read' ? 'cold-read' : 'relay')
+}
+
 export function threadParticipants(thread: Thread): AgentId[] {
   const seen = new Set<AgentId>()
   for (const agent of thread.participants ?? []) seen.add(agent)
@@ -307,13 +318,15 @@ export function formatCapsuleMarkdown(
       lines.push('', '```diff', capsule.git.diffExcerpt.trim(), '```')
     }
   }
-  if (selectedDecisions.length) {
+  const decisions = capsule.decisions.filter(item => selectedDecisions.includes(item.id))
+  if (decisions.length) {
     lines.push('', '## Decisions & plan')
-    for (const item of selectedDecisions) lines.push(`- ${item}`)
+    for (const { summary } of decisions) lines.push(`- ${summary}`)
   }
-  if (selectedNegativeSpace.length) {
+  const negativeSpace = capsule.negativeSpace.filter(item => selectedNegativeSpace.includes(item.id))
+  if (negativeSpace.length) {
     lines.push('', '## Negative space (avoid / failed)')
-    for (const item of selectedNegativeSpace) lines.push(`- ${item}`)
+    for (const { summary } of negativeSpace) lines.push(`- ${summary}`)
   }
   if (capsule.touchedFiles.length) {
     lines.push('', '## Touched files')

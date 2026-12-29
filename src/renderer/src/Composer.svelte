@@ -13,24 +13,20 @@
     type Setting,
     type Settings
   } from '../../shared/bridge'
-  import { agents, errorText, type AttachedThreadRef, type Thread } from './workspace'
+  import { agents, contextModes, errorText, type AttachedThreadRef, type Thread } from './workspace'
   import type { Notice } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
+  import ContextTag from './ContextTag.svelte'
   import blueHour from './blue-hour.png'
 
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
-  const contextModes: { id: ContextMode; label: string; hint: string }[] = [
-    { id: 'relay', label: 'Relay', hint: 'Summary + git state + negative space' },
-    { id: 'cold-read', label: 'Cold read (read-only)', hint: 'Diff + goal only · Read-only' },
-    { id: 'full', label: 'Full context', hint: 'Recent turns + git state' }
-  ]
 
   type SlashItem = Command & { builtIn?: 'handoff' | 'thread' }
 
   let {
     id, thread, project, launcher, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
-    contextMode, oncontextmode, showContextBridge = false,
+    contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [],
     onhandoff, oncontinuewith, otherAvailableAgents = []
   }: {
@@ -56,7 +52,6 @@
     onterminal?: () => void
     contextMode?: ContextMode
     oncontextmode?: (mode: ContextMode) => void
-    showContextBridge?: boolean
     attachedThreads?: AttachedThreadRef[]
     onattach?: (threadId: string) => void
     ondetach?: (threadId: string) => void
@@ -99,8 +94,6 @@
     const prefix = value.slice(1).toLowerCase()
     return agentIds.filter(id => id.startsWith(prefix) || agents[id].name.toLowerCase().startsWith(prefix))
   })
-  let activeContextMode = $derived(contextMode ?? 'relay')
-  let activeContextHint = $derived(contextModes.find(item => item.id === activeContextMode)?.hint ?? '')
   // A session with settings already has a running adapter, even after a rescan.
   let available = $derived(!!settings || chatAvailable(launcher))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
@@ -316,19 +309,29 @@
     </div>
   {:else}
     <div class="composer" bind:this={box}>
-      {#if attachedThreads.length}
-        <div class="attached" aria-label="Attached threads">
-          {#each attachedThreads as ref (ref.threadId)}
-            <span class="chip" title={ref.summary}>
-              <Link2 size={12} />
-              <span class="truncate">{ref.title}</span>
-              {#if ondetach}
-                <button type="button" aria-label={'Detach ' + ref.title} onclick={() => ondetach(ref.threadId)}>
-                  <X size={12} />
-                </button>
-              {/if}
-            </span>
-          {/each}
+      {#if contextMode || attachedThreads.length}
+        <div class="context">
+          {#if contextMode}
+            <ContextTag {agent} mode={contextMode} onmode={next => {
+              oncontextmode?.(next)
+              focus()
+            }} />
+          {/if}
+          {#if attachedThreads.length}
+            <div class="attached" aria-label="Attached threads">
+              {#each attachedThreads as ref (ref.threadId)}
+                <span class="chip" title={ref.summary}>
+                  <Link2 size={12} />
+                  <span class="truncate">{ref.title}</span>
+                  {#if ondetach}
+                    <button type="button" aria-label={'Detach ' + ref.title} onclick={() => ondetach(ref.threadId)}>
+                      <X size={12} />
+                    </button>
+                  {/if}
+                </span>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
       <textarea
@@ -388,7 +391,7 @@
               <span class="thread-option">
                 <AgentIcon agent={target} size={14} />
                 <span>@{target}</span>
-                <small>{agents[target].name}{thread && target !== agent ? ' · Cold read' : ''}</small>
+                <small>{agents[target].name}{thread && target !== agent ? ' · ' + contextModes['cold-read'].label : ''}</small>
               </span>
             </button>
           {/each}
@@ -471,19 +474,6 @@
         </div>
       {/if}
     </div>
-    {#if thread && showContextBridge}
-      <div class="bridge" role="region" aria-label="Join context">
-        <div class="segmented" role="group" aria-label="Context mode">
-          {#each contextModes as item (item.id)}
-            <button type="button" aria-pressed={activeContextMode === item.id}
-              onclick={() => oncontextmode?.(item.id)}>
-              {item.label}
-            </button>
-          {/each}
-        </div>
-        <span class="bridge-hint truncate" title={activeContextHint}>{activeContextHint}</span>
-      </div>
-    {/if}
     {#if notice}
       <div class={['limit', { reached: notice.reached }]} role="status">
         <strong>{notice.message}</strong>
@@ -549,7 +539,8 @@
   }
   .welcome .composer { flex: none; width: var(--content); }
   .composer:focus-within { border-color: #798bb6; }
-  .attached { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .context { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px -4px; }
+  .attached { display: contents; }
   .chip {
     display: inline-flex;
     align-items: center;
@@ -720,38 +711,6 @@
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
-  .bridge {
-    order: -1;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 0 12px 10px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .segmented {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    background: #17191c;
-    border: 1px solid #36393e;
-    border-radius: 999px;
-  }
-  .segmented button {
-    height: 22px;
-    padding-inline: 10px;
-    border-radius: 999px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .segmented button:hover { color: var(--text); }
-  .segmented button[aria-pressed="true"] {
-    background: #32353b;
-    color: var(--text);
-  }
-  .bridge-hint { min-width: 0; flex: 1; }
   .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
   .welcome .error { order: 0; padding: 12px 0 0; }
   .error button { color: var(--accent); display: inline; }

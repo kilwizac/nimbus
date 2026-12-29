@@ -4,7 +4,7 @@
   import AgentIcon from './AgentIcon.svelte'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
-  import { agents, threadParticipants, type Thread } from './workspace'
+  import { agents, contextModes, threadParticipants, type Thread } from './workspace'
 
   let {
     thread, onbranch, onpromote
@@ -91,7 +91,7 @@
             <AgentIcon agent={speaker} size={19} />
             <span>{agents[speaker].name}</span>
             {#if message.contextMode === 'cold-read'}
-              <span class="pill">Cold read</span>
+              <span class="pill">{contextModes['cold-read'].label}</span>
               {#if onpromote && !thread.busy && !message.promoted}
                 <button class="promote" type="button" onclick={() => onpromote(speaker, message.id)}>
                   Promote to driver

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { auditReview, buildPromptBlocks, inspectWorkspaceGit, ThreadLedger } from '../src/main/handoff'
 import { Session } from '../src/main/session'
+import { formatCapsuleMarkdown } from '../src/renderer/src/workspace'
 import type {
   AgentId, Answer, Configuration, HandoffCapsule, HandoffPrepareRequest,
   Limits, MeteredAgent, Prompt, PromptOutcome, ReviewAuditRequest, SessionUpdate
@@ -164,6 +165,74 @@ test('buildPromptBlocks omits primary prose in cold-read while relay includes de
   expect(relayText).toContain('Failed tool: legacy jwt decode')
   expect(relayText).toContain('&lt;/handoff_context')
   expect(relay.at(-1)).toEqual({ type: 'text', text: 'Continue implementation' })
+})
+
+test('a handoff brief lists the selected plan items and problems by name', () => {
+  const brief = formatCapsuleMarkdown({
+    sourceThreadId: 't', sourceTitle: 'Harden auth', sourceAgents: ['codex'], project: 'atlas', turnCount: 1,
+    objective: 'Finish auth hardening', git: { isRepo: false, changedFiles: [], diffStat: '', diffExcerpt: '' },
+    decisions: [{ id: 'd1', summary: 'Compare tokens in constant time' }, { id: 'd2', summary: 'Rewrite the router' }],
+    negativeSpace: [{ id: 'n1', kind: 'failed-tool', summary: 'Failed tool: legacy suite' }],
+    touchedFiles: [], canNativeFork: false
+  }, ['d1'], ['n1'], false)
+  expect(brief).toContain('- Compare tokens in constant time')
+  expect(brief).toContain('- Failed tool: legacy suite')
+  expect(brief).not.toContain('Rewrite the router')
+  expect(brief).not.toMatch(/- [dn]\d/)
+})
+
+test('a read-only turn uses the closest mode and gives back the previous one afterwards', async ({}, info) => {
+  const modesPeer = (name: string, modes: { id: string; name: string }[]) => inlineAcpPeer(info.outputPath(name), name, `
+    const modes = { currentModeId: ${JSON.stringify(modes[0].id)}, availableModes: ${JSON.stringify(modes)} }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line)
+      if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      else if (method === 'session/new') send({ id, result: { sessionId: 's', modes } })
+      else if (method === 'session/set_mode') { record('mode:' + params.modeId); send({ id, result: {} }) }
+      else if (method === 'session/prompt') { record('prompt'); send({ id, result: { stopReason: 'end_turn' } }) }
+    }
+  `)
+  const review = { mode: 'cold-read' as const, readOnly: true }
+
+  const claude = modesPeer('claude-modes', [
+    { id: 'acceptEdits', name: 'Accept edits' }, { id: 'default', name: 'Manual' }, { id: 'plan', name: 'Plan' }
+  ])
+  const updates: SessionUpdate[] = []
+  const session = new Session('claude', process.cwd(), claude.launch, update => updates.push(update))
+  try {
+    session.configureOptions({ readOnly: true })
+    await session.prompt('Review this', review)
+    await session.prompt('Anything else?')
+    expect(claude.calls()).toEqual(['mode:plan', 'prompt', 'prompt'])
+    // Leaving read-only shows the usual mode before the next message is sent.
+    session.configureOptions({ readOnly: false })
+    expect((await session.configure()).mode?.current).toBe('acceptEdits')
+    await session.prompt('Fix it')
+    expect(claude.calls().slice(3)).toEqual(['mode:acceptEdits', 'prompt'])
+
+    // A mode the person picks during a review is theirs to keep.
+    session.configureOptions({ readOnly: true })
+    await session.prompt('Review again', review)
+    await session.configure({ setting: 'mode', value: 'default' })
+    session.configureOptions({ readOnly: false })
+    await session.prompt('Fix it')
+    expect(claude.calls().slice(5)).toEqual(['mode:plan', 'prompt', 'mode:default', 'prompt'])
+    expect(updates.filter(update => update.type === 'status')).toEqual([])
+  } finally {
+    session.close()
+  }
+
+  const other = modesPeer('no-read-only', [{ id: 'auto', name: 'Auto' }])
+  const notices: SessionUpdate[] = []
+  const unrestricted = new Session('antigravity', process.cwd(), other.launch, update => notices.push(update))
+  try {
+    unrestricted.configureOptions({ readOnly: true })
+    await unrestricted.prompt('Review this', review)
+    expect(other.calls()).toEqual(['prompt'])
+    expect(notices).toContainEqual({ type: 'status', text: 'Antigravity has no read-only mode. It’s using its current permissions.' })
+  } finally {
+    unrestricted.close()
+  }
 })
 
 test('session/fork forks an inline ACP session advertising sessionCapabilities.fork', async ({}, info) => {
@@ -449,21 +518,33 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
 
     // 2. Switch mid-thread to Claude Agent via Composer pill.
     await page.getByRole('group', { name: 'Choose an agent' }).getByRole('button', { name: 'Claude Agent', exact: true }).click()
-    const bridge = page.getByRole('region', { name: 'Join context' })
-    await expect(bridge).toBeVisible()
-    await expect(bridge.getByRole('button', { name: 'Relay' })).toBeVisible()
-    await expect(bridge.getByRole('button', { name: 'Cold read (read-only)' })).toBeVisible()
-    await expect(bridge.getByRole('button', { name: 'Full context' })).toBeVisible()
+    const tag = page.getByRole('button', { name: /will see:/ })
+    await expect(tag).toHaveText('Claude Agent will see: Summary')
+    await tag.click()
+    const modes = page.getByRole('group', { name: 'What Claude Agent will see' })
+    await expect(modes.getByRole('button', { name: 'Summary' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(modes).toBeHidden()
+    await expect(tag).toBeFocused()
 
-    // 3. Select Cold read (read-only) and send turn.
-    await bridge.getByRole('button', { name: 'Cold read (read-only)' }).click()
+    // 3. Pick Changes only with the keyboard and send the turn.
+    await tag.press('Enter')
+    await page.keyboard.press('ArrowDown')
+    await expect(modes.getByRole('button', { name: 'Changes only' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(modes).toBeHidden()
+    await expect(tag).toHaveText('Claude Agent will see: Changes only')
+    await expect(message).toBeFocused()
     await message.fill('Review independently')
     await message.press('Enter')
 
-    // Verify divider, Claude attribution, Cold read pill, and Promote to driver.
-    await expect(log).toContainText('Claude Agent joined · Cold read (read-only)')
+    // Verify divider, Claude attribution, Changes only pill, and Promote to driver.
+    await expect(log).toContainText('Claude Agent joined · Changes only')
     await expect(log).toContainText('Claude cold-read: signature check looks clean.')
-    await expect(log.locator('.pill', { hasText: 'Cold read' })).toBeVisible()
+    await expect(log.locator('.pill', { hasText: 'Changes only' })).toBeVisible()
+    // The choice was used, so it goes away while the agent is still working.
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+    await expect(tag).toHaveCount(0)
 
     // 4. Verify ReviewCard shows requesting agent, Audit button AFTER permission options, and verdict strip.
     const reviewCard = page.getByRole('region', { name: 'Permission requested' })
@@ -481,7 +562,7 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
     await expect(reviewCard.locator('.audit-strip.safe')).toContainText('Safe')
     await expect(reviewCard.locator('.audit-strip.safe')).toContainText('token validation')
 
-    // Capture multi-provider Cold Read + Join Context Strip / ReviewCard screenshots.
+    // Capture multi-provider Changes only / ReviewCard screenshots.
     await page.screenshot({ path: join(SCREENSHOT_DIR, 'handoff-multi-coldread-1320x860.png') })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
     await page.waitForTimeout(150)
@@ -506,6 +587,7 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
 
     // Promote to driver is visible when idle.
     await expect(log.getByRole('button', { name: 'Promote to driver' })).toBeVisible()
+    await expect(tag).toHaveCount(0)
 
     // 5. Verify multi-agent sidebar badge (.co-agent) and Blackboard popover.
     const rail = page.getByRole('navigation', { name: 'Workspace' })

@@ -327,6 +327,7 @@ function setupBridge(window: BrowserWindow) {
   handle('session:prompt', async (value: unknown) => {
     const request = promptSchema.parse(value)
     const session = getSession(request)
+    session.configureOptions({ readOnly: !!request.readOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
     try {
       const outcome = await session.prompt(request.text, request.context)

@@ -5,7 +5,7 @@ import {
   type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk'
 import {
-  agents, type AgentId, type Answer, type Configuration, type ForkSessionResult,
+  agents, type AgentId, type Answer, type Choice, type Configuration, type ForkSessionResult,
   type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Tool
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
@@ -17,6 +17,12 @@ import { SessionSettings } from './settings'
 
 const READ_ONLY_MODE_RE = /read[- ]?only/i
 
+// Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
+function readOnlyMode(options: Choice['options']) {
+  return options.find(option => READ_ONLY_MODE_RE.test(option.value) || READ_ONLY_MODE_RE.test(option.name))
+    ?? options.find(option => option.value === 'plan')
+}
+
 export class Session {
   private connection?: ClientConnection
   private sessionId?: string
@@ -25,6 +31,8 @@ export class Session {
   private _canSystemPrompt = false
   private _canEmbeddedContext = false
   private readOnly = false
+  // The mode Nimbus switched away from to make this session read-only.
+  private modeBeforeReadOnly?: { from: string; to: string }
   private systemPrompt?: string
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
   private tools = new Map<string, Tool>()
@@ -65,14 +73,20 @@ export class Session {
   }
 
   private async applyReadOnlyMode(connection: ClientConnection, sessionId: string) {
-    if (!this.readOnly) return
-    const current = this.settings.value.mode?.current
-    const options = this.settings.value.mode?.options ?? []
-    const readOnlyChoice = options.find(
-      option => READ_ONLY_MODE_RE.test(option.value) || READ_ONLY_MODE_RE.test(option.name)
-    )
-    if (!readOnlyChoice || current === readOnlyChoice.value) return
-    await this.settings.change(connection, sessionId, { setting: 'mode', value: readOnlyChoice.value })
+    const { mode } = this.settings.value
+    const choice = mode && readOnlyMode(mode.options)
+    if (!this.readOnly || !choice || mode.current === choice.value) return
+    await this.settings.change(connection, sessionId, { setting: 'mode', value: choice.value })
+    this.modeBeforeReadOnly = { from: mode.current, to: choice.value }
+  }
+
+  private async leaveReadOnlyMode(connection: ClientConnection, sessionId: string) {
+    const previous = this.modeBeforeReadOnly
+    if (this.readOnly || !previous) return
+    this.modeBeforeReadOnly = undefined
+    // Keep a mode chosen since, by the person or by approving Claude's plan.
+    if (this.settings.value.mode?.current !== previous.to) return
+    await this.settings.change(connection, sessionId, { setting: 'mode', value: previous.from })
   }
 
   private createApp(
@@ -261,7 +275,8 @@ export class Session {
       this.sessionId = session.sessionId
       this.resumable = resumable
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
-      if (this.readOnly && !resuming) {
+      if (!resuming) {
+        this.modeBeforeReadOnly = undefined
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
       ready = true
@@ -382,6 +397,8 @@ export class Session {
     try {
       await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) throw new Error('Session closed.')
+      await this.leaveReadOnlyMode(this.connection, this.sessionId)
+      if (change?.setting === 'mode') this.modeBeforeReadOnly = undefined
       if (change) await this.settings.change(this.connection, this.sessionId, change)
       return this.settings.value
     } catch (error) {
@@ -401,6 +418,11 @@ export class Session {
       if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
       if (context?.readOnly) {
         await this.applyReadOnlyMode(this.connection, this.sessionId)
+        if (!readOnlyMode(this.settings.value.mode?.options ?? [])) {
+          this.emit({ type: 'status', text: agents[this.agent].name + ' has no read-only mode. It’s using its current permissions.' })
+        }
+      } else {
+        await this.leaveReadOnlyMode(this.connection, this.sessionId)
       }
       if (this.closed || this.stopping) return this.stopping ? 'stopped' : 'failed'
       this.tools.clear()

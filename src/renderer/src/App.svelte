@@ -10,8 +10,8 @@
     type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
-    activeSession, agents, append, canArchive, ensureSessions, errorText, findThreadBySession,
-    formatCapsuleMarkdown, highestAttention, isRunning, isSettledForArchive, needsContextBridge,
+    activeSession, agents, append, canArchive, contextModes, ensureSessions, errorText, findThreadBySession,
+    formatCapsuleMarkdown, highestAttention, isRunning, isSettledForArchive, needsContextBridge, nextContextMode,
     summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
     threadStatusLabel, type Draft, type Thread, type ThreadNavigation
   } from './workspace'
@@ -100,7 +100,8 @@
   let notice = $derived(current.agent === 'claude' ? undefined
     : limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
   let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
-  let showContextBridge = $derived(!!active && !active.terminal && needsContextBridge(active, active.agent))
+  // Only while there's still a choice to make. Once the message is sent, the thread shows what was used.
+  let contextMode = $derived(active && !active.busy && needsContextBridge(active, active.agent) ? nextContextMode(active) : undefined)
   let attachableThreads = $derived(
     threads
       .filter(t => !t.terminal && t !== active && !active?.attachedThreads?.some(a => a.threadId === t.id))
@@ -410,6 +411,8 @@
     const msg = active.messages.find(m => m.id === messageId)
     if (msg) msg.promoted = true
     switchThreadAgent(agent, 'relay')
+    // Show the agent's usual permission mode before the next message, not after it's sent.
+    if (!active.closed) configure().catch(e => error = errorText(e))
   }
 
   function attachThread(threadId: string) {
@@ -436,7 +439,7 @@
       try {
         const settings = await api.configure({
           id: session.sessionId, agent: session.agent, project: project.path,
-          threadId: target.id, readOnly: session.role === 'cold-read' ? true : undefined, change
+          threadId: target.id, readOnly: session.role === 'cold-read', change
         })
         session.settings = settings
         if (target.agent === session.agent) target.settings = settings
@@ -758,8 +761,8 @@
     if (options.includeGit && capsule.git.isRepo) {
       detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
     }
-    if (decisionTexts?.length) detailParts.push(`Decisions: ${decisionTexts.join('; ')}`)
-    if (negativeTexts.length) detailParts.push(`Negative space: ${negativeTexts.join('; ')}`)
+    if (decisionTexts?.length) detailParts.push(`Plan: ${decisionTexts.join('; ')}`)
+    if (negativeTexts.length) detailParts.push(`What went wrong: ${negativeTexts.join('; ')}`)
 
     const handedOff: Thread = {
       id: newThreadId,
@@ -787,7 +790,7 @@
     }
     append(handedOff, {
       type: 'divider',
-      text: `Handed off from “${source.title}” · ${contextMode === 'cold-read' ? 'Cold read (read-only)' : 'Capsule'}`,
+      text: `Handed off from “${source.title}” · ${contextModes[contextMode].label}`,
       agent: targetAgent,
       contextMode,
       contextDetail: detailParts.join('\n') || undefined
@@ -911,7 +914,7 @@
     const prebuiltContext = pendingHandoffContexts.get(thread.id)
     const bridgeNeeded = !prebuiltContext && needsContextBridge(thread, usedAgent)
     const attached = thread.attachedThreads ?? []
-    const contextMode: ContextMode = thread.pendingContextMode ?? (session.role === 'cold-read' ? 'cold-read' : 'relay')
+    const contextMode = nextContextMode(thread)
 
     thread.draft = ''
     thread.busy = true
@@ -971,13 +974,13 @@
         }
         const detailParts: string[] = []
         if (capsule?.git.isRepo) detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
-        if (decisions?.length) detailParts.push(`Decisions: ${decisions.join('; ')}`)
-        if (negativeSpace?.length) detailParts.push(`Negative space: ${negativeSpace.join('; ')}`)
+        if (decisions?.length) detailParts.push(`Plan: ${decisions.join('; ')}`)
+        if (negativeSpace?.length) detailParts.push(`What went wrong: ${negativeSpace.join('; ')}`)
         if (attached.length) detailParts.push(`Attached: ${attached.map(a => a.title).join(', ')}`)
         session.role = contextMode === 'cold-read' ? 'cold-read' : 'driver'
         append(thread, {
           type: 'divider',
-          text: `${agents[usedAgent].name} joined · ${contextMode === 'cold-read' ? 'Cold read (read-only)' : contextMode === 'full' ? 'Full context' : 'Relay'}`,
+          text: `${agents[usedAgent].name} joined · ${contextModes[contextMode].label}`,
           agent: usedAgent,
           contextMode,
           contextDetail: detailParts.join('\n') || undefined
@@ -1010,6 +1013,7 @@
       if (outcome === 'unsent') {
         if (!thread.draft) thread.draft = text
         if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
+        else if (bridgeNeeded) thread.pendingContextMode = contextMode
       } else {
         session.lastSeenTurnIndex = thread.messages.filter(m => m.type === 'user').length
       }
@@ -1034,6 +1038,7 @@
       notify(thread, 'ran into a problem', 'attention', usedAgent)
       if (!thread.draft) thread.draft = text
       if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
+      else if (bridgeNeeded) thread.pendingContextMode = contextMode
     } finally {
       session.busy = false
       session.stopping = false
@@ -1264,7 +1269,7 @@
               {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
               {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
-              contextMode={active ? (active.pendingContextMode ?? 'relay') : undefined}
+              {contextMode}
               oncontextmode={active ? (mode => {
                 if (!active) return
                 active.pendingContextMode = mode
@@ -1273,7 +1278,6 @@
                   session.role = mode === 'cold-read' ? 'cold-read' : 'driver'
                 }
               }) : undefined}
-              {showContextBridge}
               attachedThreads={active?.attachedThreads}
               onattach={attachThread}
               ondetach={detachThread}
