@@ -57,12 +57,15 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
         return [x, y, width, height].map(Math.round).join()
       }))
 
-      // Everything on the start page except labels that show the chosen agent and settings.
-      const start = 'img.sky, h1, .composer, textarea, .toolbar .icon, .mode, .send'
+      // Everything on the start page except controls sized to the chosen agent and settings.
+      const start = 'img.sky, h1, .composer, textarea, .toolbar .icon, .send'
       await expect(message).toBeVisible()
       await page.evaluate('document.fonts.ready.then(() => {})')
       const before = await places(start)
-      expect(before).toHaveLength(7)
+      expect(before).toHaveLength(6)
+      // The mode button grows leftward, so its edge next to Send stays put.
+      const modeEdge = () => page.locator('.mode').evaluate(node => Math.round(node.getBoundingClientRect().right))
+      const edge = await modeEdge()
       await page.locator('img.sky').evaluate(node => node.setAttribute('data-original', ''))
       for (const [name, label] of [
         [/ model: /, 'Available models'], ['Reasoning effort', 'Effort levels'], ['Permission mode', 'Permission modes']
@@ -71,10 +74,12 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
         await expect(list(label).getByRole('button')).toHaveCount(label === 'Permission modes' ? 4 : 2)
         await expect(list(label)).toBeInViewport({ ratio: 1 })
         expect(await places(start)).toEqual(before)
+        expect(await modeEdge()).toBe(edge)
       }
-      // Every permission mode shows without scrolling, and choosing one doesn't rewrap the rest.
+      // Every permission mode takes one short row, and choosing one doesn't move the rest.
       const modeList = list('Permission modes')
       expect(await modeList.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0)
+      expect((await modeList.boundingBox())!.height).toBeLessThan(140)
       const rows = await places('.options button')
       await modeList.getByRole('button', { name: 'Workspace access' }).click()
       await expect(button('Permission mode')).toHaveText('Workspace access')

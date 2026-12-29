@@ -72,29 +72,33 @@
     position-area: bottom span-right;
     justify-self: start;
     align-self: start;
-    margin: 8px 0 0;
-    width: max(264px, anchor-size(width) + 32px);
+    margin: 6px 0 0;
+    width: max-content;
+    min-width: 180px;
+    max-width: 320px;
     max-height: min(320px, 100% - 16px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 6px;
+    padding: 4px;
+    font-size: 13px;
     background: #1c1f26;
     color: var(--text);
     border: 1px solid var(--edge);
-    border-radius: 14px;
+    border-radius: 10px;
     box-shadow: 0 8px 24px #0005;
   }
   .heading, .notice { color: var(--muted); font-size: 12px; line-height: 16px; }
-  .heading { padding: 7px 10px; font-weight: 500; }
-  .notice { padding: 8px 10px; }
+  .heading { padding: 4px 8px; font-weight: 500; }
+  /* The notice wraps to the list's width instead of widening it. */
+  .notice { width: 0; min-width: 100%; padding: 4px 8px; }
   option:not([hidden]) {
     display: flex;
     align-items: center;
-    gap: 10px;
-    min-height: 36px;
-    margin-top: 2px;
-    padding: 6px 10px;
-    border-radius: 8px;
+    gap: 8px;
+    min-height: 28px;
+    margin-top: 1px;
+    padding: 4px 8px;
+    border-radius: 6px;
     cursor: pointer;
   }
   option .truncate { flex: 1; }
@@ -103,5 +107,5 @@
   option:checked { background: #2b3344; }
   option:checked :global(svg) { color: var(--accent); }
   option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  hr { margin: 6px; border: 0; border-top: 1px solid var(--edge); }
+  hr { margin: 4px; border: 0; border-top: 1px solid var(--edge); }
 </style>

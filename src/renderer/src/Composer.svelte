@@ -227,11 +227,12 @@
           {:else}
             {#each matches as command, i (command.name)}
               <button aria-label={'/' + command.name} aria-describedby={command.description ? 'command-' + i : undefined}
+                title={command.description}
                 onkeydown={commandKey} onclick={() => {
                   value = '/' + command.name + ' '
                   focus()
                 }}>
-                <span>/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}
+                <span class="truncate">/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}
                   {#if command.description}<small id={'command-' + i}>{command.description}</small>{/if}
                 </span>
               </button>
@@ -269,18 +270,18 @@
           title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
           disabled={thread?.busy || configuring || !hasEffort} aria-expanded={picker === 'thought_level'}
           onclick={() => toggle('thought_level')}>
-          <ChartNoAxesColumn size={16} />
+          <ChartNoAxesColumn size={14} />
           <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
-          <ChevronDown size={14} />
+          <ChevronDown size={12} />
         </button>
         <span class="rule"></span>
         <button class={['mode', { missing: !available }]} title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
           aria-label="Permission mode" aria-describedby="current-mode"
           disabled={thread?.busy || configuring || !available} aria-expanded={picker === 'mode'}
           onclick={() => toggle('mode')}>
-          <Shield size={16} />
+          <Shield size={14} />
           <span class="truncate" id="current-mode">{mode}</span>
-          <ChevronDown size={14} />
+          <ChevronDown size={12} />
         </button>
         {#if thread?.busy}
           <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
@@ -297,21 +298,17 @@
           {#if configuring}
             <p role="status">Loading {agents[agent].name} settings…</p>
           {:else if choices?.options.length}
-            {#if picker === 'mode'}
-              <p class="note">Some modes let {agents[agent].name} run tools without asking you.</p>
-            {/if}
             {#each choices.options as item, i (item.value)}
               {const description = $derived(picker === 'mode' && item.description)}
               <button aria-pressed={item.value === choices.current}
                 aria-label={item.name} aria-describedby={description ? 'mode-' + i : undefined}
+                title={description || undefined}
                 onclick={() => picker && choose(picker, item.value)}>
-                {#if description}
-                  <span>{item.name}<small id={'mode-' + i}>{description}</small></span>
-                {:else}
-                  {item.name}
-                {/if}
+                {item.name}
+                <!-- Shown as a tooltip, to keep each mode to one line. -->
+                {#if description}<span class="description" id={'mode-' + i}>{description}</span>{/if}
                 <!-- Every row keeps room for the mark, so choosing one never rewraps the text. -->
-                <Check size={16} />
+                <Check size={14} />
               </button>
             {/each}
           {:else if picker === 'mode'}
@@ -402,7 +399,7 @@
   /* A tight toolbar shrinks in stages: the divider, model, then mode.
      Even a sliver taken from a label would add an ellipsis. */
   .rule {
-    flex: 0 1e12 15px;
+    flex: 0 1e12 9px;
     min-width: 1px;
     height: 16px;
     background: linear-gradient(#454952, #454952) center / 1px 100% no-repeat;
@@ -463,11 +460,10 @@
   [aria-pressed="true"] .label { width: auto; visibility: visible; opacity: 1; }
   .label .truncate { flex: none; max-width: 186px; margin-inline: 7px; }
   [aria-pressed="true"] .truncate { flex: 0 1 auto; }
-  .effort, .mode { height: 32px; padding-inline: 8px; gap: 6px; border-radius: 8px; }
+  .effort, .mode { height: 26px; padding-inline: 7px; gap: 5px; border-radius: 7px; font-size: 13px; }
   .effort { flex: none; max-width: 134px; }
-  /* A fixed width keeps a new mode from moving the effort control.
-     Centering splits the spare room around a short name. */
-  .mode { flex: 0 1 180px; min-width: 100px; justify-content: center; }
+  /* Only as wide as its name. The cap keeps a long one from crowding the toolbar. */
+  .mode { flex: 0 1 auto; min-width: 72px; max-width: 180px; }
   .missing { opacity: .4; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
@@ -480,14 +476,17 @@
     position-anchor: --picker;
     position-area: top span-right;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    width: 340px;
-    max-height: 320px;
-    margin: 8px 0;
-    padding: 6px;
+    width: max-content;
+    min-width: 160px;
+    max-width: min(280px, 100% - 16px);
+    max-height: 240px;
+    margin: 6px 0;
+    padding: 4px;
+    font-size: 13px;
     color: var(--text);
     background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
     border: 1px solid var(--edge);
-    border-radius: 16px;
+    border-radius: 10px;
     box-shadow: 0 8px 24px #0005;
     scrollbar-width: thin;
     overscroll-behavior: contain;
@@ -496,32 +495,31 @@
   }
   @starting-style { .options { opacity: 0; } }
   .options.end { position-area: top span-left; }
-  /* Permission modes have descriptions. The height still fits above the start page's
-     toolbar in a short window, so the list flips there instead of leaving the screen. */
-  .options.end { width: min(400px, 100% - 16px); max-height: min(440px, 100dvh - 260px); }
   .welcome .options { position-area: bottom span-right; }
   .welcome .options.end { position-area: bottom span-left; }
-  .commands { position-anchor: --composer; position-area: top center; width: 100%; max-height: 260px; }
+  .commands { position-anchor: --composer; position-area: top center; width: 100%; max-width: 100%; max-height: 200px; }
   .welcome .commands { position-area: bottom center; }
   .options button {
+    position: relative;
     width: 100%;
-    min-height: 36px;
-    padding: 6px 10px;
-    gap: 12px;
+    min-height: 28px;
+    padding: 4px 8px;
+    gap: 16px;
     justify-content: space-between;
-    border-radius: 10px;
+    border-radius: 6px;
     text-align: left;
     overflow-wrap: anywhere;
   }
-  .options button + button { margin-top: 2px; }
-  .options [aria-pressed="true"] { background: #373e43; font-weight: 500; }
+  .options button + button { margin-top: 1px; }
+  .options [aria-pressed="true"] { background: #373e43; }
   .options :global(svg) { color: #a4e2dc; visibility: hidden; }
   .options [aria-pressed="true"] :global(svg) { visibility: visible; }
-  .options p { color: var(--muted); padding: 8px 10px; }
-  .options .note { margin-bottom: 6px; padding-block: 4px 10px; border-bottom: 1px solid var(--edge); font-size: 13px; line-height: 18px; }
-  .options.end button { padding-block: 8px; align-items: flex-start; }
-  .options small, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
-  .options small { display: block; margin-top: 2px; line-height: 18px; }
+  .options p { color: var(--muted); padding: 6px 8px; }
+  .options small, .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .options small { margin-left: 8px; }
+  .hint { margin-left: 6px; }
+  .commands button > span { min-width: 0; }
+  .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so errors go above it and it stays put. */
   .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
   .welcome .error { order: 0; padding: 12px 0 0; }
