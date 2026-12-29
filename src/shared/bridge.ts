@@ -242,7 +242,7 @@ export interface Command {
   hint?: string
 }
 
-export type Tool = Omit<ToolCallUpdate, 'status'> & { status?: ToolCallStatus | 'cancelled' }
+export type Tool = Omit<ToolCallUpdate, 'status'> & { status?: ToolCallStatus | 'cancelled'; exitCode?: number }
 export type Usage = Pick<UsageUpdate, 'size' | 'used' | 'cost'>
 export type Review =
   | { kind: 'permission'; tool: Tool; options: PermissionOption[]; missingEdit: boolean }
@@ -258,6 +258,7 @@ export type SessionUpdate =
   | { type: 'dismiss'; id: string }
   | { type: 'text' | 'thought'; text: string; messageId?: string }
   | { type: 'tool'; tool: Tool }
+  | { type: 'output'; toolCallId: string; text: string; replace: boolean }
   | { type: 'plan'; plan: PlanUpdateContent }
   | { type: 'removePlan'; planId: string }
   | { type: 'usage'; usage: Usage }

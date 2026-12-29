@@ -19,10 +19,12 @@ const request = (id, session = sessionId) => send({
 })
 let pending
 let replace
+let asked
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line)
   if (method === 'initialize') {
+    asked = params.clientCapabilities
     const sessionCapabilities = scenario === 'unsupported' ? {} : { resume: {} }
     send({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities } } })
   } else if (method === 'session/new' || method === 'session/resume') {
@@ -48,6 +50,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(params.sessionId, sessionId)
     const prompt = params.prompt[0].text
     appendFileSync('calls', prompt + '\n')
+    if (prompt === 'command') {
+      const command = (fields, _meta) => update({ sessionUpdate: 'tool_call_update', toolCallId: 'command', ...fields, _meta })
+      assert.equal(asked?._meta?.terminal_output_delta, true)
+      update({ sessionUpdate: 'tool_call', toolCallId: 'command', title: 'pnpm test', status: 'in_progress', kind: 'execute' })
+      for (let i = 1; i <= 500; i++) command({}, { terminal_output_delta: { terminal_id: 'command', data: 'line ' + i + '\n' } })
+      command({ status: 'failed' }, { terminal_exit: { terminal_id: 'command', exit_code: 2, signal: null } })
+      // A background command sends all of its output again at the end.
+      command({}, { terminal_output: { terminal_id: 'command', data: 'whole output' } })
+    }
     if (!['slow', 'crash', 'withdraw'].includes(prompt)) {
       send({ id, result: { stopReason: 'end_turn' } })
       continue

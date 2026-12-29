@@ -59,7 +59,10 @@ export interface Message {
   sessionId?: string
   messageId?: string
   expanded?: boolean
+  // When it was added, or when its tool call started or finished.
+  since?: number
   tool?: Tool
+  output?: string
   plan?: PlanUpdateContent
   contextMode?: ContextMode
   contextDetail?: string
@@ -446,6 +449,10 @@ export function append(
     }
     thread.reviews = [...thread.reviews ?? [], tagged]
   } else if (update.type === 'dismiss') {
+    // Time spent waiting for approval isn't time spent running.
+    const review = thread.reviews?.find(item => item.id === update.id)?.review
+    const command = review?.kind === 'permission' && thread.messages.findLast(m => m.tool?.toolCallId === review.tool.toolCallId)
+    if (command) command.since = Date.now()
     thread.reviews = thread.reviews?.filter(item => item.id !== update.id)
   } else if (update.type === 'divider') {
     thread.messages.push({
@@ -462,8 +469,17 @@ export function append(
       m => m.type === 'user' || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
     )
     const text = tool.title ?? tool.name ?? 'Tool call'
-    if (existing?.type === 'tool') Object.assign(existing, { text, tool })
-    else thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool, agent: speaker, sessionId })
+    if (existing?.type === 'tool') {
+      if (isToolRunning(existing.tool) !== isToolRunning(tool)) existing.since = Date.now()
+      Object.assign(existing, { text, tool })
+    } else {
+      thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool, agent: speaker, sessionId, since: Date.now() })
+    }
+  } else if (update.type === 'output') {
+    const command = thread.messages.findLast(
+      m => m.tool?.toolCallId === update.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
+    )
+    if (command) command.output = ((update.replace ? '' : command.output ?? '') + update.text).slice(-maxOutput)
   } else if (update.type === 'plan') {
     const { plan } = update
     const existing = thread.messages.find(
@@ -495,9 +511,49 @@ export function append(
       ...update,
       agent: speaker,
       sessionId,
+      since: Date.now(),
       ...(coldRead ? { contextMode: 'cold-read' as const } : {})
     })
   }
+}
+
+// The end of a command's output is the useful part, and the page has to lay all of it out.
+export const maxOutput = 100_000
+
+export function plainOutput(output: string) {
+  return output
+    // Colors, cursor moves and window titles, including one that's still arriving.
+    .replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\[[0-?]*[ -/]*(?:[@-~]|$)|[ -/]*(?:[0-~]|$))/g, '')
+    // A progress bar returns to the start of its line and writes over it.
+    .split('\n').map(line => line.trimEnd()).map(line => line.slice(line.lastIndexOf('\r') + 1)).join('\n')
+    .trimEnd()
+}
+
+export function isToolRunning(tool?: Tool) {
+  return tool?.status === 'pending' || tool?.status === 'in_progress'
+}
+
+// What the agent is doing right now, and since when.
+export function currentStep(thread: Thread) {
+  let since = 0
+  for (const message of thread.messages.toReversed()) {
+    // Anything still running from before the latest text is in the background.
+    if (message.type === 'user' || message.type === 'text' || message.type === 'thought') {
+      return { text: message.type === 'thought' && !since ? 'Thinking' : undefined, since: since || message.since }
+    }
+    if (isToolRunning(message.tool)) {
+      return { text: (message.tool?.kind === 'execute' ? 'Running ' : '') + message.text, since: message.since }
+    }
+    since = Math.max(since, message.since ?? 0)
+  }
+  return { text: undefined, since: since || undefined }
+}
+
+export function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000)
+  const minutes = Math.floor(seconds / 60)
+  if (!minutes) return seconds + 's'
+  return minutes < 60 ? minutes + 'm ' + seconds % 60 + 's' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm'
 }
 
 export function errorText(error: unknown) {

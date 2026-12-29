@@ -260,7 +260,7 @@ test('the composer toolbar fits long settings and lines up with the conversation
     await prompt.getByRole('textbox').fill('Hello')
     await prompt.getByRole('textbox').press('Enter')
     const log = page.getByRole('log')
-    await expect(log).toContainText('A long reply.')
+    await expect(log.locator('.response p')).toHaveCount(40)
     expect(await log.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
     const [messages, composer] = await Promise.all([
       log.locator('.messages').boundingBox(), prompt.locator('.composer').boundingBox()

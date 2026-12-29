@@ -75,7 +75,11 @@ export function connect(launch: Launch, cwd: string, app = client({ name: 'Nimbu
 
 export function initializeChat(connection: ClientConnection) {
   stderr.set(connection, '')
-  return initialize(connection, undefined, { session: { notices: {} }, elicitation: { form: {} }, plan: {} })
+  return initialize(connection, undefined, {
+    session: { notices: {} }, elicitation: { form: {} }, plan: {},
+    // Codex and Claude send a command's output as it runs to clients that ask for it.
+    _meta: { terminal_output_delta: true }
+  })
 }
 
 export async function initialize(

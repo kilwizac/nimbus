@@ -15,7 +15,7 @@ function peer(script: string) {
   }, process.cwd())
 }
 
-test('only chat connections advertise notices, plans and form elicitation', async () => {
+test('only chat connections advertise notices, plans, form elicitation and command output', async () => {
   for (const chat of [true, false]) {
     const connection = peer(`
       const result = { protocolVersion: 1, agentCapabilities: {}, _meta: params.clientCapabilities }
@@ -23,7 +23,9 @@ test('only chat connections advertise notices, plans and form elicitation', asyn
     `)
     try {
       const info = chat ? await initializeChat(connection) : await initialize(connection)
-      expect(info._meta).toEqual(chat ? { session: { notices: {} }, plan: {}, elicitation: { form: {} } } : {})
+      expect(info._meta).toEqual(chat ? {
+        session: { notices: {} }, plan: {}, elicitation: { form: {} }, _meta: { terminal_output_delta: true }
+      } : {})
     } finally {
       connection.close()
     }

@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
-  import { agents, contextModes, threadParticipants, type Thread } from './workspace'
+  import {
+    agents, contextModes, currentStep, duration, isToolRunning, plainOutput, threadParticipants, type Message, type Thread
+  } from './workspace'
 
   let {
     thread, onbranch, onpromote
@@ -15,6 +18,25 @@
   } = $props()
 
   let multiAgent = $derived(threadParticipants(thread).length > 1)
+  let step = $derived(currentStep(thread))
+
+  // Replies that were already here when the thread opened show in full right away.
+  let opened = $state(false)
+  onMount(() => { opened = true })
+
+  let now = $state(Date.now())
+  $effect(() => {
+    if (!thread.busy) return
+    now = Date.now()
+    const timer = setInterval(() => now = Date.now(), 1000)
+    return () => clearInterval(timer)
+  })
+
+  // The latest lines of a command that's still going. Quick ones finish before this would show.
+  function latestOutput({ tool, output, expanded, since }: Message) {
+    if (!output || expanded !== undefined || !thread.busy || !isToolRunning(tool) || now - (since ?? now) < 1000) return ''
+    return plainOutput(output.slice(-4000)).split('\n').slice(-8).join('\n')
+  }
 
   function watchSize(content: HTMLElement) {
     const log = content.parentElement!
@@ -105,7 +127,7 @@
               </button>
             {/if}
           </div>
-          <Markdown text={message.text} />
+          <Markdown text={message.text} live={opened} />
         </div>
       {:else if message.type === 'thought'}
         <details open={message.expanded}>
@@ -151,17 +173,24 @@
             {:else if tool.status === 'completed'}<Check size={15} />
             {:else}<Terminal size={15} />{/if}
             <span>{message.text}</span>
-            {#if tool.status && tool.status !== 'completed'}<small>{tool.status.replaceAll('_', ' ')}</small>{/if}
+            {#if tool.status && tool.status !== 'completed'}
+              <!-- Claude leaves a command pending while it runs. -->
+              <small>{(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}</small>
+            {/if}
           </span>
         {/snippet}
-        {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null}
+        {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null || message.output}
+          {const latest = $derived(latestOutput(message))}
           <div class={['tool-wrap', { branchable: showBranch }]}>
             <details open={message.expanded}>
               <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
               {#if message.expanded}
-                <div class="output"><ToolDetails {tool} /></div>
+                <div class="output">
+                  <div {@attach thread.busy && isToolRunning(tool) && watchSize}><ToolDetails {tool} output={message.output} /></div>
+                </div>
               {/if}
             </details>
+            {#if latest}<pre class="latest" aria-label="Latest output" aria-live="off">{latest}</pre>{/if}
             {#if showBranch}
               <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
                 onclick={() => onbranch?.(message.id)}>
@@ -188,7 +217,15 @@
       {/if}
     {/each}
     {#if thread.busy && !thread.reviews?.length}
-      <div class="notice"><LoaderCircle class="spin" size={15} />{thread.stopping ? `Stopping ${agents[thread.agent].name}…` : `${agents[thread.agent].name} is working…`}</div>
+      <div class="notice">
+        <LoaderCircle class="spin" size={15} />
+        {#if thread.stopping}
+          Stopping {agents[thread.agent].name}…
+        {:else}
+          <span class="truncate">{step.text ?? agents[thread.agent].name + ' is working…'}</span>
+          {#if step.since && now - step.since >= 2000}<span class="time" aria-hidden="true">· {duration(now - step.since)}</span>{/if}
+        {/if}
+      </div>
     {/if}
   </div>
 </div>
@@ -256,6 +293,17 @@
   .plan-title { display: flex; align-items: center; gap: 8px; }
   .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
   .failure { color: #ffacac; }
+  .time { margin-left: -5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tool-wrap:has(.latest) { border: 1px solid var(--line); border-radius: 12px; }
+  .tool-wrap:has(.latest) details { border-color: transparent; }
+  .latest {
+    margin: 0;
+    padding: 0 14px 12px 39px;
+    overflow: hidden;
+    color: var(--muted);
+    font: 12px/1.55 'Cascadia Code', Consolas, monospace;
+    text-overflow: ellipsis;
+  }
   small { margin-left: auto; font-size: 12px; white-space: nowrap; }
   .divider { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-block: 4px; }
   .divider-line {

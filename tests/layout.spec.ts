@@ -118,6 +118,8 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
       await message.fill('Hello')
       await message.press('Enter')
       const summary = page.locator('summary')
+      // The reply takes a moment to finish appearing.
+      await expect(page.locator('.response p')).toHaveCount(30)
       await expect(summary).toBeInViewport({ ratio: 1 })
       const thread = '.log, .composer, textarea, .user, .response, summary'
       const open = await places(thread)

@@ -36,6 +36,8 @@ export class Session {
   private systemPrompt?: string
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
   private tools = new Map<string, Tool>()
+  private outputs = new Map<string, { text: string; replace: boolean }>()
+  private outputTimer?: NodeJS.Timeout
   private reviews = new Reviews(update => this.emit(update))
   private operation?: 'configuring' | 'connecting' | 'prompting'
   private startup?: Promise<void>
@@ -133,6 +135,9 @@ export class Session {
     // Codex sends diff hunks on tool_call and only paths on the request.
     const { toolCallId } = update
     const previous = this.tools.get(toolCallId)
+    const exitCode = this.commandOutput(update)
+    // Output on its own doesn't change the tool call.
+    if (previous && Object.keys(update).every(key => ['sessionUpdate', 'toolCallId', '_meta'].includes(key))) return previous
     let content = update.content ?? previous?.content
     if (requesting && update.content && !update.content.some(item => item.type === 'diff')) {
       const diffs = previous?.content?.filter(item => item.type === 'diff')
@@ -147,7 +152,8 @@ export class Session {
       content,
       locations: update.locations ?? previous?.locations,
       rawInput: update.rawInput ?? previous?.rawInput,
-      rawOutput: update.rawOutput ?? previous?.rawOutput
+      rawOutput: update.rawOutput ?? previous?.rawOutput,
+      exitCode: exitCode ?? previous?.exitCode
     }
     this.tools.set(toolCallId, tool)
     this.emit({ type: 'tool', tool })
@@ -158,7 +164,30 @@ export class Session {
     return tool
   }
 
+  private commandOutput({ toolCallId, _meta }: ToolCallUpdate) {
+    const read = (key: string) => (_meta?.[key] ?? {}) as { data?: unknown; exit_code?: unknown }
+    const added = read('terminal_output_delta').data
+    const whole = read('terminal_output').data
+    if (typeof whole === 'string') this.outputs.set(toolCallId, { text: whole, replace: true })
+    if (typeof added === 'string') {
+      const waiting = this.outputs.get(toolCallId)
+      this.outputs.set(toolCallId, { text: (waiting?.text ?? '') + added, replace: !!waiting?.replace })
+    }
+    // A busy command can report thousands of times a second.
+    if (this.outputs.size) this.outputTimer ??= setTimeout(() => this.sendOutput(), 50)
+    const exitCode = read('terminal_exit').exit_code
+    return typeof exitCode === 'number' ? exitCode : undefined
+  }
+
+  private sendOutput() {
+    clearTimeout(this.outputTimer)
+    this.outputTimer = undefined
+    for (const [toolCallId, output] of this.outputs) this.emit({ type: 'output', toolCallId, ...output })
+    this.outputs.clear()
+  }
+
   private finishTools() {
+    this.sendOutput()
     for (const tool of this.tools.values()) {
       if (tool.status !== 'completed' && tool.status !== 'failed') {
         this.emit({ type: 'tool', tool: { ...tool, status: 'cancelled' } })

@@ -2,8 +2,14 @@
   import { diffLines } from 'diff'
   import type { Diff } from '@agentclientprotocol/sdk'
   import type { Tool } from '../../shared/bridge'
+  import { isToolRunning, maxOutput, plainOutput } from './workspace'
 
-  let { tool }: { tool: Tool } = $props()
+  let { tool, output = '' }: { tool: Tool; output?: string } = $props()
+
+  let printed = $derived(plainOutput(output))
+  // Codex sends the full output again if some of it was missed.
+  let repeated = $derived(!!printed && tool.content?.some(item =>
+    item.type === 'content' && item.content.type === 'text' && item.content.text.includes(printed)))
 
   function changes({ oldText, newText }: Diff) {
     // Bound diff work, never the preview. For very large rewrites show both
@@ -44,8 +50,6 @@
       {:else}
         <small>Attached {item.content.type}</small>
       {/if}
-    {:else if item.type === 'terminal'}
-      <small>Terminal {item.terminalId}</small>
     {:else if item.type === 'session'}
       <small>Session {item.sessionId}</small>
     {/if}
@@ -64,6 +68,13 @@
     <small>Output</small>
     <pre>{display(tool.rawOutput)}</pre>
   {/if}
+  {#if printed && !repeated}
+    <small>{output.length < maxOutput ? 'Output' : 'Output (only the end is kept)'}</small>
+    <pre>{printed}</pre>
+  {:else if !printed && !isToolRunning(tool) && tool.content?.some(item => item.type === 'terminal')}
+    <small>No output</small>
+  {/if}
+  {#if tool.exitCode}<small>Exit code {tool.exitCode}</small>{/if}
 </div>
 
 <style>
