@@ -49,7 +49,7 @@ You can also open the unmodified `claude` TUI directly inside Nimbus for `/statu
 2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Nimbus doesn't ask for confirmation first, so only open folders you trust.
 3. Run `/status` or `/usage` in the terminal to confirm your active account, billing method, and plan limits.
 
-Return to a running terminal through **Recent sessions**. Use **Close session** and open another terminal for a fresh start. Nimbus does not save or index terminal output. Claude Code can keep its own history.
+Return to a running terminal through **Threads**. Use **Close session** and open another terminal for a fresh start. Nimbus does not save or index terminal output. Claude Code can keep its own history.
 
 Note: Run Nimbus locally under your own OS account. Provider rules for third-party distributions and commercial hosting still apply—see [Anthropic's credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) and [hosting rules](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
 

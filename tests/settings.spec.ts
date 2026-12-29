@@ -17,14 +17,14 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
     await settings.getByRole('switch', { name: 'Confirm before closing' }).uncheck()
     await settings.getByRole('tab', { name: 'Keyboard shortcuts' }).click()
     await expect(settings.getByRole('tabpanel')).toContainText('Enter or Shift Enter')
-    await settings.getByRole('tab', { name: 'Appearance' }).click()
+    await settings.getByRole('tab', { name: 'General' }).click()
     await settings.getByLabel('Terminal text size').selectOption('16')
     expect(await zoom()).toBeCloseTo(.8)
     await settings.getByLabel('Interface size').selectOption('125')
     await expect.poll(zoom).toBeCloseTo(1)
     // The largest size still fits the smallest window.
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
-    for (const name of ['General', 'Appearance', 'Agents', 'Keyboard shortcuts', 'About']) {
+    for (const name of ['General', 'Agents', 'Keyboard shortcuts', 'About']) {
       await settings.getByRole('tab', { name }).click()
       await expect(settings).toBeInViewport({ ratio: 1 })
       expect(await settings.evaluate(node => [node, ...node.querySelectorAll('[role="tabpanel"]')]
@@ -45,7 +45,6 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
     await expect(settings.getByLabel('Send message with')).toHaveValue('true')
     await expect(settings.getByLabel('Desktop notifications')).toHaveValue('attention')
     await expect(settings.getByRole('switch', { name: 'Confirm before closing' })).not.toBeChecked()
-    await settings.getByRole('tab', { name: 'Appearance' }).click()
     await expect(settings.getByLabel('Interface size')).toHaveValue('125')
     await expect(settings.getByLabel('Terminal text size')).toHaveValue('16')
   } finally {

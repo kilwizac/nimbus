@@ -116,7 +116,7 @@
               <span class="pill">{contextModes['cold-read'].label}</span>
               {#if onpromote && !thread.busy && !message.promoted}
                 <button class="promote" type="button" onclick={() => onpromote(speaker, message.id)}>
-                  Promote to driver
+                  Let it make changes
                 </button>
               {/if}
             {/if}
@@ -281,11 +281,13 @@
     opacity: 1;
     pointer-events: auto;
   }
+  /* Steps read as one quiet list. Only plans and replies stand apart. */
+  .messages > :is(.tool-wrap, .notice, details) + :is(.tool-wrap, .notice, details) { margin-top: -10px; }
   .tool-wrap { position: relative; }
   .branch.overlay {
     position: absolute;
-    top: 11px;
-    right: 36px;
+    top: 0;
+    right: 26px;
     background: #17191d;
     border: 1px solid var(--edge);
   }
@@ -294,11 +296,9 @@
   .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
   .failure { color: #ffacac; }
   .time { margin-left: -5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .tool-wrap:has(.latest) { border: 1px solid var(--line); border-radius: 12px; }
-  .tool-wrap:has(.latest) details { border-color: transparent; }
   .latest {
     margin: 0;
-    padding: 0 14px 12px 39px;
+    padding: 6px 0 4px 25px;
     overflow: hidden;
     color: var(--muted);
     font: 12px/1.55 'Cascadia Code', Consolas, monospace;
@@ -322,12 +322,7 @@
     height: 1px;
     background: var(--line);
   }
-  .context-detail {
-    width: 100%;
-    padding: 0;
-    border: none;
-    border-radius: 0;
-  }
+  .context-detail { width: 100%; }
   .context-detail summary {
     justify-content: center;
     gap: 4px;
@@ -349,8 +344,9 @@
     max-height: 220px;
     overflow-y: auto;
   }
-  details, section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+  section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
   summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: 13px; line-height: 18px; }
+  summary:hover, summary:hover .notice:not(.failure) { color: var(--text); }
   summary .notice { flex: 1; min-width: 0; }
   summary > :global(svg) { margin-left: auto; }
   details[open] > summary > :global(svg) { transform: rotate(180deg); }

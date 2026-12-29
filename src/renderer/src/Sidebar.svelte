@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
+  import { CornerDownLeft, Plus, Search, Settings, Terminal } from '@lucide/svelte'
   import type { MeteredAgent } from '../../shared/bridge'
   import { agents, threadParticipants, threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
@@ -17,7 +17,7 @@
     models: Partial<Record<MeteredAgent, string>>
     onselect: (thread: Thread) => void
     onnew: () => void
-    ondialog: (name: 'Search' | 'Projects' | 'Recent sessions' | 'Settings') => void
+    ondialog: (name: 'Threads' | 'Settings') => void
   } = $props()
 
   let peek = $derived(navigation?.mode === 'peek')
@@ -32,18 +32,12 @@
   <button aria-label="New session" title="New session ({modifier}+N)" class="new" onclick={onnew}>
     <Plus size={21} />
   </button>
-  <button aria-label="Search" title="Search ({modifier}+K)" onclick={() => ondialog('Search')}>
-    <Search size={18} />
-  </button>
-  <button aria-label="Projects" title="Projects" onclick={() => ondialog('Projects')}>
-    <Folder size={18} />
-  </button>
-
   <div class={['threads', { peek }]}>
-    <button class="history" aria-label="Recent sessions" aria-keyshortcuts="Control+Space"
-      title={`Recent sessions · ${running} running${waiting ? ` · ${waiting} waiting` : ''} · Hold Ctrl+Space to peek`}
-      onclick={() => ondialog('Recent sessions')}>
-      <Clock3 size={17} />
+    <button class="history" aria-label="Threads"
+      aria-keyshortcuts={(modifier === '⌘' ? 'Meta' : 'Control') + '+K Control+Space'}
+      title={`Threads (${modifier}+K) · ${running} running${waiting ? ` · ${waiting} waiting` : ''} · Hold Ctrl+Space to peek`}
+      onclick={() => ondialog('Threads')}>
+      <Search size={18} />
       {#if peek}
         <span>Threads</span>
         <small>{running} running{#if waiting} · {waiting} waiting{/if}</small>
@@ -212,10 +206,10 @@
 
   .peek {
     position: absolute;
-    top: 154px;
+    top: 66px;
     left: 0;
     width: 322px;
-    max-height: calc(100% - 166px);
+    max-height: calc(100% - 78px);
     margin: 0;
     background: #191b21;
     border: 1px solid #363a43;

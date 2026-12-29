@@ -538,7 +538,7 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
     await message.fill('Review independently')
     await message.press('Enter')
 
-    // Verify divider, Claude attribution, Changes only pill, and Promote to driver.
+    // Verify divider, Claude attribution, Changes only pill, and Let it make changes.
     await expect(log).toContainText('Claude Agent joined · Changes only')
     await expect(log).toContainText('Claude cold-read: signature check looks clean.')
     await expect(log.locator('.pill', { hasText: 'Changes only' })).toBeVisible()
@@ -549,6 +549,7 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
     // 4. Verify ReviewCard shows requesting agent, Audit button AFTER permission options, and verdict strip.
     const reviewCard = page.getByRole('region', { name: 'Permission requested' })
     await expect(reviewCard).toContainText('Claude Agent')
+    await reviewCard.getByRole('button', { name: 'Second opinion' }).click()
     const footerButtons = reviewCard.locator('footer button')
     const buttonLabels = await footerButtons.allInnerTexts()
     expect(buttonLabels[0]).toBe('Deny')
@@ -585,15 +586,16 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
     expect(h1.audits[0].reviewerAgent).toBe('codex')
     expect(h1.audits[0].sessionId).toBe(claudePrompt.id)
 
-    // Promote to driver is visible when idle.
-    await expect(log.getByRole('button', { name: 'Promote to driver' })).toBeVisible()
+    // Let it make changes is visible when idle.
+    await expect(log.getByRole('button', { name: 'Let it make changes' })).toBeVisible()
     await expect(tag).toHaveCount(0)
 
     // 5. Verify multi-agent sidebar badge (.co-agent) and Blackboard popover.
     const rail = page.getByRole('navigation', { name: 'Workspace' })
     await expect(rail.locator('button.thread .co-agent')).toHaveCount(1)
-    await page.getByRole('button', { name: 'Blackboard', exact: true }).click()
-    const blackboard = page.getByRole('dialog', { name: 'Blackboard' })
+    await page.getByRole('button', { name: 'Session menu' }).click()
+    await page.getByRole('button', { name: 'Thread overview' }).click()
+    const blackboard = page.getByRole('dialog', { name: 'Thread overview' })
     await expect(blackboard).toBeVisible()
     await expect(blackboard).toContainText('Codex')
     await expect(blackboard).toContainText('Claude Agent')
@@ -630,7 +632,11 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
 
     // Pick Antigravity, check Archive source thread, and hand off & start.
     await dialog.getByRole('radiogroup', { name: 'Target agent' }).getByRole('radio', { name: /Antigravity/ }).click()
+    await expect(dialog.locator('summary')).toContainText('Summary · 2 changed files · 2 problems')
+    await expect(dialog.getByLabel('Archive source thread')).toBeHidden()
+    await dialog.getByText('Options', { exact: true }).click()
     await dialog.getByLabel('Archive source thread').check()
+    await expect(dialog.locator('summary')).toContainText('Archives this thread')
     await dialog.getByRole('button', { name: 'Hand off & start' }).click()
 
     await expect(dialog).toHaveCount(0)
@@ -857,6 +863,7 @@ test('Claude terminal bridge copies brief to terminal and never leaks terminal t
     await message.press('Enter')
     await expect(page.getByRole('log')).toContainText('Done: Prepare terminal brief')
 
+    await page.getByRole('button', { name: 'Session menu' }).click()
     await page.getByRole('button', { name: 'Hand off session' }).click()
     const dialog = page.getByRole('dialog', { name: 'Hand off' })
     await dialog.getByRole('radiogroup', { name: 'Target agent' }).getByRole('radio', { name: /Claude Code terminal/ }).click()
@@ -870,6 +877,7 @@ test('Claude terminal bridge copies brief to terminal and never leaks terminal t
     expect(afterToTerminal.copied[0]).toContain('src/index.ts')
 
     // 2. Claude Code terminal -> ACP thread: zero leaked terminal text.
+    await page.getByRole('button', { name: 'Session menu' }).click()
     await page.getByRole('button', { name: 'Hand off session' }).click()
     await expect(dialog).toBeVisible()
     await dialog.getByRole('radiogroup', { name: 'Target agent' }).getByRole('radio', { name: /Codex/ }).click()

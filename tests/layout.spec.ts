@@ -137,7 +137,10 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
       await summary.click()
       await expect(page.getByText('last line')).toBeHidden()
       expect(await places(thread)).toEqual(open)
-      await page.locator('.session-bar button').first().click()
+      await button('Session menu').click()
+      await expect(page.getByRole('toolbar', { name: 'Session actions' })).toBeInViewport({ ratio: 1 })
+      expect(await places(thread)).toEqual(open)
+      await button(/^Show in/).click()
       await expect(page.getByRole('alert')).toContainText('Cannot open the folder.')
       expect(await places(thread)).toEqual(open)
 

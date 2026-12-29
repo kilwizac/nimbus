@@ -159,8 +159,8 @@ test('threads surface background attention, settle when viewed, and archive with
     // Add a draft on Current task so bulk "Archive settled" spares it, while Broken task is still unseen (problem).
     await page.keyboard.press('Control+4')
     await message.fill('Keep me active')
-    await page.getByRole('button', { name: 'Recent sessions' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Recent sessions' })
+    await page.getByRole('button', { name: 'Threads', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Threads' })
     await expect(dialog.getByRole('button', { name: 'Archive settled (1)' })).toBeVisible()
     await dialog.getByRole('button', { name: 'Archive settled (1)' }).click()
     await expect(dialog.getByText('Archived (1)')).toBeVisible()
@@ -171,7 +171,7 @@ test('threads surface background attention, settle when viewed, and archive with
 
     // Archived threads remain searchable in Ctrl+K and auto-unarchive when you send a follow-up.
     await page.keyboard.press('Control+k')
-    const search = page.getByRole('dialog', { name: 'Search' })
+    const search = page.getByRole('dialog', { name: 'Threads' })
     await search.getByRole('searchbox').fill('All done')
     await expect(search).toContainText('Archived')
     await search.getByText('Done task').click()

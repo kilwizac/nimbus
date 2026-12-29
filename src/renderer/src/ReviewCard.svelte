@@ -20,6 +20,7 @@
   let auditing = $state<AgentId>()
   let audit = $state<ReviewAuditResult>()
   let auditError = $state('')
+  let choosing = $state(false)
 
   $effect.pre(() => {
     void request.id
@@ -28,6 +29,7 @@
     auditing = undefined
     audit = undefined
     auditError = ''
+    choosing = false
   })
 
   async function respond(answer: Answer) {
@@ -112,7 +114,9 @@
           {#if option.kind.endsWith('_always')}<small>Applies to future requests</small>{/if}
         </button>
       {/each}
-      {#if !review.missingEdit && reviewers.length}
+      {#if !review.missingEdit && reviewers.length > 1 && !choosing}
+        <button class="audit-btn" {disabled} onclick={() => choosing = true}>Second opinion</button>
+      {:else if !review.missingEdit}
         {#each reviewers as reviewer (reviewer)}
           <button class="audit-btn" disabled={disabled || !!auditing}
             onclick={() => runAudit(reviewer)}>

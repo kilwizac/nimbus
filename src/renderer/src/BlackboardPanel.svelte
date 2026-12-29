@@ -75,15 +75,14 @@
   }
 </script>
 
-<div id="blackboard" class="blackboard" popover="auto" role="dialog" aria-label="Blackboard"
+<div id="blackboard" class="blackboard" popover="auto" role="dialog" aria-label="Thread overview"
   bind:this={panel} onbeforetoggle={toggled}>
   <header>
-    <h2>Blackboard</h2>
-    <span class="count">{participants.length} agents</span>
+    <h2>Overview</h2>
   </header>
 
-  <section aria-label="Participants">
-    <h3>Participants</h3>
+  <section aria-label="Agents">
+    <h3>Agents</h3>
     <div class="list">
       {#each participantRows as row (row.agent)}
         <div class="participant">
@@ -91,9 +90,7 @@
           <div class="meta">
             <div class="line">
               <strong>{agents[row.agent].name}</strong>
-              <span class={['role', { cold: row.role === 'cold-read' }]}>
-                {row.role === 'cold-read' ? contextModes['cold-read'].label : 'Driver'}
-              </span>
+              {#if row.role === 'cold-read'}<span class="role">{contextModes['cold-read'].label}</span>{/if}
             </div>
             <small class="stats">
               <span class={['status', { running: row.busy, ended: row.closed }]}>
@@ -104,38 +101,36 @@
                 <span> · {row.usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 4 })} {row.usage.cost.currency}</span>
               {/if}
               {#if row.usage && row.usage.size > 0}
-                <span> · {Math.round((row.usage.used / row.usage.size) * 100)}% ctx</span>
+                <span> · {Math.round((row.usage.used / row.usage.size) * 100)}% context</span>
               {/if}
             </small>
           </div>
           {#if row.isCurrent}
-            <span class="active-tag">Active</span>
+            <span class="active-tag">Current</span>
           {:else}
             <button type="button" class="switch-btn" disabled={thread.busy}
               title={thread.busy ? 'Wait for the current turn to finish' : `Switch to ${agents[row.agent].name}`}
-              onclick={() => switchTo(row.agent)}>Switch to</button>
+              onclick={() => switchTo(row.agent)}>Switch</button>
           {/if}
         </div>
       {/each}
     </div>
   </section>
 
-  <section aria-label="Touched files">
-    <h3>Touched files <small>{touchedFiles.length}</small></h3>
-    {#if touchedFiles.length}
+  {#if touchedFiles.length}
+    <section aria-label="Files">
+      <h3>Files <small>{touchedFiles.length}</small></h3>
       <ul class="files">
         {#each touchedFiles as file (file)}
           <li title={file}><FileCode size={12} /><span class="truncate">{file}</span></li>
         {/each}
       </ul>
-    {:else}
-      <p class="empty">No files touched yet.</p>
-    {/if}
-  </section>
+    </section>
+  {/if}
 
-  <section aria-label="Plan and decisions">
-    <h3>Plan / decisions</h3>
-    {#if plans.length}
+  {#if plans.length}
+    <section aria-label="Plan">
+      <h3>Plan</h3>
       <div class="plans">
         {#each plans as msg (msg.id)}
           {#if msg.plan?.type === 'items'}
@@ -152,14 +147,12 @@
           {/if}
         {/each}
       </div>
-    {:else}
-      <p class="empty">No plan recorded yet.</p>
-    {/if}
-  </section>
+    </section>
+  {/if}
 
-  <section aria-label="What went wrong">
-    <h3>What went wrong <small>{negativeSpace.length}</small></h3>
-    {#if negativeSpace.length}
+  {#if negativeSpace.length}
+    <section aria-label="What went wrong">
+      <h3>What went wrong <small>{negativeSpace.length}</small></h3>
       <ul class="neg-list">
         {#each negativeSpace as item (item.id)}
           <li>
@@ -169,10 +162,8 @@
           </li>
         {/each}
       </ul>
-    {:else}
-      <p class="empty">No errors or failed steps.</p>
-    {/if}
-  </section>
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -211,7 +202,6 @@
     letter-spacing: -.04em;
     color: #f0efed;
   }
-  .count { font-size: 12px; color: var(--muted); }
   section { padding: 10px 0; border-top: 1px solid var(--line); }
   h3 {
     display: flex;
@@ -242,11 +232,10 @@
     line-height: 15px;
     padding: 0 5px;
     border-radius: 999px;
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    color: var(--muted);
+    color: #b7caff;
+    background: #1e2638;
+    border: 1px solid #394868;
   }
-  .role.cold { color: #b7caff; border-color: #394868; background: #1e2638; }
   .stats {
     display: flex;
     align-items: center;
@@ -323,5 +312,4 @@
     border: 1px solid #5b4929;
   }
   .kind.error { color: #ffacac; background: #2a1d20; border-color: #5b373c; }
-  .empty { font-size: 12px; color: var(--muted); }
 </style>

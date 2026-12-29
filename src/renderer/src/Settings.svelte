@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUpRight, Bot, Info, Keyboard, Palette, SlidersHorizontal } from '@lucide/svelte'
+  import { ArrowUpRight, Bot, Info, Keyboard, SlidersHorizontal } from '@lucide/svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
   import { preferences, setPreference, terminalSizes, type NotificationMode } from './preferences.svelte'
@@ -20,7 +20,6 @@
 
   const tabs = [
     { id: 'general', name: 'General', icon: SlidersHorizontal },
-    { id: 'appearance', name: 'Appearance', icon: Palette },
     { id: 'agents', name: 'Agents', icon: Bot },
     { id: 'shortcuts', name: 'Keyboard shortcuts', icon: Keyboard },
     { id: 'about', name: 'About', icon: Info }
@@ -33,7 +32,7 @@
       ['New session', modifier + ' N'],
       ['Hand off thread', modifier + ' Shift H'],
       ['Archive session', modifier + ' Shift A'],
-      ['Search sessions', modifier + ' K'],
+      ['Search threads', modifier + ' K'],
       ['Open project', modifier + ' O'],
       ['Toggle sidebar', modifier + ' B'],
       ['Settings', modifier + ' ,']
@@ -91,10 +90,10 @@
   }
 </script>
 
-{#snippet about(id: string, label: string, help: string)}
+{#snippet about(id: string, label: string, help?: string)}
   <div class="text">
     <label for={id}>{label}</label>
-    <p id="{id}-help">{help}</p>
+    {#if help}<p id="{id}-help">{help}</p>{/if}
   </div>
 {/snippet}
 
@@ -115,8 +114,8 @@
       {#if error && tab === id}<p class="error" role="alert">{error}</p>{/if}
       {#if id === 'general'}
         <div class="setting">
-          {@render about('default-agent', 'Default agent', 'New sessions start with this agent.')}
-          <select id="default-agent" aria-describedby="default-agent-help" value={preferences.defaultAgent}
+          {@render about('default-agent', 'Default agent')}
+          <select id="default-agent" value={preferences.defaultAgent}
             onchange={e => ondefaultagent(e.currentTarget.value as AgentId)}>
             {#each agentIds as agent (agent)}<option value={agent}>{agents[agent].name}</option>{/each}
           </select>
@@ -133,10 +132,10 @@
         <div class="setting">
           {@render about('notifications', 'Desktop notifications',
             preferences.notifications === 'off'
-              ? 'No desktop notifications while Nimbus is in the background.'
+              ? 'Nimbus stays quiet in the background.'
               : preferences.notifications === 'attention'
-                ? 'When Nimbus is in the background, notify when an agent needs you or hits a problem. Includes the session title.'
-                : 'When Nimbus is in the background, notify when an agent needs you, hits a problem or finishes. Includes the session title.')}
+                ? 'When an agent needs you or hits a problem while you’re in another app. Shows the session title.'
+                : 'When an agent needs you, hits a problem or finishes while you’re in another app. Shows the session title.')}
           <select id="notifications" aria-describedby="notifications-help" value={preferences.notifications}
             onchange={e => setPreference('notifications', e.currentTarget.value as NotificationMode)}>
             <option value="off">Off</option>
@@ -150,16 +149,15 @@
           <input type="checkbox" role="switch" id="confirm-close" aria-describedby="confirm-close-help"
             checked={preferences.confirmIdleClose} onchange={e => setPreference('confirmIdleClose', e.currentTarget.checked)} />
         </div>
-      {:else if id === 'appearance'}
         <div class="setting">
-          {@render about('scale', 'Interface size', 'Scales everything in the window.')}
-          <select id="scale" aria-describedby="scale-help" value={String(workspace.scale)}
+          {@render about('scale', 'Interface size')}
+          <select id="scale" value={String(workspace.scale)}
             onchange={e => resize(e.currentTarget)}>
             {#each scales as scale (scale)}<option value={String(scale)}>{scale}%{scale === 100 ? ' (default)' : ''}</option>{/each}
           </select>
         </div>
         <div class="setting">
-          {@render about('terminal-size', 'Terminal text size', 'Applies to the Claude Code terminal, including open ones.')}
+          {@render about('terminal-size', 'Terminal text size', 'For the Claude Code terminal.')}
           <select id="terminal-size" aria-describedby="terminal-size-help" value={String(preferences.terminalSize)}
             onchange={e => setPreference('terminalSize', Number(e.currentTarget.value))}>
             {#each terminalSizes as size (size)}<option value={String(size)}>{size} px{size === 14 ? ' (default)' : ''}</option>{/each}

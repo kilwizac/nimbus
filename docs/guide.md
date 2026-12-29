@@ -40,7 +40,7 @@ You can switch to another thread while a request is waiting.
 
 ## Follow an agent's work
 
-Expand a step in the conversation to see its output or file changes. Agents can also share plans, reasoning and notices, or ask you questions. When an agent reports context use and cost, they appear at the top of the session.
+Expand a step in the conversation to see its output or file changes. Agents can also share plans, reasoning and notices, or ask you questions. When an agent reports context use and cost, they appear in the session menu (**⋯** at the top of the session). Once 75% of the context is used, the percentage also shows beside the menu.
 
 If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to resume the session when you send your next message. This only works if the agent supports it. Nimbus never resends the interrupted message. If the permission mode changed, Nimbus asks you to check it before you send again.
 
@@ -63,9 +63,9 @@ Each open thread has an icon in the sidebar, in the order you created them. A bl
 - **Peek.** Hold **Ctrl+Space** to see every thread. Use **↑** and **↓** to preview replies. Press **Enter** to open one, or release Space to go back to what you were doing.
 - **Cycle.** Hold **Ctrl** and tap **Tab** to move down the list. Release Ctrl to open the highlighted thread.
 - **Jump.** Press **Ctrl+1** through **Ctrl+9** to open a thread by its number. Peek shows the numbers.
-- **Archive.** Press **Ctrl+Shift+A** or choose the archive icon in the session bar to move a settled chat off the sidebar without deleting it. Archived chats stay searchable with **Ctrl+K** and appear under **Recent sessions**, where you can also **Archive settled** threads at once. Sending a follow-up in an archived chat brings it back automatically, resuming the agent process when supported.
+- **Archive.** Press **Ctrl+Shift+A** or choose **Archive session** in the session menu to move a settled chat off the sidebar without deleting it. Archived chats stay searchable with **Ctrl+K** and appear at the end of the **Threads** list, where you can also **Archive settled** threads at once. Sending a follow-up in an archived chat brings it back automatically, resuming the agent process when supported.
 
-**Recent sessions** lists every active and archived chat and open terminal. Search with **Ctrl+K** looks through chat messages, including archived threads, but not terminal output.
+**Threads** (the magnifying glass in the sidebar, or **Ctrl+K**) lists every active and archived chat and open terminal. Type to search titles, projects and chat messages, including archived threads. Terminal output isn't searched.
 
 ## Keyboard shortcuts
 
@@ -76,7 +76,7 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | **Ctrl+N** | New session |
 | **Ctrl+Shift+A** | Archive settled session |
 | **Ctrl+O** | Open a project |
-| **Ctrl+K** | Search sessions |
+| **Ctrl+K** | List and search threads |
 | **Ctrl+B** | Show or hide the sidebar |
 | **Ctrl+,** | Settings |
 | **Ctrl+1** to **Ctrl+9** | Open a thread by number |
@@ -93,8 +93,7 @@ You can change the send key to **Ctrl+Enter** in **Settings → General**. While
 
 Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
-- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also turn off the confirmation for closing idle sessions. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
-- **Appearance.** Change the size of the whole interface or just the terminal text.
+- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, and turn off the confirmation for closing idle sessions. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
 - **Keyboard shortcuts** and **About.** Look up a shortcut, find your version or report a bug.
 

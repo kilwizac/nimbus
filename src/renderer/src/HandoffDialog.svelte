@@ -95,6 +95,22 @@
   )
   let showDecisions = $derived(isTerminalTarget || mode !== 'cold-read')
   let canIsolate = $derived(!isTerminalTarget && !!capsule?.git.isRepo)
+  // What the folded options come to, so nothing is sent unseen.
+  let chosen = $derived.by(() => {
+    if (!capsule) return ''
+    const parts: string[] = []
+    if (!isTerminalTarget && mode === 'fork') {
+      parts.push('Full history')
+    } else {
+      parts.push(contextModes[showDecisions ? 'relay' : 'cold-read'].label)
+      const files = capsule.git.changedFiles.length
+      if (capsule.git.isRepo && includeGit) parts.push(files + (files === 1 ? ' changed file' : ' changed files'))
+      if (selectedNegativeSpace.length) parts.push(selectedNegativeSpace.length + (selectedNegativeSpace.length === 1 ? ' problem' : ' problems'))
+    }
+    if (canIsolate && isolateWorktree) parts.push('Git worktree')
+    if (canArchiveSource && archiveSource) parts.push('Archives this thread')
+    return parts.join(' · ')
+  })
   let canSubmit = $derived(!loading && !!capsule && targetAvailable && (isTerminalTarget || !!goal.trim()))
 
   function selectTarget(next: AgentId | 'claude-terminal') {
@@ -131,7 +147,7 @@
   {#if loading}
     <div class="loading" role="status">
       <LoaderCircle size={17} class="spin" />
-      <span>Preparing ground-truth context…</span>
+      <span>Gathering context…</span>
     </div>
   {:else if error}
     <p class="error" role="alert"><CircleAlert size={15} /><span>{error}</span></p>
@@ -140,7 +156,7 @@
     </div>
   {:else if capsule}
     <section>
-      <span class="label">Hand off to</span>
+      <span class="label">Agent</span>
       <div class="targets" role="radiogroup" aria-label="Target agent">
         {#each agentIds as agent (agent)}
           {@const avail = chatAvailable(workspace.launchers[agent])}
@@ -170,124 +186,123 @@
       </div>
     </section>
 
-    {#if !isTerminalTarget}
-      <section>
-        <span class="label">Mode</span>
-        <div class="modes" role="radiogroup" aria-label="Handoff mode">
-          <button type="button" role="radio" aria-checked={mode === 'capsule'}
-            class={['mode', { selected: mode === 'capsule' }]}
-            onclick={() => mode = 'capsule'}>
-            <strong>{contextModes.relay.label}</strong>
-            <small>{contextModes.relay.about}</small>
-          </button>
-          <button type="button" role="radio" aria-checked={mode === 'fork'}
-            disabled={!canNativeFork}
-            class={['mode', { selected: mode === 'fork', unavailable: !canNativeFork }]}
-            title={canNativeFork ? 'Fork the native ACP session' : target !== thread.agent ? 'Native fork requires the same agent' : 'This agent doesn’t support native fork'}
-            onclick={() => mode = 'fork'}>
-            <strong>Native fork</strong>
-            <small>Branch the same session</small>
-          </button>
-          <button type="button" role="radio" aria-checked={mode === 'cold-read'}
-            class={['mode', { selected: mode === 'cold-read' }]}
-            onclick={() => mode = 'cold-read'}>
-            <strong>{contextModes['cold-read'].label}</strong>
-            <small>{contextModes['cold-read'].about} Read-only.</small>
-          </button>
-        </div>
-      </section>
-    {/if}
-
     <section>
       <label class="label" for="handoff-goal">Next goal</label>
       <textarea id="handoff-goal" rows="3" placeholder="What should the next agent do?"
         bind:value={goal}></textarea>
     </section>
 
-    <section class="context">
-      <div class="section-head">
-        <span class="label">Ground-truth context</span>
-        {#if capsule.turnCount > 0}
-          <small class="muted">{capsule.turnCount} {capsule.turnCount === 1 ? 'turn' : 'turns'}</small>
-        {/if}
-      </div>
-
-      {#if capsule.git.isRepo}
-        <div class="git-box">
-          <div class="git-row">
-            <label class="check inline">
-              <input type="checkbox" bind:checked={includeGit} />
-              <span class="git-chip">
-                <GitBranch size={13} />
-                <span>{capsule.git.branch || 'detached'}</span>
-              </span>
-              <small class="muted">
-                {capsule.git.changedFiles.length} changed {capsule.git.changedFiles.length === 1 ? 'file' : 'files'}
-              </small>
-            </label>
-            {#if capsule.git.diffStat}
-              <button type="button" class="toggle-stat" aria-expanded={gitExpanded}
-                onclick={() => gitExpanded = !gitExpanded}>
-                {#if gitExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-                <span>Diff stat</span>
+    <details>
+      <summary><ChevronRight size={14} /><span>Options</span><small class="truncate">{chosen}</small></summary>
+      <div class="choices">
+        {#if !isTerminalTarget}
+          <section>
+            <span class="label">What it will see</span>
+            <div class="modes" role="radiogroup" aria-label="What it will see">
+              <button type="button" role="radio" aria-checked={mode === 'capsule'}
+                class={['mode', { selected: mode === 'capsule' }]}
+                onclick={() => mode = 'capsule'}>
+                <strong>{contextModes.relay.label}</strong>
+                <small>{contextModes.relay.about}</small>
               </button>
+              {#if canNativeFork}
+                <button type="button" role="radio" aria-checked={mode === 'fork'}
+                  class={['mode', { selected: mode === 'fork' }]}
+                  onclick={() => mode = 'fork'}>
+                  <strong>Full history</strong>
+                  <small>Starts from a copy of this session.</small>
+                </button>
+              {/if}
+              <button type="button" role="radio" aria-checked={mode === 'cold-read'}
+                class={['mode', { selected: mode === 'cold-read' }]}
+                onclick={() => mode = 'cold-read'}>
+                <strong>{contextModes['cold-read'].label}</strong>
+                <small>{contextModes['cold-read'].about} Read-only.</small>
+              </button>
+            </div>
+          </section>
+        {/if}
+
+        {#if isTerminalTarget || mode !== 'fork'}
+          <section class="context">
+            {#if capsule.git.isRepo}
+              <div class="git-box">
+                <div class="git-row">
+                  <label class="check inline">
+                    <input type="checkbox" bind:checked={includeGit} />
+                    <span class="git-chip">
+                      <GitBranch size={13} />
+                      <span>{capsule.git.branch || 'detached'}</span>
+                    </span>
+                    <small class="muted">
+                      {capsule.git.changedFiles.length} changed {capsule.git.changedFiles.length === 1 ? 'file' : 'files'}
+                    </small>
+                  </label>
+                  {#if capsule.git.diffStat}
+                    <button type="button" class="toggle-stat" aria-expanded={gitExpanded}
+                      onclick={() => gitExpanded = !gitExpanded}>
+                      {#if gitExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                      <span>Diff stat</span>
+                    </button>
+                  {/if}
+                </div>
+                {#if gitExpanded && capsule.git.diffStat}
+                  <pre class="diff-stat">{capsule.git.diffStat}</pre>
+                {/if}
+              </div>
+            {:else}
+              <p class="empty-chip">Not a Git repository</p>
+            {/if}
+
+            {#if showDecisions && capsule.decisions.length > 0}
+              <div class="group">
+                <span class="sublabel">Plan</span>
+                {#each capsule.decisions as decision (decision.id)}
+                  <label class="check">
+                    <input type="checkbox" checked={selectedDecisions.includes(decision.id)}
+                      onchange={e => selectedDecisions = toggleItem(selectedDecisions, decision.id, e.currentTarget.checked)} />
+                    <span>{decision.summary}</span>
+                  </label>
+                {/each}
+              </div>
+            {/if}
+
+            {#if capsule.negativeSpace.length > 0}
+              <div class="group">
+                <span class="sublabel">What went wrong</span>
+                {#each capsule.negativeSpace as item (item.id)}
+                  <label class="check">
+                    <input type="checkbox" checked={selectedNegativeSpace.includes(item.id)}
+                      onchange={e => selectedNegativeSpace = toggleItem(selectedNegativeSpace, item.id, e.currentTarget.checked)} />
+                    <span class={['kind', item.kind]}>{negLabels[item.kind]}</span>
+                    <span>{item.summary}</span>
+                  </label>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        {/if}
+
+        {#if canIsolate || canArchiveSource}
+          <div class="options">
+            {#if canIsolate}
+              <label class="check">
+                <input type="checkbox" bind:checked={isolateWorktree} />
+                <span>Isolate in Git worktree</span>
+              </label>
+            {/if}
+            {#if canArchiveSource}
+              <label class="check">
+                <input type="checkbox" bind:checked={archiveSource} />
+                <span>Archive source thread</span>
+              </label>
             {/if}
           </div>
-          {#if gitExpanded && capsule.git.diffStat}
-            <pre class="diff-stat">{capsule.git.diffStat}</pre>
-          {/if}
-        </div>
-      {:else}
-        <p class="empty-chip">Not a Git repository</p>
-      {/if}
-
-      {#if showDecisions && capsule.decisions.length > 0}
-        <div class="group">
-          <span class="sublabel">Plan</span>
-          {#each capsule.decisions as decision (decision.id)}
-            <label class="check">
-              <input type="checkbox" checked={selectedDecisions.includes(decision.id)}
-                onchange={e => selectedDecisions = toggleItem(selectedDecisions, decision.id, e.currentTarget.checked)} />
-              <span>{decision.summary}</span>
-            </label>
-          {/each}
-        </div>
-      {/if}
-
-      {#if capsule.negativeSpace.length > 0}
-        <div class="group">
-          <span class="sublabel">What went wrong</span>
-          {#each capsule.negativeSpace as item (item.id)}
-            <label class="check">
-              <input type="checkbox" checked={selectedNegativeSpace.includes(item.id)}
-                onchange={e => selectedNegativeSpace = toggleItem(selectedNegativeSpace, item.id, e.currentTarget.checked)} />
-              <span class={['kind', item.kind]}>{negLabels[item.kind]}</span>
-              <span>{item.summary}</span>
-            </label>
-          {/each}
-        </div>
-      {/if}
-    </section>
-
-    {#if canIsolate || canArchiveSource}
-      <div class="options">
-        {#if canIsolate}
-          <label class="check">
-            <input type="checkbox" bind:checked={isolateWorktree} />
-            <span>Isolate in Git worktree</span>
-          </label>
-        {/if}
-        {#if canArchiveSource}
-          <label class="check">
-            <input type="checkbox" bind:checked={archiveSource} />
-            <span>Archive source thread</span>
-          </label>
         {/if}
       </div>
-    {/if}
+    </details>
 
     <div class="actions">
-      <button type="button" class="cancel" onclick={oncancel}>Cancel</button>
       {#if isTerminalTarget}
         <button type="button" class="primary" disabled={!canSubmit} onclick={() => submit(false)}>
           <Copy size={14} />Copy brief &amp; open terminal
@@ -330,7 +345,19 @@
     border: 1px solid #5b373c;
   }
   section { display: flex; flex-direction: column; gap: 7px; }
-  .section-head { display: flex; align-items: center; justify-content: space-between; }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    list-style: none;
+    cursor: pointer;
+    color: var(--muted);
+  }
+  summary:hover { color: var(--text); }
+  summary small { margin-left: auto; padding-left: 16px; font-size: 12px; }
+  details[open] > summary > :global(svg) { transform: rotate(90deg); }
+  .choices { display: flex; flex-direction: column; gap: 16px; padding-top: 12px; }
   .label {
     font-size: 12px;
     font-weight: 550;
@@ -356,7 +383,7 @@
   .room { color: #7fd1a5; }
   .muted { color: var(--muted); }
 
-  .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .modes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; }
   .mode {
     display: flex;
     flex-direction: column;
@@ -370,7 +397,6 @@
   }
   .mode:hover:enabled { background: #262930; border-color: #484d57; }
   .mode.selected { background: #262f42; border-color: var(--accent); }
-  .mode.unavailable { opacity: .45; cursor: default; }
   .mode strong { font-size: 12.5px; font-weight: 550; color: var(--text); }
   .mode small { font-size: 11px; line-height: 1.35; color: var(--muted); }
 
@@ -390,13 +416,7 @@
   textarea::placeholder { color: var(--muted); }
   textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
-  .context {
-    padding: 11px 12px;
-    border-radius: 10px;
-    background: #17191e;
-    border: 1px solid var(--line);
-    gap: 10px;
-  }
+  .context { gap: 10px; }
   .git-box { display: flex; flex-direction: column; gap: 6px; }
   .git-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .git-chip {
@@ -453,19 +473,9 @@
     cursor: pointer;
   }
   .check.inline input[type="checkbox"] { margin-top: 0; }
-  .kind {
-    flex: none;
-    font-size: 10.5px;
-    font-weight: 550;
-    line-height: 16px;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    color: var(--muted);
-  }
-  .kind.rejected-review, .kind.error { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
-  .kind.failed-tool, .kind.stopped { color: #f6c676; border-color: #5b4929; background: #2a2318; }
+  .kind { flex: none; color: var(--muted); }
+  .kind.rejected-review, .kind.error { color: #ffacac; }
+  .kind.failed-tool, .kind.stopped { color: #f6c676; }
 
   .options {
     display: flex;
@@ -476,6 +486,7 @@
   .actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
     padding-top: 4px;
     border-top: 1px solid var(--line);
@@ -487,15 +498,9 @@
     font-size: 13px;
     font-weight: 520;
   }
-  .cancel { color: var(--muted); margin-right: auto; }
-  .cancel:hover { color: var(--text); background: var(--hover); }
   .secondary { background: var(--surface); border: 1px solid var(--edge); color: var(--text); }
   .secondary:hover:enabled { background: #272b33; border-color: #4a4f5a; }
   .primary { background: var(--accent); color: #131824; font-weight: 580; }
   .primary:hover:enabled { background: #bfd0ff; }
   .actions button:disabled { opacity: .45; cursor: default; }
-
-  @media (max-width: 600px) {
-    .modes { grid-template-columns: 1fr; }
-  }
 </style>

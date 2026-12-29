@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    Archive, ArchiveRestore, ArrowRightFromLine, BookOpen, Bug, Check, Copy, Folder, FolderOpen,
-    FolderPlus, GitBranch, GitPullRequest, Layers, LoaderCircle, PanelLeft, Plus, X
+    Archive, ArchiveRestore, BookOpen, Bug, Copy, GitBranch, GitPullRequest, LoaderCircle, PanelLeft, X
   } from '@lucide/svelte'
   import {
     agentIds, chatAvailable,
@@ -25,13 +24,14 @@
   import ProjectPicker from './ProjectPicker.svelte'
   import { preferences, setPreference } from './preferences.svelte'
   import ReviewCard from './ReviewCard.svelte'
+  import SessionMenu from './SessionMenu.svelte'
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
   import { applyLimits, limitNotice, selectedModel, watchLimits } from './usage.svelte'
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session' | 'Hand off'
+  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -49,7 +49,7 @@
   let threads = $state<Thread[]>([])
   let activeThreads = $derived(threads.filter(t => !t.archived))
   let archivedThreads = $derived(threads.filter(t => t.archived))
-  // Recent sessions is newest first. Append new shortcuts at the bottom of the rail.
+  // The Threads dialog is newest first. Append new shortcuts at the bottom of the rail.
   let rail = $derived(activeThreads.toReversed())
   let navigation = $state.raw<ThreadNavigation>()
   let terminalCount = 0
@@ -85,6 +85,7 @@
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
   let usageOpen = $state(false)
   let blackboardOpen = $state(false)
+  let menuOpen = $state(false)
   let handoffSource = $state<Thread>()
   let handoffFromMessageId = $state<string>()
   let handoffCapsule = $state<HandoffCapsule>()
@@ -99,6 +100,11 @@
   )
   let notice = $derived(current.agent === 'claude' ? undefined
     : limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
+  // Worth showing only once there's little room left. The session menu always has the numbers.
+  let contextUsed = $derived(active?.usage && active.usage.size > 0 ? Math.round(active.usage.used / active.usage.size * 100) : 0)
+  let matchingThreads = $derived([...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)))
+  let matchingStarters = $derived(!active && (query.trim() || !threads.length)
+    ? starters.filter(s => s.name.toLowerCase().includes(query.trim().toLowerCase())) : [])
   let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
   // Only while there's still a choice to make. Once the message is sent, the thread shows what was used.
   let contextMode = $derived(active && !active.busy && needsContextBridge(active, active.agent) ? nextContextMode(active) : undefined)
@@ -732,10 +738,10 @@
           if (options.sendNow && goalText) await send()
           return
         }
-        error = 'Native fork unavailable — started a handoff capsule instead.' + (res.reason ? ' ' + res.reason : '')
+        error = 'Couldn’t copy the full history, so this was handed off with a summary. ' + (res.reason ?? '')
         modeToUse = 'capsule'
       } catch (e) {
-        error = 'Native fork failed — started a handoff capsule instead. ' + errorText(e)
+        error = 'Couldn’t copy the full history, so this was handed off with a summary. ' + errorText(e)
         modeToUse = 'capsule'
       }
     }
@@ -1110,9 +1116,9 @@
   function keyboard(event: KeyboardEvent) {
     if (!workspace || event.isComposing) return
     if (event.target instanceof Element && event.target.closest('.xterm')) return
-    if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
-    // Esc closes the usage or blackboard panel first. It shouldn't also stop the agent.
-    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen && !blackboardOpen) cancelThread(active)
+    if (panel) return
+    // Esc closes an open menu or panel first. It shouldn't also stop the agent.
+    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen && !blackboardOpen && !menuOpen) cancelThread(active)
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return
     if (event.shiftKey) {
       const lower = event.key.toLowerCase()
@@ -1127,7 +1133,7 @@
     }
     switch (event.key.toLowerCase()) {
       case 'n': newSession(); break
-      case 'k': show('Search'); break
+      case 'k': show('Threads'); break
       case 'o': void openProject(); break
       case 'b': toggleSidebar(); break
       case ',': show('Settings'); break
@@ -1167,36 +1173,15 @@
           {#if active.archived}
             <span class="badge">Archived</span>
           {/if}
-          {#if active.usage}
-            {const usage = $derived(active.usage)}
-            <span class="usage" title="Latest context and cost reported by the agent">
-              {#if usage.cost}
-                <strong>{usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {usage.cost.currency}</strong>
-              {/if}
-              {#if usage.size > 0}Context {usage.used.toLocaleString()} / {usage.size.toLocaleString()}{/if}
-            </span>
+          {#if contextUsed >= 75}
+            <span class="usage" title="Latest context use reported by the agent">{contextUsed}% context used</span>
           {/if}
-          <button class="icon" title={revealLabel} aria-label={revealLabel}
-            onclick={() => active && reveal(active.project.path)}><FolderOpen size={18} /></button>
-          <button class="icon" aria-label="Hand off session"
-            title={`Hand off session (${modifier}+Shift+H)`}
-            disabled={active.busy}
-            onclick={() => active && openHandoff()}><ArrowRightFromLine size={17} /></button>
-          {#if activeParticipants.length > 1}
-            <button class="icon" aria-label="Blackboard" title="Thread blackboard"
-              popovertarget="blackboard"><Layers size={17} /></button>
-          {/if}
-          {#if !active.terminal}
-            {#if active.archived}
-              <button class="icon" title="Unarchive session" aria-label="Unarchive session"
-                onclick={() => active && unarchiveSession(active, false)}><ArchiveRestore size={17} /></button>
-            {:else}
-              <button class="icon" aria-label="Archive session"
-                title={canArchive(active) ? `Archive session (${modifier}+Shift+A)` : 'Stop the agent before archiving'}
-                disabled={!canArchive(active)}
-                onclick={() => active && archiveThreads([active])}><Archive size={17} /></button>
-            {/if}
-          {/if}
+          <SessionMenu thread={active} {modifier} {revealLabel} onopen={open => menuOpen = open}
+            onhandoff={() => openHandoff()}
+            onoverview={() => document.getElementById('blackboard')?.showPopover()}
+            onarchive={() => active && archiveThreads([active])}
+            onunarchive={() => active && unarchiveSession(active, false)}
+            onreveal={() => active && reveal(active.project.path)} />
           <button class="icon" title={active.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
@@ -1318,10 +1303,7 @@
       {:else if status && status !== 'Running'}
         <span class={['tag', state]}>{status}</span>
       {/if}
-      {#if panel === 'Projects' && thread.handoff}
-        <span class="lineage truncate" title="Handed off from “{thread.handoff.parentTitle}”">↩ From {thread.handoff.parentTitle}</span>
-      {/if}
-      {#if panel !== 'Projects'}<small class="truncate">{thread.project.name}</small>{/if}
+      <small class="truncate">{thread.project.name}</small>
     </button>
     {#if !thread.terminal}
       {#if thread.archived}
@@ -1340,45 +1322,24 @@
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
     --dialog-width={panel === 'Settings' ? '760px' : panel === 'Hand off' ? '640px' : undefined}>
-    {#if panel === 'Projects'}
-      <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
-      {#each workspace.projects as item (item.path)}
-        <div class="row project">
-          <button class="item" title={item.path} onclick={() => openProject(item.path)}>
-            <Folder size={17} /><span class="truncate">{item.name}</span>
-            {#if project?.path === item.path}<Check size={15} />{/if}
-          </button>
-          <button class="icon" title={revealLabel} aria-label="{revealLabel} · {item.name}"
-            onclick={() => reveal(item.path)}><FolderOpen size={17} /></button>
-          <button class="icon" aria-label="New session in {item.name}" title="New session in {item.name}"
-            onclick={() => newSession(item.path)}><Plus size={17} /></button>
-        </div>
-        <div class="threads">
-          {#each [...activeThreads.filter(t => t.project.path === item.path), ...archivedThreads.filter(t => t.project.path === item.path)] as thread (thread.id)}
+    {#if panel === 'Threads'}
+      <input type="search" aria-label="Search threads" placeholder="Search threads and messages…" bind:value={query} />
+      <div class="results">
+        {#if query.trim()}
+          {#each matchingThreads as thread (thread.id)}
             {@render sessionRow(thread)}
           {:else}
-            <small>No sessions yet</small>
+            {#if !matchingStarters.length}<p>{threads.length ? 'No matching threads.' : 'Your threads will appear here after you send a message.'}</p>{/if}
           {/each}
-        </div>
-      {/each}
-    {:else if panel === 'Search' || panel === 'Recent sessions'}
-      {#if panel === 'Search'}
-        <input type="search" aria-label="Search sessions" placeholder="Search sessions and messages…" bind:value={query} />
-      {:else}
-        <div class="summary-bar">
-          <p>{running} running{#if waiting} · {waiting} waiting{/if}</p>
-          {#if settled.length}
-            <button class="text-action" onclick={() => archiveThreads(settled)}>Archive settled ({settled.length})</button>
-          {/if}
-        </div>
-      {/if}
-      <div class="results">
-        {#if panel === 'Recent sessions'}
+        {:else}
           {#each activeThreads as thread (thread.id)}
             {@render sessionRow(thread)}
           {:else}
-            <p>{archivedThreads.length ? 'No active sessions.' : 'Your sessions will appear here after you send a message.'}</p>
+            <p>{archivedThreads.length ? 'No active threads.' : 'Your threads will appear here after you send a message.'}</p>
           {/each}
+          {#if settled.length}
+            <button class="text-action" onclick={() => archiveThreads(settled)}>Archive settled ({settled.length})</button>
+          {/if}
           {#if archivedThreads.length}
             <details class="archived-group" open={!activeThreads.length}>
               <summary>Archived ({archivedThreads.length})</summary>
@@ -1387,18 +1348,12 @@
               {/each}
             </details>
           {/if}
-        {:else}
-          {#each [...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)) as thread (thread.id)}
-            {@render sessionRow(thread)}
-          {:else}
-            <p>{threads.length ? 'No matching sessions.' : 'Your sessions will appear here after you send a message.'}</p>
-          {/each}
         {/if}
       </div>
-      {#if panel === 'Search' && !active}
+      {#if matchingStarters.length}
         <div class="starters">
           <small>Prompt shortcuts</small>
-          {#each starters.filter(s => s.name.toLowerCase().includes(query.toLowerCase())) as starter (starter.name)}
+          {#each matchingStarters as starter (starter.name)}
             <button class="item" onclick={() => {
               draft.draft = starter.prompt
               panel = undefined
@@ -1406,8 +1361,6 @@
             }}>
               <starter.icon size={16} />{starter.name}
             </button>
-          {:else}
-            <p>No matching shortcuts.</p>
           {/each}
         </div>
       {/if}
@@ -1488,8 +1441,6 @@
     --content: min(690px, 100% - 40px);
   }
   .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
-  .session-bar .icon:disabled { opacity: .4; cursor: default; }
-  .session-bar .icon:disabled:hover { background: none; color: var(--muted); }
   .worktree-bar {
     display: flex;
     align-items: center;
@@ -1537,13 +1488,6 @@
     border-bottom: 1px solid #2e3748;
   }
   .terminal-banner span { flex: 1; }
-  .lineage {
-    flex: none;
-    max-width: 34%;
-    font-size: 11px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .badge {
     font-size: 12px;
@@ -1554,8 +1498,7 @@
     border: 1px solid var(--edge);
     white-space: nowrap;
   }
-  .usage { display: flex; gap: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .usage strong { font-weight: 550; color: var(--text); }
+  .usage { font-size: 12px; color: #f6c676; white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -1589,7 +1532,7 @@
   }
   .undo-action, .text-action { color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
   .undo-action:hover, .text-action:hover { text-decoration: underline; }
-  .summary-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .results > .text-action { margin-top: 6px; padding: 6px 0; }
   .archived-group { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
   .archived-group summary {
     cursor: pointer;
@@ -1615,11 +1558,9 @@
   .tag.waiting { color: #f6c676; border-color: #5b4929; background: #2a2318; }
   .tag.problem { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
   .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
-  .threads:last-child { margin-bottom: 0; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  kbd, input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
-  kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
+  input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
   input { width: 100%; }
   input::placeholder { color: var(--muted); }
   .results { margin-top: 14px; }
@@ -1630,9 +1571,8 @@
   .item:hover { background: var(--hover); }
   .item[aria-current="true"] { background: var(--selected); }
   .item small { max-width: 36%; }
-  .starters, .project { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
-  .threads { margin: 0 0 8px 8px; border-left: 1px solid var(--line); padding-left: 18px; }
-  .threads > small, .starters small { display: block; padding: 6px 0; }
+  .starters { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+  .starters small { display: block; padding: 6px 0; }
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
   .actions button:last-child { color: #ffb8b8; }
   @media (max-height: 720px) {
