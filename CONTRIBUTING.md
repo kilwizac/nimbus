@@ -4,7 +4,7 @@ Bug reports, documentation fixes and focused pull requests are welcome. Contribu
 
 ## Report a problem
 
-Search [existing issues](https://github.com/kilwizac/nimbus/issues) for the same symptoms. Include the operating system, Nimbus commit, Node.js and pnpm versions, and the steps that reproduce the problem. For agent issues, mention the agent and whether the problem happens before or after sending a prompt.
+Search [existing issues](https://github.com/kilwizac/nimbus/issues) for the same symptoms. Include the operating system, Nimbus version or commit, Node.js version (and pnpm if you run from source), and the steps that reproduce the problem. For agent issues, mention the agent and whether the problem happens before or after sending a prompt.
 
 Use an example project and a synthetic prompt. Remove personal paths, private code, credentials and conversation history from screenshots and logs. Follow the [security policy](SECURITY.md) for sensitive reports.
 
@@ -19,6 +19,7 @@ Follow the [local setup instructions](README.md#get-started). Use the pnpm versi
 | `pnpm build` | Type-check and build into `out/` |
 | `pnpm start` | Launch the most recent build |
 | `pnpm test` | Build and run Playwright desktop tests with a local ACP fixture |
+| `pnpm package` | Build the Windows installer and zip into `dist/`. Run it on Windows |
 
 Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) using standard input and output. The interactive terminal runs the CLI directly. A typed preload bridge connects the renderer to the main process.
 
