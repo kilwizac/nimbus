@@ -3,12 +3,13 @@
   import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Link2, Paperclip, Shield, Square, Terminal, X } from '@lucide/svelte'
   import {
     agentIds,
+    agentInstalled,
     chatAvailable,
     type AgentId,
+    type AgentSetup,
     type Command,
     type Configuration,
     type ContextMode,
-    type LauncherInfo,
     type Project,
     type Setting,
     type Settings
@@ -24,7 +25,7 @@
   type SlashItem = Command & { builtIn?: 'handoff' | 'thread' }
 
   let {
-    id, thread, project, launcher, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
+    id, thread, project, launchers, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [],
@@ -33,7 +34,7 @@
     id: string
     thread?: Thread
     project?: Project
-    launcher: LauncherInfo
+    launchers: AgentSetup['launchers']
     agent: AgentId
     notice?: Notice
     settings?: Settings
@@ -68,7 +69,10 @@
   let browseMentions = $state(false)
   let pickThread = $state(false)
   let box = $state<HTMLDivElement>()
-  let providers = $derived(agentIds.map(id => ({
+  // A thread with settings already has a running adapter, even if its CLI has since been removed.
+  let started = $derived(!!thread && !!settings)
+  let shown = $derived(agentIds.filter(id => agentInstalled(launchers[id]) || (started && id === agent)))
+  let providers = $derived(shown.map(id => ({
     id, active: agent === id, name: agents[id].name
   })))
   let choices = $derived(picker && settings?.[picker])
@@ -92,10 +96,9 @@
   let mentionMatches = $derived.by(() => {
     if (!browseMentions || picker || !/^@[a-zA-Z]*$/.test(value)) return []
     const prefix = value.slice(1).toLowerCase()
-    return agentIds.filter(id => id.startsWith(prefix) || agents[id].name.toLowerCase().startsWith(prefix))
+    return shown.filter(id => id.startsWith(prefix) || agents[id].name.toLowerCase().startsWith(prefix))
   })
-  // A session with settings already has a running adapter, even after a rescan.
-  let available = $derived(!!settings || chatAvailable(launcher))
+  let available = $derived(started || chatAvailable(launchers[agent]))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
   let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
   let showCommands = $derived(
@@ -347,7 +350,7 @@
         spellcheck="false"
       ></textarea>
       {#if showCommands}
-        <div class="options commands" popover="manual" {@attach show} role="group" aria-label={pickThread ? 'Attach thread' : 'Slash commands'}>
+        <div class={['options', 'commands', { slash: !pickThread }]} popover="manual" {@attach show} role="group" aria-label={pickThread ? 'Attach thread' : 'Slash commands'}>
           {#if pickThread}
             {#each attachableThreads as item (item.id)}
               <button aria-label={item.title} onkeydown={commandKey} onclick={() => {
@@ -369,15 +372,14 @@
           {:else if configuring || preloading}
             <p role="status">Loading {agents[agent].name} commands…</p>
           {:else if !settings && !matches.some(c => c.builtIn)}
-            <button onclick={loadCommands} onkeydown={commandKey}>Load slash commands</button>
+            <button onclick={loadCommands} onkeydown={commandKey}><span>Load slash commands</span></button>
           {:else}
             {#each matches as command, i (command.name)}
               <button aria-label={'/' + command.name} aria-describedby={command.description ? 'command-' + i : undefined}
                 title={command.description}
                 onkeydown={commandKey} onclick={() => selectSlashCommand(command)}>
-                <span class="truncate">/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}
-                  {#if command.description}<small id={'command-' + i}>{command.description}</small>{/if}
-                </span>
+                <span class="truncate">/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}</span>
+                {#if command.description}<small class="truncate" id={'command-' + i}>{command.description}</small>{/if}
               </button>
             {:else}
               <p role="status">{agents[agent].name} hasn’t provided any slash commands.</p>
@@ -401,43 +403,45 @@
         <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
           <Paperclip size={18} />
         </button>
-        <div class="agents" role="group" aria-label="Choose an agent">
-          {#each providers as { id, active, name } (id)}
-            <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
-              aria-expanded={active ? picker === 'model' : undefined}
-              title={active ? 'Choose ' + name + ' model' : name}
-              disabled={(active && (thread?.busy || configuring || !available)) || (!active && !!thread?.busy)}
-              onclick={() => {
-                if (active) void toggle('model')
-                else onagent(id)
-              }}>
-              <AgentIcon agent={id} />
-              <!-- Always rendered, so the pill can glide between agents. -->
-              <span class="label" aria-hidden={!active}>
-                <span class="truncate">{(active && selected('model')) || name}</span>
-                <ChevronDown size={14} />
-              </span>
-            </button>
-          {/each}
-        </div>
-        <!-- Unavailable controls stay in place so switching agents doesn't rearrange the toolbar. -->
-        <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort"
-          title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
-          disabled={thread?.busy || configuring || !hasEffort} aria-expanded={picker === 'thought_level'}
-          onclick={() => toggle('thought_level')}>
-          <ChartNoAxesColumn size={14} />
-          <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
-          <ChevronDown size={12} />
-        </button>
-        <span class="rule"></span>
-        <button class={['mode', { missing: !available }]} title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
-          aria-label="Permission mode" aria-describedby="current-mode"
-          disabled={thread?.busy || configuring || !available} aria-expanded={picker === 'mode'}
-          onclick={() => toggle('mode')}>
-          <Shield size={14} />
-          <span class="truncate" id="current-mode">{mode}</span>
-          <ChevronDown size={12} />
-        </button>
+        {#if shown.length}
+          <div class="agents" role="group" aria-label="Choose an agent" style:--others={shown.length - 1}>
+            {#each providers as { id, active, name } (id)}
+              <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
+                aria-expanded={active ? picker === 'model' : undefined}
+                title={active ? 'Choose ' + name + ' model' : name}
+                disabled={(active && (thread?.busy || configuring || !available)) || (!active && !!thread?.busy)}
+                onclick={() => {
+                  if (active) void toggle('model')
+                  else onagent(id)
+                }}>
+                <AgentIcon agent={id} />
+                <!-- Always rendered, so the pill can glide between agents. -->
+                <span class="label" aria-hidden={!active}>
+                  <span class="truncate">{(active && selected('model')) || name}</span>
+                  <ChevronDown size={14} />
+                </span>
+              </button>
+            {/each}
+          </div>
+          <!-- Unavailable controls stay in place so switching agents doesn't rearrange the toolbar. -->
+          <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort"
+            title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
+            disabled={thread?.busy || configuring || !hasEffort} aria-expanded={picker === 'thought_level'}
+            onclick={() => toggle('thought_level')}>
+            <ChartNoAxesColumn size={14} />
+            <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
+            <ChevronDown size={12} />
+          </button>
+          <span class="rule"></span>
+          <button class={['mode', { missing: !available }]} title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
+            aria-label="Permission mode" aria-describedby="current-mode"
+            disabled={thread?.busy || configuring || !available} aria-expanded={picker === 'mode'}
+            onclick={() => toggle('mode')}>
+            <Shield size={14} />
+            <span class="truncate" id="current-mode">{mode}</span>
+            <ChevronDown size={12} />
+          </button>
+        {/if}
         {#if thread?.busy}
           <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
             <Square size={14} fill="currentColor" />
@@ -448,7 +452,7 @@
           </button>
         {/if}
       </div>
-      {#if picker}
+      {#if picker && shown.length}
         <div class={['options', { end: picker === 'mode' }]} popover="manual" {@attach show} role="group" aria-label={groups[picker]}>
           {#if configuring}
             <p role="status">Loading {agents[agent].name} settings…</p>
@@ -496,7 +500,7 @@
     {/if}
     {#if error || !available}
       <p class="error" role={error ? 'alert' : 'status'}>
-        {error || agents[agent].name + ' chat is unavailable.'}
+        {error || (shown.length ? agents[agent].name + ' chat is unavailable.' : 'Install Codex, Claude Code or Antigravity to start chatting.')}
         <button onclick={onsetup}>Open agent settings</button>
       </p>
     {/if}
@@ -530,7 +534,9 @@
   }
   .composer {
     anchor-name: --composer;
-    padding: 18px 16px 14px 20px;
+    /* Controls sit 15px from every edge. Text lines up with the paperclip inside its button.
+       The window zooms to 80%, so multiples of 2.5px keep nested edges on whole screen pixels. */
+    padding: 15px;
     background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
     border: 1px solid var(--edge);
     border-radius: 24px;
@@ -539,7 +545,7 @@
   }
   .welcome .composer { flex: none; width: var(--content); }
   .composer:focus-within { border-color: #798bb6; }
-  .context { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px -4px; }
+  .context { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .attached { display: contents; }
   .chip {
     display: inline-flex;
@@ -547,7 +553,7 @@
     gap: 6px;
     max-width: 240px;
     height: 24px;
-    padding: 0 6px 0 8px;
+    padding: 0 4px 0 8px;
     border-radius: 999px;
     font-size: 12px;
     color: #d6d9e0;
@@ -558,6 +564,7 @@
     color: var(--muted);
     width: 16px;
     height: 16px;
+    margin-left: -3px;
     justify-content: center;
     border-radius: 50%;
   }
@@ -565,7 +572,8 @@
   textarea {
     display: block;
     resize: none;
-    width: 100%;
+    width: calc(100% - 12px);
+    margin: 2px 6px 0;
     field-sizing: content;
     min-height: 48px;
     max-height: min(26dvh, 220px);
@@ -583,7 +591,8 @@
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
   .toolbar { margin-top: 8px; }
-  .toolbar .icon { color: #cdd2d9; margin: 0 10px 0 -4px; }
+  .toolbar .icon { color: #cdd2d9; margin-right: 8px; }
+  .icon + .send { margin-left: auto; }
   /* A tight toolbar shrinks in stages: the divider, model, then mode.
      Even a sliver taken from a label would add an ellipsis. */
   .rule {
@@ -594,10 +603,13 @@
   }
   .send {
     flex: none;
+    /* Built like the agent picker, so both come out the same height at any scale. */
+    box-sizing: content-box;
+    width: 35px;
+    height: 35px;
+    border: 1px solid transparent;
     margin-left: 8px;
     border-radius: 50%;
-    width: 36px;
-    height: 36px;
     justify-content: center;
     background: #ebedef;
     color: #17191c;
@@ -607,27 +619,31 @@
   .send:disabled { cursor: default; }
   .agents {
     flex-shrink: 1e6;
-    min-width: 176px;
+    /* Room for a short model name plus an icon for each other agent. */
+    min-width: calc(85px + var(--others) * 37.5px);
     margin-right: auto;
-    padding: 3px;
-    gap: 1px;
+    padding: 2.5px;
+    gap: 2.5px;
     background: #17191c;
     border: 1px solid #36393e;
     border-radius: 22px;
   }
-  .agents + button { margin-left: 6px; }
+  .agents:not(:has([aria-pressed="true"])) { min-width: max-content; }
+  .agents + button { margin-left: 8px; }
   .agents button {
     flex: none;
-    height: 32px;
+    justify-content: center;
+    height: 30px;
     padding-inline: 8px;
     border: 1px solid transparent;
     border-radius: 20px;
     transition: color 120ms, background 180ms, border-color 180ms, padding 180ms ease-out;
   }
   .agents [aria-pressed="true"] {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
-    padding-inline: 12px;
+    /* A chevron has 3px of empty space on each side. Leave it out, so the visible gaps match. */
+    padding-inline: 12px 9px;
     font-weight: 500;
     background: #32353b;
     border-color: #42454b;
@@ -645,9 +661,12 @@
     transition: width 180ms ease-out, opacity 180ms, visibility 180ms;
   }
   [aria-pressed="true"] .label { width: auto; visibility: visible; opacity: 1; }
-  .label .truncate { flex: none; max-width: 186px; margin-inline: 7px; }
+  .label .truncate { flex: none; max-width: 186px; margin-inline: 7px 4px; }
   [aria-pressed="true"] .truncate { flex: 0 1 auto; }
-  .effort, .mode { height: 26px; padding-inline: 7px; gap: 5px; border-radius: 7px; font-size: 13px; }
+  .effort, .mode { height: 30px; padding-inline: 9px; gap: 7px; border-radius: 7px; font-size: 13px; }
+  /* Icons keep empty space inside their boxes. Pull it in, so spacing is measured from the drawing. */
+  .effort > :global(svg), .mode > :global(svg:last-child) { margin-inline: -2.5px; }
+  .mode > :global(svg:first-child) { margin-inline: -2px; }
   .effort { flex: none; max-width: 134px; }
   /* Only as wide as its name. The cap keeps a long one from crowding the toolbar. */
   .mode { flex: 0 1 auto; min-width: 72px; max-width: 180px; }
@@ -703,19 +722,25 @@
   .options [aria-pressed="true"] :global(svg) { visibility: visible; }
   .options p { color: var(--muted); padding: 6px 8px; }
   .options small, .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
-  .options small { margin-left: 8px; }
   .hint { margin-left: 6px; }
   .commands button > span { min-width: 0; }
+  /* Rows start and end in line with the message below or above them. */
+  .commands button, .commands p { padding-inline: 17px; }
+  .slash { grid-template-columns: fit-content(45%) minmax(0, 1fr); column-gap: 12px; }
+  .slash:popover-open { display: grid; }
+  .slash > * { grid-column: 1 / -1; }
+  .slash button { display: grid; grid-template-columns: subgrid; align-content: center; align-items: baseline; }
+  .slash button > :only-child { grid-column: 1 / -1; }
   .thread-option { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
   .thread-option small { margin-left: auto; flex: none; }
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
-  .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
+  .error { order: -1; font-size: 13px; color: #ffb8a5; padding: 0 22px 12px; }
   .welcome .error { order: 0; padding: 12px 0 0; }
   .error button { color: var(--accent); display: inline; }
-  .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 20px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
-  .welcome .limit { order: 0; width: var(--content); padding: 14px 20px 0; }
+  .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 22px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .welcome .limit { order: 0; width: var(--content); padding: 12px 22px 0; }
   .limit strong { font-weight: 400; color: #ffb8a5; }
   .limit.reached strong { color: #ffb8b8; }
   .limit span { flex: 1; min-width: 120px; }

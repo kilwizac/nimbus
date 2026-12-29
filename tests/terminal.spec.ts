@@ -13,6 +13,8 @@ test('Claude Code terminal only runs in opened projects, without a trust prompt,
   }
   env.CLAUDE_CODE_EXECUTABLE = process.execPath
   env.NODE_REPL_HISTORY = ''
+  // A configured but broken Codex stays in the composer, next to the agent under test.
+  env.CODEX_PATH = './codex'
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')], env })
   try {
     const page = await app.firstWindow()

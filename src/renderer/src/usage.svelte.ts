@@ -78,7 +78,7 @@ export function readAll(workspace: Workspace, age = 0) {
   for (const agent of shownAgents()) {
     // Hovering can open the panel often, so a failed read waits its turn as well.
     const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
-    if (workspace.launchers[agent].source && Date.now() - last >= age) void read(agent)
+    if (workspace.launchers[agent].source === 'installed' && Date.now() - last >= age) void read(agent)
   }
 }
 
@@ -124,7 +124,7 @@ export async function setClaudeLimits(on: boolean, workspace: Workspace) {
     remember('claude', false)
   }
   await window.nimbus.setClaudeLimits(on)
-  if (on && preferences.claudeLimits && workspace.launchers.claude.source) void read('claude')
+  if (on && preferences.claudeLimits && workspace.launchers.claude.source === 'installed') void read('claude')
 }
 
 export function watchLimits(workspace: Workspace) {
@@ -134,7 +134,7 @@ export function watchLimits(workspace: Workspace) {
     if (!document.hasFocus()) return
     for (const agent of shownAgents()) {
       const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
-      if (known.has(agent) && workspace.launchers[agent].source && clock.now - last >= maxAge) void read(agent)
+      if (known.has(agent) && workspace.launchers[agent].source === 'installed' && clock.now - last >= maxAge) void read(agent)
     }
   }
   refresh()
@@ -206,7 +206,7 @@ export interface Notice {
 }
 
 // Speaks up only when the limit behind the next message is low or used up.
-export function limitNotice(agent: AgentId, model: string | undefined, canSwitch: boolean): Notice | undefined {
+export function limitNotice(agent: AgentId, model: string | undefined, others: AgentId[]): Notice | undefined {
   const pools = poolsInUse(agent, model)
   const item = tightest(pools.flatMap(pool => pool.windows))
   if (!item || item.left > 20) return
@@ -216,8 +216,8 @@ export function limitNotice(agent: AgentId, model: string | undefined, canSwitch
     return { reached: false, message: item.left + '% left in the ' + limit, detail: reset ? 'Resets in ' + reset : '' }
   }
   const room = (id: AgentId) => tightest(agentWindows(id))?.left ?? 0
-  const other = canSwitch
-    ? shownAgents().filter(id => id !== agent && room(id) > 20).sort((a, b) => room(b) - room(a)).at(0) : undefined
+  const other = shownAgents().filter(id => id !== agent && others.includes(id) && room(id) > 20)
+    .sort((a, b) => room(b) - room(a)).at(0)
   return {
     reached: true, message: limit + ' reached',
     detail: [

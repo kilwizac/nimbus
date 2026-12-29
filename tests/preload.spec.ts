@@ -8,6 +8,8 @@ function fixtureEnv(bin: string, extra: Record<string, string> = {}) {
     if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
   }
   env.PATH = bin
+  // A configured but broken Codex stays in the composer, next to the agent under test.
+  env.CODEX_PATH = './codex'
   return { ...env, ...extra }
 }
 

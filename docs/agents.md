@@ -28,7 +28,7 @@ OpenAI [excludes commercial and hosted services from app-server authentication](
 The [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) runs Claude Code's own CLI and SDK session protocol directly, so your local Claude Pro, Max, Ultra, Team, or Enterprise subscription works in Nimbus chat without a separate API key.
 
 1. Sign in via **Settings → Agents → Claude Agent → Sign in with Claude**, or run `claude auth login` (or `claude auth login --claudeai`) in a terminal.
-2. Nimbus uses your installed `claude` executable on `PATH` (or `CLAUDE_CODE_EXECUTABLE`) when available, and falls back to the adapter's bundled copy otherwise.
+2. Nimbus uses your installed `claude` executable on `PATH` (or `CLAUDE_CODE_EXECUTABLE`).
 3. Click **Check account** in **Settings → Agents → Claude Agent** to confirm **Claude subscription** is active. If you also have an `ANTHROPIC_API_KEY`, `apiKeyHelper`, or cloud provider configured, Claude Code uses its normal precedence rules (cloud provider, then API key, then subscription).
 
 ### Use API or cloud billing in chat
@@ -79,7 +79,7 @@ Some accounts have no limits to show, such as API-key logins and accounts whose 
 
 ## Launcher troubleshooting
 
-**Installed CLI** and **Bundled CLI** show where Nimbus found the launcher. Nimbus runs CLI checks automatically on startup, and **Check CLIs** refreshes them. The check verifies whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.
+**Installed CLI** means Nimbus found the agent on your computer. The message box only offers installed agents, so one marked **Not installed** doesn't appear there. Nimbus runs CLI checks automatically on startup, and **Check CLIs** refreshes them. The check verifies whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.
 
 If an adapter fails to load, a version is too old or the ACP command is unavailable, expand the row for instructions. Run **Check CLIs** again after the fix to enable new chats. Running sessions keep their existing processes. CLI results last until you reload or close Nimbus.
 
@@ -91,4 +91,4 @@ Nimbus chat uses [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) 
 | `claude` | 2.1.327 or newer | `CLAUDE_CODE_EXECUTABLE` |
 | `agy` | Includes `agy acp` | Must be on `PATH` |
 
-An explicit path takes priority over `PATH`. Use a trusted executable (`.exe` on Windows). On `PATH`, Nimbus also follows the npm and pnpm `.cmd` launchers for `codex` and `claude` to their native executables without running the launchers. Fix or remove invalid overrides. When Nimbus can't find an installed Codex or Claude executable, ACP chat uses the copy bundled with the adapter. The interactive terminal always requires your own Claude Code installation.
+An explicit path takes priority over `PATH`. Use a trusted executable (`.exe` on Windows). On `PATH`, Nimbus also follows the npm and pnpm `.cmd` launchers for `codex` and `claude` to their native executables without running the launchers. Fix or remove invalid overrides. Chat and the interactive terminal both need your own installation. The copies bundled with the Codex and Claude adapters don't count.

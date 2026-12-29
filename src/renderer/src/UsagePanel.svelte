@@ -44,7 +44,7 @@
 
   function note(id: AgentId, reading: Reading) {
     const name = planName(id)
-    if (!workspace.launchers[id].source) return { text: name + ' isn’t set up.', action: 'Set up' }
+    if (workspace.launchers[id].source !== 'installed') return { text: name + ' isn’t set up.', action: 'Set up' }
     switch (reading.issue) {
       case 'setup': return { text: 'Sign in to see your limits.', action: 'Set up' }
       case 'outdated': return { text: 'Update Antigravity to 1.5.22 or later to see limits.' }
@@ -96,7 +96,7 @@
             <button onclick={() => leave(() => onsetup('claude'))}>Set up</button>
           {/if}
         </div>
-        {#if workspace.launchers.claude.source}
+        {#if workspace.launchers.claude.source === 'installed'}
           <div class="note">
             <span>Nimbus can show your plan limits here.</span>
             <button onclick={() => leave(onsettings)}>Open settings</button>

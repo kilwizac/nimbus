@@ -10,7 +10,7 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
   const zoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
   try {
     const page = await app.firstWindow()
-    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await settings.getByLabel('Send message with').selectOption({ label: process.platform === 'darwin' ? '⌘ + Enter' : 'Ctrl + Enter' })
     await settings.getByLabel('Desktop notifications').selectOption('attention')
@@ -40,7 +40,7 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
     const page = await app.firstWindow()
     await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
     expect(await zoom()).toBeCloseTo(1)
-    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await expect(settings.getByLabel('Send message with')).toHaveValue('true')
     await expect(settings.getByLabel('Desktop notifications')).toHaveValue('attention')
@@ -190,6 +190,8 @@ test('a background chat sends one native notification that opens its session', a
     if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
   }
   env.PATH = bin
+  // A configured but broken Codex stays in the composer, next to the agent under test.
+  env.CODEX_PATH = './codex'
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
   try {
     const page = await app.firstWindow()

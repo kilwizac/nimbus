@@ -137,9 +137,9 @@ function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | Laun
     return 'missing-cli'
   }
   const file = find('node')
-  if (!file) return 'missing-node'
+  if (!file) return cli ? 'missing-node' : 'missing-cli'
   const adapter = adapterPath(agent)
-  if (!adapter) return 'missing-adapter'
+  if (!adapter) return cli ? 'missing-adapter' : 'missing-cli'
   if (cli) childEnv[key] = cli
   const args = [adapter]
   return { file, args, env: childEnv, source: cli ? 'installed' : 'bundled' }
@@ -170,7 +170,8 @@ export async function getAgentSetup(
   if (!check) return { launchers, claudeTerminal }
   await Promise.all(agentIds.map(async agent => {
     const result = resolved[agent]
-    if (typeof result === 'string') return
+    // Only an installed CLI can be used, so there's no need to run a bundled one.
+    if (typeof result === 'string' || result.source !== 'installed') return
     const validation = await validateCli(agent, result, check.cwd, check.signal)
     if (check.signal.aborted) return
     launchers[agent] = { source: result.source, validation }

@@ -15,7 +15,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 ## Start a session
 
 1. Press **Ctrl+O** to open a project folder. **Only open folders you trust.** Opening a folder trusts it, and agents can start there without another confirmation.
-2. Check the folder name in the title bar, then pick an agent below the message box.
+2. Check the folder name in the title bar, then pick an agent in the message box. Only the agents you've installed appear there.
 3. Describe the task and press **Enter**. Press **Esc** if you want the agent to stop.
 
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.

@@ -53,7 +53,7 @@
     anchor-name: --context;
     gap: 6px;
     height: 24px;
-    padding: 0 7px 0 8px;
+    padding: 0 8px;
     border-radius: 999px;
     font-size: 12px;
     white-space: nowrap;
@@ -61,6 +61,7 @@
     background: #ffffff0e;
     border: 1px solid var(--edge);
   }
+  .tag > :global(svg) { margin-inline: -2.5px; }
   .tag:hover, .tag[aria-expanded="true"] { background: #ffffff18; border-color: #50545d; }
   .tag[aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
   b { font-weight: 500; color: var(--text); }

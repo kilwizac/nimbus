@@ -43,9 +43,15 @@ export interface AgentSetupUpdate {
   checking: boolean
 }
 
+// The copy bundled with an adapter isn't the user's own CLI, so it doesn't count.
+// A broken setup does, so the composer can still say what's wrong with it.
+export function agentInstalled(launcher: LauncherInfo) {
+  return launcher.source ? launcher.source === 'installed' : launcher.reason !== 'missing-cli'
+}
+
 // An inconclusive version check should not lock a user out of a working CLI.
 export function chatAvailable(launcher: LauncherInfo) {
-  if (!launcher.source) return false
+  if (launcher.source !== 'installed') return false
   const issue = launcher.validation?.issue
   return issue !== 'outdated' && issue !== 'no-acp' && issue !== 'adapter-failed'
 }

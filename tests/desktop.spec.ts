@@ -1,6 +1,6 @@
 import { _electron, expect, test } from '@playwright/test'
 import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import type { Prompt } from '../src/shared/bridge'
 
 function fixtureEnv(bin: string) {
@@ -9,6 +9,8 @@ function fixtureEnv(bin: string) {
     if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
   }
   env.PATH = bin
+  // A configured but broken Codex stays in the composer, next to the agent under test.
+  env.CODEX_PATH = './codex'
   return env
 }
 
@@ -56,7 +58,15 @@ test('the interface scale ignores a zoom level saved in the profile', async ({},
 })
 
 test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  const bin = info.outputPath('bin')
+  mkdirSync(bin, { recursive: true })
+  const executable = installAgy(bin)
+  const app = await _electron.launch({
+    args: ['.', '--user-data-dir=' + info.outputPath('profile')],
+    env: {
+      ...fixtureEnv(bin + delimiter + process.env.PATH), CODEX_PATH: process.execPath, CLAUDE_CODE_EXECUTABLE: process.execPath
+    }
+  })
   try {
     const page = await app.firstWindow()
     await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
@@ -116,6 +126,7 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await expect(page.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 })
   } finally {
     await app.close()
+    await expect(() => unlinkSync(executable)).toPass({ timeout: 5000 })
   }
 })
 
@@ -124,7 +135,7 @@ test('shortcuts work as soon as a dialog is dismissed', async ({}, info) => {
   try {
     const page = await app.firstWindow()
     await page.getByRole('textbox').fill('Discard me')
-    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
     // Press the shortcut before the next frame, when the browser would send the close event.
     await page.evaluate(`(async () => {
       document.querySelector('dialog').requestClose()
@@ -299,9 +310,12 @@ test('agent settings diagnose missing dependencies and refresh CLI support witho
     await expect(claude.getByRole('button', { name: 'Open terminal' })).toBeInViewport({ ratio: 1 })
     await expect(agy).toContainText('Not installed')
     await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'Antigravity', exact: true }).click()
+    const picker = page.getByRole('group', { name: 'Choose an agent' })
+    await expect(picker.getByRole('button')).toHaveCount(2)
+    await expect(picker.getByRole('button', { name: /^Antigravity/ })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
     await setup.click()
+    await agy.getByRole('button', { name: /^Antigravity/ }).click()
     await expect(agy).toContainText('agy login')
     // Install a CLI after startup. It must run in the temporary profile, with fixed arguments.
     const executable = installAgy(bin)
@@ -322,6 +336,7 @@ test('agent settings diagnose missing dependencies and refresh CLI support witho
     await expect(agy.getByRole('button', { name: 'Check account' })).toBeEnabled()
     await expect(settings.getByRole('tab', { name: 'About' })).toBeInViewport({ ratio: 1 })
     await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Antigravity', exact: true }).click()
     await expect(message).toHaveValue('Keep this draft')
     await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
     // Windows keeps the file locked until the last check of it has exited.
@@ -332,6 +347,9 @@ test('agent settings diagnose missing dependencies and refresh CLI support witho
     await check.click()
     await expect(agy).toContainText('Not installed')
     await page.keyboard.press('Escape')
+    // Removing the CLI drops it from the composer and leaves the draft with another agent.
+    await expect(picker.getByRole('button', { name: /^Antigravity/ })).toHaveCount(0)
+    await expect(message).toHaveValue('Keep this draft')
     await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
   } finally {
     await app.close()

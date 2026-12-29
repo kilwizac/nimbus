@@ -40,7 +40,7 @@
       <Search size={18} />
       {#if peek}
         <span>Threads</span>
-        <small>{running} running{#if waiting} · {waiting} waiting{/if}</small>
+        <small>{running} running{#if waiting}{' · '}{waiting} waiting{/if}</small>
       {/if}
     </button>
 

@@ -344,7 +344,7 @@
     background: #2a1d20;
     border: 1px solid #5b373c;
   }
-  section { display: flex; flex-direction: column; gap: 7px; }
+  section { display: flex; flex-direction: column; gap: 8px; }
   summary {
     display: flex;
     align-items: center;
@@ -365,7 +365,7 @@
     letter-spacing: .01em;
   }
   .sublabel { font-size: 11.5px; font-weight: 500; color: var(--muted); margin-top: 2px; }
-  .targets { display: flex; flex-wrap: wrap; gap: 7px; }
+  .targets { display: flex; flex-wrap: wrap; gap: 8px; }
   .pill {
     gap: 7px;
     padding: 7px 11px;
@@ -383,7 +383,7 @@
   .room { color: #7fd1a5; }
   .muted { color: var(--muted); }
 
-  .modes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; }
+  .modes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
   .mode {
     display: flex;
     flex-direction: column;
@@ -404,7 +404,7 @@
     width: 100%;
     resize: vertical;
     min-height: 68px;
-    padding: 9px 11px;
+    padding: 8px 10px;
     border-radius: 9px;
     background: var(--surface);
     border: 1px solid var(--edge);
@@ -467,12 +467,12 @@
   }
   .check.inline { align-items: center; }
   .check input[type="checkbox"] {
-    margin-top: 2px;
+    margin: 2px 0 0;
     accent-color: var(--accent);
     flex: none;
     cursor: pointer;
   }
-  .check.inline input[type="checkbox"] { margin-top: 0; }
+  .check.inline input[type="checkbox"] { margin: 0; }
   .kind { flex: none; color: var(--muted); }
   .kind.rejected-review, .kind.error { color: #ffacac; }
   .kind.failed-tool, .kind.stopped { color: #f6c676; }
@@ -488,18 +488,19 @@
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding-top: 4px;
+    padding-top: 16px;
     border-top: 1px solid var(--line);
   }
   .actions button {
     gap: 6px;
     padding: 8px 13px;
+    border: 1px solid transparent;
     border-radius: 8px;
     font-size: 13px;
     font-weight: 520;
   }
-  .secondary { background: var(--surface); border: 1px solid var(--edge); color: var(--text); }
-  .secondary:hover:enabled { background: #272b33; border-color: #4a4f5a; }
+  .actions .secondary { background: var(--surface); border-color: var(--edge); color: var(--text); }
+  .actions .secondary:hover:enabled { background: #272b33; border-color: #4a4f5a; }
   .primary { background: var(--accent); color: #131824; font-weight: 580; }
   .primary:hover:enabled { background: #bfd0ff; }
   .actions button:disabled { opacity: .45; cursor: default; }

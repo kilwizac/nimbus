@@ -15,7 +15,7 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
           ipcMain.handle(name, action)
         }
         const setup = { claudeTerminal: true, launchers: {
-          codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: null, reason: 'missing-cli' }
+          codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed', validation: { issue: 'no-acp' } }
         } }
         handle('workspace', () => ({ projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, ...setup }))
         handle('agent:account', () => 'signed-in')

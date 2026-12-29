@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte'
   import { ArrowUpRight, Check, ChevronDown, CircleAlert, LoaderCircle, RefreshCw, Terminal } from '@lucide/svelte'
   import {
-    agents, agentIds, chatAvailable, type AccountAction, type AccountState,
+    agents, agentIds, agentInstalled, chatAvailable, type AccountAction, type AccountState,
     type AgentId, type AgentSetup, type LauncherInfo
   } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
@@ -36,10 +36,12 @@
     failed: 'Couldn’t connect'
   }
 
+  const clis = { codex: 'Codex CLI (codex)', claude: 'Claude Code CLI (claude)', antigravity: 'Antigravity CLI (agy)' }
+
   function problem(id: AgentId, launcher: LauncherInfo) {
     const validation = launcher.source && launcher.validation
     const key = id === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'
-    switch (launcher.source ? validation?.issue : launcher.reason) {
+    switch (!agentInstalled(launcher) ? 'missing-cli' : launcher.source ? validation?.issue : launcher.reason) {
       case 'invalid-override':
         return { label: 'Invalid path', help: `Set ${key} to an absolute executable path or remove it, then restart Nimbus.` }
       case 'missing-node':
@@ -49,9 +51,9 @@
       case 'adapter-failed':
         return { label: 'Adapter failed', help: 'Node.js couldn’t load the ACP adapter. Check the Node.js version on PATH and reinstall Nimbus dependencies.' }
       case 'missing-cli':
-        return { label: 'Not installed', help: 'Install the Antigravity CLI (agy) on PATH. Restart Nimbus if PATH changed.' }
+        return { label: 'Not installed', help: `Install the ${clis[id]} on PATH. Restart Nimbus if PATH changed.` }
       case 'outdated':
-        return { label: 'Update needed', help: `Chat requires version ${validation?.minimum} or later. Update ${launcher.source === 'bundled' ? 'the adapter' : 'the CLI'} and check again.` }
+        return { label: 'Update needed', help: `Chat requires version ${validation?.minimum} or later. Update the CLI and check again.` }
       case 'unverified':
         return { label: 'Version unverified', help: `Check that the executable is the correct CLI, version ${validation?.minimum} or later.` }
       case 'no-acp':
@@ -147,8 +149,8 @@
           <strong>{agent.name}</strong>
           <small class={['truncate', { checking: isChecking }]} aria-live="polite" aria-busy={isChecking}
             title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
-            {#if launcher.source}
-              {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
+            {#if launcher.source === 'installed'}
+              Installed CLI
               {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
             {:else}
               Unavailable

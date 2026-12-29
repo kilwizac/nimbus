@@ -2,7 +2,11 @@ import { _electron, expect, test } from '@playwright/test'
 import type { Prompt } from '../src/shared/bridge'
 
 test('compact sidebar previews, cycles and jumps without disturbing the open thread', async ({}, info) => {
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  const app = await _electron.launch({
+    args: ['.', '--user-data-dir=' + info.outputPath('profile')],
+    // Stands in for an installed CLI. No prompt reaches it.
+    env: { ...process.env, CODEX_PATH: process.execPath }
+  })
   try {
     const page = await app.firstWindow()
     const errors: string[] = []

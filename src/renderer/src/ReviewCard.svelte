@@ -137,6 +137,7 @@
     display: flex;
     flex-direction: column;
     border-radius: 16px;
+    overflow: clip;
     background: #1b1e24;
     border: 1px solid #4c5364;
     user-select: text;
@@ -148,8 +149,8 @@
   header :global(svg) { color: #f6c676; }
   strong { font-weight: 550; white-space: nowrap; color: var(--text); }
   small { white-space: nowrap; margin-left: auto; font-size: 12px; color: #f6c676; }
-  .body, footer { overflow-y: auto; overscroll-behavior: contain; }
-  .body { padding: 0 16px 14px; }
+  .body, footer { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .body { padding: 0 16px 16px; }
   h2 { font-size: 15px; font-weight: 550; line-height: 1.5; margin-bottom: 10px; white-space: pre-wrap; }
   p { color: #ffb4ba; font-size: 13px; padding: 8px 16px; }
   .audit-strip {

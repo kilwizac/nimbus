@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { getAgentSetup, getLaunch } from '../src/main/agents'
+import { agentInstalled } from '../src/shared/bridge'
 
 // Only exercise launcher resolution. None of these placeholders can run an agent.
 function binary(dir: string, name: string) {
@@ -27,6 +28,19 @@ test('adapters use their bundled CLIs without native installations', ({}, info) 
   expect(claude.args).toEqual([expect.stringContaining('claude-agent-acp')])
   expect(getLaunch('antigravity', env)).toBeUndefined()
   expect(getLaunch('claude-terminal', env)).toBeUndefined()
+})
+
+test('a missing CLI is reported ahead of a missing runtime', async ({}, info) => {
+  const bin = info.outputPath('bin')
+  binary(bin, 'claude')
+  const { launchers } = await getAgentSetup(undefined, { PATH: bin })
+  expect(launchers).toEqual({
+    codex: { source: null, reason: 'missing-cli' },
+    claude: { source: null, reason: 'missing-node' },
+    antigravity: { source: null, reason: 'missing-cli' }
+  })
+  expect(Object.values(launchers).map(agentInstalled)).toEqual([false, true, false])
+  expect(agentInstalled({ source: 'bundled' })).toBe(false)
 })
 
 test('initial discovery only reports launcher sources and setup issues', async ({}, info) => {

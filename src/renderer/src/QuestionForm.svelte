@@ -95,14 +95,14 @@
   label:hover { background: var(--hover); }
   input { margin: 3px 0 0; accent-color: var(--accent); flex-shrink: 0; }
   textarea, input[type="number"] {
-    width: 100%; margin-top: 6px; padding: 7px 9px; background: #15171b; border: 1px solid var(--edge);
+    width: 100%; margin-top: 6px; padding: 8px 10px; background: #15171b; border: 1px solid var(--edge);
     border-radius: 6px; font: inherit; color: inherit; resize: vertical;
   }
   textarea:focus-visible { outline: 2px solid var(--accent); }
   footer { display: flex; gap: 8px; justify-content: end; }
   button { border: 1px solid var(--edge); border-radius: 7px; padding: 6px 12px; }
   button:hover { background: var(--hover); }
-  button[type="submit"] { color: #111216; background: var(--accent); }
+  button[type="submit"] { color: #111216; background: var(--accent); border-color: transparent; }
   button[type="submit"]:hover { background: #bfd0ff; }
   button:disabled { opacity: 0.55; cursor: default; }
 </style>

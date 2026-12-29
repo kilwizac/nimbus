@@ -4,8 +4,8 @@
     Archive, ArchiveRestore, BookOpen, Bug, Copy, GitBranch, GitPullRequest, LoaderCircle, PanelLeft, X
   } from '@lucide/svelte'
   import {
-    agentIds, chatAvailable,
-    type AgentId, type Configuration, type ContextMode, type HandoffCapsule,
+    agentIds, agentInstalled, chatAvailable,
+    type AgentId, type AgentSetupUpdate, type Configuration, type ContextMode, type HandoffCapsule,
     type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
@@ -98,7 +98,8 @@
   let otherAvailableAgents = $derived(
     workspace ? agentIds.filter(a => a !== current.agent && chatAvailable(workspace!.launchers[a])) : []
   )
-  let notice = $derived(limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
+  let notice = $derived(active?.settings || (workspace && agentInstalled(workspace.launchers[current.agent]))
+    ? limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents) : undefined)
   // Worth showing only once there's little room left. The session menu always has the numbers.
   let contextUsed = $derived(active?.usage && active.usage.size > 0 ? Math.round(active.usage.used / active.usage.size * 100) : 0)
   let matchingThreads = $derived([...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)))
@@ -120,8 +121,8 @@
   })
   let handoffRecommendedAgent = $derived.by(() => {
     if (!workspace || !handoffSource || handoffSource.terminal || handoffSource.agent === 'claude') return undefined
-    const n = limitNotice(handoffSource.agent, selectedModel(handoffSource.settings), true)
-    return n?.switchTo && chatAvailable(workspace.launchers[n.switchTo]) ? n.switchTo : undefined
+    const { launchers } = workspace
+    return limitNotice(handoffSource.agent, selectedModel(handoffSource.settings), agentIds.filter(a => chatAvailable(launchers[a])))?.switchTo
   })
 
   $effect(() => {
@@ -132,6 +133,15 @@
     if (current.agent === agent && current.settings) return selectedModel(current.settings)
     return selectedModel(threads.find(thread => thread.agent === agent && thread.settings)?.settings)
       ?? selectedModel(drafts[agent].settings)
+  }
+
+  // The default agent, or one that is installed when the default isn't.
+  function startAgent() {
+    const preferred = preferences.defaultAgent
+    if (!workspace || agentInstalled(workspace.launchers[preferred])) return preferred
+    const { launchers } = workspace
+    return agentIds.find(agent => chatAvailable(launchers[agent]))
+      ?? agentIds.find(agent => agentInstalled(launchers[agent])) ?? preferred
   }
 
   function forgetPreload(id: string) {
@@ -181,14 +191,29 @@
         forgetPreload(target.id)
       }
     }
+    // A check can also rule out an agent that was only chosen as a stand-in.
+    const launcher = workspace.launchers[draftAgent]
+    const keep = pickedAgent || draft.customized || draft.configuring || chatAvailable(launcher)
+    if (agentInstalled(launcher) && keep) return
+    const next = startAgent()
+    if (next === draftAgent) return
+    pickedAgent = false
+    const text = draft.draft
+    draft.draft = ''
+    draftAgent = next
+    drafts[next].draft = text
   }
 
   onMount(() => {
     let stopLimits: (() => void) | undefined
     let unmounted = false
-    const stopAgentSetup = api.onAgentSetup(({ setup, checking }) => {
+    // A quick check can finish before the workspace arrives.
+    let early: AgentSetupUpdate | undefined
+    const stopAgentSetup = api.onAgentSetup(update => {
+      const { setup, checking } = update
       checkingClis = checking
-      if (setup && workspace) {
+      if (!workspace) early = { ...early, ...update }
+      else if (setup) {
         Object.assign(workspace, setup)
         pruneUnavailableDrafts()
         preloadAvailable()
@@ -196,8 +221,9 @@
     })
     api.workspace().then(data => {
       if (unmounted) return
-      workspace = data
-      checkingClis = !!data.checkingClis
+      workspace = { ...data, ...early?.setup }
+      checkingClis = early?.checking ?? !!data.checkingClis
+      draftAgent = startAgent()
       path = data.projects[0]?.path ?? ''
       draftProject = path
       // Pass the reactive copy, which follows later CLI checks.
@@ -336,11 +362,11 @@
 
   function changeDefaultAgent(agent: AgentId) {
     // Follow the new default only if this session is untouched. Keep an agent the user picked.
-    const untouched = !draft.draft && !draft.customized && !draft.configuring && !pickedAgent && draftAgent === preferences.defaultAgent
+    const untouched = !draft.draft && !draft.customized && !draft.configuring && !pickedAgent && draftAgent === startAgent()
     setPreference('defaultAgent', agent)
     if (untouched) {
-      draftAgent = agent
-      void preloadAgent(agent)
+      draftAgent = startAgent()
+      void preloadAgent(draftAgent)
     }
   }
 
@@ -464,6 +490,8 @@
       })
     } finally {
       target.configuring = false
+      // The agent may have been removed while it was starting.
+      pruneUnavailableDrafts()
     }
   }
 
@@ -473,14 +501,14 @@
     if (nextPath && nextPath !== path) {
       path = nextPath
       resetAllDrafts(false)
-      draftAgent = preferences.defaultAgent
+      draftAgent = startAgent()
       pickedAgent = false
       preloadAvailable(path)
     } else if (!active || !draft.draft) {
       // Return to a pending first prompt with its original folder and agent.
       if (draftProject && draftProject !== path) resetAllDrafts(false)
       else if (!active && (draft.draft || draft.customized)) resetDraft(draftAgent, '')
-      draftAgent = preferences.defaultAgent
+      draftAgent = startAgent()
       pickedAgent = false
       preloadAvailable(path)
     }
@@ -903,7 +931,7 @@
       active = threads[0]
       tick().then(() => composer?.focus())
       drafts[promoted.agent] = makeDraft(promoted.agent)
-      draftAgent = preferences.defaultAgent
+      draftAgent = startAgent()
       pickedAgent = false
     }
     const thread = active
@@ -1252,7 +1280,7 @@
             <Composer bind:this={composer} id={current.id} thread={active} {project}
               {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
               {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
-              launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
+              launchers={workspace.launchers} agent={current.agent} bind:value={current.draft}
               {contextMode}
               oncontextmode={active ? (mode => {
                 if (!active) return
@@ -1311,7 +1339,11 @@
       {:else if canArchive(thread)}
         <button class="icon" title="Archive session" aria-label="Archive session"
           onclick={() => archiveThreads([thread])}><Archive size={16} /></button>
+      {:else}
+        <span class="slot"></span>
       {/if}
+    {:else}
+      <span class="slot"></span>
     {/if}
     <button class="icon" title={thread.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
       onclick={() => confirmClose(thread)}><X size={16} /></button>
@@ -1559,13 +1591,15 @@
   .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
+  input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
   input { width: 100%; }
   input::placeholder { color: var(--muted); }
   .results { margin-top: 14px; }
   .row { display: flex; align-items: center; gap: 3px; }
+  /* Holds the archive button's place, so project names stay in one column. */
+  .slot { flex: 0 0 30px; }
   /* Hover fills extend past the text so icons line up with the dialog title. */
-  .item { width: calc(100% + 20px); min-width: 0; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
+  .item { width: calc(100% + 20px); min-width: 0; min-height: 40px; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
   .row .item { margin-right: 0; }
   .item:hover { background: var(--hover); }
   .item[aria-current="true"] { background: var(--selected); }
