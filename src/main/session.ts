@@ -1,20 +1,32 @@
 import {
   client, CreateElicitationRequest, methods, RequestError,
   type ClientConnection, type RequestPermissionRequest, type RequestPermissionResponse,
-  type NewSessionRequest, type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
+  type NewSessionRequest, type SessionConfigOption, type SessionModeState,
+  type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk'
-import { agents, type AgentId, type Answer, type Configuration, type PromptOutcome, type SessionUpdate, type Tool } from '../shared/bridge'
+import {
+  agents, type AgentId, type Answer, type Configuration, type ForkSessionResult,
+  type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Tool
+} from '../shared/bridge'
 import { BillingCheckError, requireClaudeBilling, SubscriptionError } from './accounts'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { parseForm } from './forms'
+import { buildPromptBlocks } from './handoff'
 import { Reviews } from './reviews'
 import { SessionSettings } from './settings'
+
+const READ_ONLY_MODE_RE = /read[- ]?only/i
 
 export class Session {
   private connection?: ClientConnection
   private sessionId?: string
   private resumable = false
+  private _canFork = false
+  private _canSystemPrompt = false
+  private _canEmbeddedContext = false
+  private readOnly = false
+  private systemPrompt?: string
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
   private tools = new Map<string, Tool>()
   private reviews = new Reviews(update => this.emit(update))
@@ -32,6 +44,77 @@ export class Session {
     private readonly launch: Launch,
     private readonly emit: (update: SessionUpdate) => void
   ) {}
+
+  get canFork(): boolean {
+    return this._canFork
+  }
+
+  get canSystemPrompt(): boolean {
+    return this._canSystemPrompt
+  }
+
+  get canEmbeddedContext(): boolean {
+    return this._canEmbeddedContext
+  }
+
+  get acpSessionId(): string | undefined {
+    return this.sessionId
+  }
+
+  configureOptions(options: { readOnly?: boolean; systemPrompt?: string }) {
+    if (options.readOnly !== undefined) this.readOnly = options.readOnly
+    if (options.systemPrompt !== undefined) this.systemPrompt = options.systemPrompt
+  }
+
+  private async applyReadOnlyMode(connection: ClientConnection, sessionId: string) {
+    if (!this.readOnly) return
+    const current = this.settings.value.mode?.current
+    const options = this.settings.value.mode?.options ?? []
+    const readOnlyChoice = options.find(
+      option => READ_ONLY_MODE_RE.test(option.value) || READ_ONLY_MODE_RE.test(option.name)
+    )
+    if (!readOnlyChoice || current === readOnlyChoice.value) return
+    await this.settings.change(connection, sessionId, { setting: 'mode', value: readOnlyChoice.value })
+  }
+
+  private createApp(
+    isActive: () => boolean,
+    isReady: () => boolean,
+    early: SessionNotification[]
+  ) {
+    const canAsk = (sessionId: string) => isActive() && this.operation === 'prompting' && !this.stopping && sessionId === this.sessionId
+    return client({ name: 'Nimbus' })
+      .onNotification(methods.client.session.update, ({ params }) => {
+        if (!isActive()) return
+        if (!isReady()) early.push(params)
+        else if (params.sessionId === this.sessionId) this.update(params.update)
+      })
+      .onRequest(methods.client.session.requestPermission, ({ params, signal }) => {
+        if (!canAsk(params.sessionId) || signal.aborted) return { outcome: { outcome: 'cancelled' } }
+        return this.permission(params, signal)
+      })
+      .onRequest(methods.client.elicitation.create, async ({ params, signal }) => {
+        if (!CreateElicitationRequest.isForm(params) || !('sessionId' in params) || !canAsk(params.sessionId)) {
+          return { action: 'cancel' }
+        }
+        const form = parseForm(params.requestedSchema)
+        if (!form) {
+          this.emit({ type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' })
+          return { action: 'cancel' }
+        }
+        const answer = await this.reviews.ask({ kind: 'form', form, message: params.message }, signal, params.toolCallId ?? undefined)
+        if (signal.aborted || !canAsk(params.sessionId) || answer === undefined) return { action: 'cancel' }
+        return answer && 'answers' in answer ? { action: 'accept', content: answer.answers } : { action: 'decline' }
+      })
+  }
+
+  private cacheCapabilities(info: Awaited<ReturnType<typeof initializeChat>>) {
+    const sessionCaps = info.agentCapabilities?.sessionCapabilities
+    this._canFork = !!(sessionCaps as { fork?: unknown } | undefined)?.fork
+    this._canSystemPrompt = !!sessionCaps?.systemPrompt
+    this._canEmbeddedContext = !!info.agentCapabilities?.promptCapabilities?.embeddedContext
+    return !!sessionCaps?.resume
+  }
 
   private tool(update: ToolCallUpdate, requesting = false) {
     // ACP sends sparse updates, including on request_permission. In particular,
@@ -138,30 +221,7 @@ export class Session {
     const early: SessionNotification[] = []
     let ready = false
     const active = () => this.connection === connection && !this.closed
-    const canAsk = (sessionId: string) => active() && this.operation === 'prompting' && !this.stopping && sessionId === this.sessionId
-    const app = client({ name: 'Nimbus' })
-      .onNotification(methods.client.session.update, ({ params }) => {
-        if (!active()) return
-        if (!ready) early.push(params)
-        else if (params.sessionId === this.sessionId) this.update(params.update)
-      })
-      .onRequest(methods.client.session.requestPermission, ({ params, signal }) => {
-        if (!canAsk(params.sessionId) || signal.aborted) return { outcome: { outcome: 'cancelled' } }
-        return this.permission(params, signal)
-      })
-      .onRequest(methods.client.elicitation.create, async ({ params, signal }) => {
-        if (!CreateElicitationRequest.isForm(params) || !('sessionId' in params) || !canAsk(params.sessionId)) {
-          return { action: 'cancel' }
-        }
-        const form = parseForm(params.requestedSchema)
-        if (!form) {
-          this.emit({ type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' })
-          return { action: 'cancel' }
-        }
-        const answer = await this.reviews.ask({ kind: 'form', form, message: params.message }, signal, params.toolCallId ?? undefined)
-        if (signal.aborted || !canAsk(params.sessionId) || answer === undefined) return { action: 'cancel' }
-        return answer && 'answers' in answer ? { action: 'accept', content: answer.answers } : { action: 'decline' }
-      })
+    const app = this.createApp(active, () => ready, early)
 
     const connection = connect(this.launch, this.project, app)
     this.connection = connection
@@ -184,11 +244,14 @@ export class Session {
     const previousMode = this.settings.value.mode?.current
     try {
       const info = await initializeChat(connection)
-      const resumable = !!info.agentCapabilities?.sessionCapabilities?.resume
+      const resumable = this.cacheCapabilities(info)
       if (resuming && !resumable) throw new Error('Resume unavailable.')
       if (this.agent === 'claude') await requireClaudeBilling(this.launch, this.project, connection.signal)
       const params: NewSessionRequest = {
         cwd: this.project, mcpServers: [],
+        ...(!resuming && this.systemPrompt && this._canSystemPrompt && {
+          systemPrompt: { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] }
+        }),
         ...(this.agent === 'claude' && {
           _meta: { claudeCode: { options: { allowDangerouslySkipPermissions: false } } }
         })
@@ -201,6 +264,9 @@ export class Session {
       this.sessionId = session.sessionId
       this.resumable = resumable
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
+      if (this.readOnly && !resuming) {
+        await this.applyReadOnlyMode(connection, session.sessionId)
+      }
       ready = true
       for (const params of early) if (params.sessionId === this.sessionId) this.update(params.update)
       early.length = 0
@@ -218,6 +284,76 @@ export class Session {
     // Never send a queued prompt under silently changed permissions after resume.
     if (resuming && previousMode !== this.settings.value.mode?.current) {
       throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
+    }
+  }
+
+  async forkFrom(source: Session): Promise<ForkSessionResult> {
+    if (this.closed || this.operation || this.connection || this.sessionId) {
+      return { forked: false, reason: 'Target session is already active or closed.' }
+    }
+    if (source.agent !== this.agent) {
+      return { forked: false, reason: 'Native fork requires the same agent.' }
+    }
+    if (!source.canFork || !source.acpSessionId) {
+      return { forked: false, reason: 'This agent session does not support native fork.' }
+    }
+
+    this.operation = 'connecting'
+    const early: SessionNotification[] = []
+    let ready = false
+    const active = () => this.connection === connection && !this.closed
+    const app = this.createApp(active, () => ready, early)
+    const connection = connect(this.launch, this.project, app)
+    this.connection = connection
+    connection.closed.then(() => {
+      if (active() && !this.operation) {
+        this.emit({
+          type: this.resumable ? 'status' : 'error',
+          text: this.disconnected(connection)
+        })
+      }
+    })
+
+    try {
+      const info = await initializeChat(connection)
+      const resumable = this.cacheCapabilities(info)
+      if (!this._canFork) {
+        this.connection = undefined
+        connection.close()
+        return { forked: false, reason: 'This agent does not advertise session/fork support.' }
+      }
+      if (this.agent === 'claude') await requireClaudeBilling(this.launch, this.project, connection.signal)
+      const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
+      const session = await connection.agent.request<
+        { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
+        { sessionId: string; cwd: string; mcpServers: [] }
+      >('session/fork', { sessionId: source.acpSessionId, cwd: this.project, mcpServers: [] }, options)
+      if (!active() || this.stopping || connection.signal.aborted) {
+        throw new Error('Session closed.')
+      }
+      this.sessionId = session.sessionId
+      this.resumable = resumable
+      this.prompted = true
+      this.settings.read(session.configOptions ?? [], session.modes ?? null)
+      if (this.readOnly) {
+        await this.applyReadOnlyMode(connection, session.sessionId)
+      }
+      ready = true
+      for (const params of early) if (params.sessionId === this.sessionId) this.update(params.update)
+      early.length = 0
+      return { forked: true, settings: this.settings.value }
+    } catch (error) {
+      this.connection = undefined
+      connection.close()
+      if (error instanceof BillingCheckError || error instanceof SubscriptionError) {
+        return { forked: false, reason: error.message }
+      }
+      if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
+        return { forked: false, reason: agents[this.agent].authHelp }
+      }
+      return { forked: false, reason: agentFailure(error, connection, true) ?? 'Could not fork this session.' }
+    } finally {
+      this.operation = undefined
     }
   }
 
@@ -267,13 +403,17 @@ export class Session {
     }
   }
 
-  async prompt(text: string): Promise<PromptOutcome> {
+  async prompt(text: string, context?: PromptContextPayload): Promise<PromptOutcome> {
     if (this.closed) throw new Error('Session closed. Start a new session to continue.')
     if (this.operation) throw new Error('This agent is already working.')
+    if (context?.readOnly) this.readOnly = true
     this.operation = 'connecting'
     try {
       await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
+      if (context?.readOnly) {
+        await this.applyReadOnlyMode(this.connection, this.sessionId)
+      }
       if (this.agent === 'claude') {
         this.operation = 'billing'
         this.billing = new AbortController()
@@ -283,8 +423,11 @@ export class Session {
       this.tools.clear()
       this.prompted = true
       this.operation = 'prompting'
+      const prompt = context
+        ? buildPromptBlocks(text, context, this._canEmbeddedContext)
+        : [{ type: 'text' as const, text }]
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
-        sessionId: this.sessionId, prompt: [{ type: 'text', text }]
+        sessionId: this.sessionId, prompt
       })
       if (result.stopReason === 'cancelled' || this.stopping) {
         this.stopping = true

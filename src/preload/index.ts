@@ -48,6 +48,14 @@ const nimbus: Nimbus = {
   cancel: (id) => ipcRenderer.invoke('session:cancel', id),
   parkSession: (id) => ipcRenderer.invoke('session:park', id),
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
+  prepareHandoff: (request) => ipcRenderer.invoke('handoff:prepare', request),
+  forkSession: (request) => ipcRenderer.invoke('session:fork', request),
+  auditReview: (request) => ipcRenderer.invoke('handoff:audit', request),
+  copyText: (text) => ipcRenderer.invoke('app:copy', text),
+  createWorktree: (project, label) => ipcRenderer.invoke('worktree:create', project, label),
+  diffWorktree: (worktreePath) => ipcRenderer.invoke('worktree:diff', worktreePath),
+  applyWorktree: (worktreePath) => ipcRenderer.invoke('worktree:apply', worktreePath),
+  discardWorktree: (worktreePath) => ipcRenderer.invoke('worktree:discard', worktreePath),
   onUpdate(callback) {
     const listener = (_event: Electron.IpcRendererEvent, id: string, update: SessionUpdate) =>
       callback(id, update)

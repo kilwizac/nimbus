@@ -109,10 +109,78 @@ export interface TerminalSize {
   rows: number
 }
 
+export type ContextMode = 'relay' | 'cold-read' | 'full'
+export type HandoffMode = 'capsule' | 'fork' | 'cold-read'
+
+export interface GitSnapshot {
+  isRepo: boolean
+  branch?: string
+  changedFiles: string[]
+  diffStat: string
+  diffExcerpt: string
+}
+
+export interface NegativeSpaceItem {
+  id: string
+  kind: 'rejected-review' | 'failed-tool' | 'error' | 'stopped'
+  summary: string
+}
+
+export interface HandoffDecision {
+  id: string
+  summary: string
+}
+
+export interface HandoffCapsule {
+  sourceThreadId: string
+  sourceTitle: string
+  sourceAgents: AgentId[]
+  project: string
+  turnCount: number
+  objective: string
+  git: GitSnapshot
+  decisions: HandoffDecision[]
+  negativeSpace: NegativeSpaceItem[]
+  touchedFiles: string[]
+  canNativeFork: boolean
+  fromMessageId?: string
+}
+
+export interface HandoffPrepareRequest {
+  threadId: string
+  project: string
+  sourceSessionIds: string[]
+  sourceTitle: string
+  sourceAgents: AgentId[]
+  targetAgent?: AgentId
+  fromMessageId?: string
+  fallbackMessages?: {
+    id: string
+    type: 'user' | 'text' | 'error' | 'status' | 'tool' | 'plan'
+    agent?: AgentId
+    text: string
+    toolStatus?: string
+    locations?: string[]
+  }[]
+}
+
+export interface PromptContextPayload {
+  mode: ContextMode
+  summary?: string
+  git?: GitSnapshot
+  decisions?: string[]
+  negativeSpace?: string[]
+  transcript?: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+  attachedThreads?: { title: string; agents: AgentId[]; summary: string; touchedFiles: string[] }[]
+  readOnly?: boolean
+}
+
 export interface SessionKey {
   id: string
   agent: AgentId
   project: string
+  threadId?: string
+  readOnly?: boolean
 }
 
 export interface Choice {
@@ -128,6 +196,47 @@ export interface Configuration extends SessionKey {
 
 export interface Prompt extends SessionKey {
   text: string
+  context?: PromptContextPayload
+}
+
+export interface ForkSessionRequest {
+  sourceSessionId: string
+  newSessionId: string
+  agent: AgentId
+  project: string
+  threadId?: string
+}
+
+export interface ForkSessionResult {
+  forked: boolean
+  settings?: Settings
+  reason?: string
+}
+
+export interface ReviewAuditRequest {
+  sessionId: string
+  requestId: string
+  reviewerAgent: AgentId
+  project: string
+  tool: Tool
+}
+
+export interface ReviewAuditResult {
+  agent: AgentId
+  verdict: 'safe' | 'caution' | 'risky'
+  summary: string
+}
+
+export interface WorktreeInfo {
+  path: string
+  branch: string
+  parentProject: string
+}
+
+export interface WorktreeDiffResult {
+  changedFiles: string[]
+  diffStat: string
+  patch: string
 }
 
 export interface Command {
@@ -189,5 +298,13 @@ export interface Nimbus {
   cancel(id: string): Promise<void>
   parkSession(id: string): Promise<boolean>
   closeSession(id: string): Promise<void>
+  prepareHandoff(request: HandoffPrepareRequest): Promise<HandoffCapsule>
+  forkSession(request: ForkSessionRequest): Promise<ForkSessionResult>
+  auditReview(request: ReviewAuditRequest): Promise<ReviewAuditResult>
+  copyText(text: string): Promise<void>
+  createWorktree(project: string, label: string): Promise<WorktreeInfo>
+  diffWorktree(worktreePath: string): Promise<WorktreeDiffResult>
+  applyWorktree(worktreePath: string): Promise<{ applied: boolean; message: string }>
+  discardWorktree(worktreePath: string): Promise<void>
   onUpdate(callback: (id: string, update: SessionUpdate) => void): () => void
 }

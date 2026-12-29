@@ -1,12 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
   agentIds, agents, links, meteredAgents, scales,
-  type AgentId, type AgentSetup, type Limits, type MeteredAgent, type SessionKey, type Project, type Workspace
+  type AgentId, type AgentSetup, type Limits, type MeteredAgent, type SessionKey, type Project,
+  type Tool, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
+import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
 import { applyScale, getScale, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
@@ -16,28 +18,94 @@ import icon from '../../resources/nimbus.png?asset'
 const sessionSchema = z.object({
   id: z.uuid(),
   agent: z.enum(agentIds),
-  project: z.string()
+  project: z.string(),
+  threadId: z.uuid().optional(),
+  readOnly: z.boolean().optional()
 })
 const alertSchema = z.object({
   id: z.uuid(),
   title: z.string().max(100),
   body: z.string().max(200)
 })
+const gitSnapshotSchema = z.object({
+  isRepo: z.boolean(),
+  branch: z.string().max(300).optional(),
+  changedFiles: z.array(z.string().max(1_000)).max(200),
+  diffStat: z.string().max(10_000),
+  diffExcerpt: z.string().max(50_000)
+})
+const contextSchema = z.object({
+  mode: z.enum(['relay', 'cold-read', 'full']),
+  summary: z.string().max(20_000).optional(),
+  git: gitSnapshotSchema.optional(),
+  decisions: z.array(z.string().max(1_000)).max(50).optional(),
+  negativeSpace: z.array(z.string().max(1_000)).max(50).optional(),
+  transcript: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    agent: z.enum(agentIds).optional(),
+    text: z.string().max(20_000)
+  })).max(100).optional(),
+  attachedThreads: z.array(z.object({
+    title: z.string().max(300),
+    agents: z.array(z.enum(agentIds)).max(10),
+    summary: z.string().max(10_000),
+    touchedFiles: z.array(z.string().max(1_000)).max(100)
+  })).max(20).optional(),
+  readOnly: z.boolean().optional()
+})
 const promptSchema = sessionSchema.extend({
-  text: z.string().trim().min(1).max(100_000)
+  text: z.string().trim().min(1).max(100_000),
+  context: contextSchema.optional()
+})
+const handoffPrepareSchema = z.object({
+  threadId: z.uuid(),
+  project: z.string(),
+  sourceSessionIds: z.array(z.uuid()).max(50),
+  sourceTitle: z.string().max(300),
+  sourceAgents: z.array(z.enum(agentIds)).max(10),
+  targetAgent: z.enum(agentIds).optional(),
+  fromMessageId: z.string().max(200).optional(),
+  fallbackMessages: z.array(z.object({
+    id: z.string().max(200),
+    type: z.enum(['user', 'text', 'error', 'status', 'tool', 'plan']),
+    agent: z.enum(agentIds).optional(),
+    text: z.string().max(20_000),
+    toolStatus: z.string().max(100).optional(),
+    locations: z.array(z.string().max(1_000)).max(100).optional()
+  })).max(300).optional()
+})
+const forkSessionSchema = z.object({
+  sourceSessionId: z.uuid(),
+  newSessionId: z.uuid(),
+  agent: z.enum(agentIds),
+  project: z.string(),
+  threadId: z.uuid().optional()
+})
+const auditReviewSchema = z.object({
+  sessionId: z.uuid(),
+  requestId: z.uuid(),
+  reviewerAgent: z.enum(agentIds),
+  project: z.string(),
+  tool: z.object({
+    toolCallId: z.string().max(300)
+  }).passthrough()
 })
 
 function setupBridge(window: BrowserWindow) {
   const sessions = new Map<string, Session>()
   const terminals = new Map<string, ClaudeTerminal>()
   const projects = new Map<string, Project>()
+  const sessionThreads = new Map<string, string>()
+  const knownThreads = new Set<string>()
+  const ledger = new ThreadLedger()
+  const worktrees = new WorktreeManager()
   const accounts = new Map<AgentId, AbortController>()
   const limitReads = new Map<MeteredAgent, { result: Promise<Limits>; cancel: AbortController }>()
   const limitsReadAt = new Map<MeteredAgent, number>()
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
   let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
-  // Opening a folder trusts it. Only folders opened here can run agents.
+  // Opening a folder trusts it. Only folders opened here (or Nimbus-created worktrees) can run agents.
   function addProject(path: string) {
     const project = { name: basename(path) || path, path }
     projects.set(path, project)
@@ -46,7 +114,9 @@ function setupBridge(window: BrowserWindow) {
   if (!app.isPackaged) addProject(app.getAppPath())
 
   function projectPath(value: unknown) {
-    if (typeof value !== 'string' || !projects.has(value)) throw new Error('Open this project first.')
+    if (typeof value !== 'string' || (!projects.has(value) && !worktrees.has(value))) {
+      throw new Error('Open this project first.')
+    }
     return value
   }
 
@@ -217,19 +287,25 @@ function setupBridge(window: BrowserWindow) {
     })
   })
 
-  function getSession({ id, agent, project }: SessionKey) {
+  function getSession({ id, agent, project, threadId, readOnly }: SessionKey) {
     projectPath(project)
     if (terminals.has(id)) throw new Error('Session mismatch.')
+    if (threadId) {
+      sessionThreads.set(id, threadId)
+      knownThreads.add(threadId)
+    }
     let session = sessions.get(id)
     if (!session) {
       const launch = getLaunch(agent)
       if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
       session = new Session(agent, project, launch, update => {
+        if (sessions.get(id) === session) ledger.recordUpdate(id, agent, update)
         if (!window.isDestroyed() && sessions.get(id) === session) window.webContents.send('session:update', id, update)
       })
       sessions.set(id, session)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
+    if (readOnly !== undefined) session.configureOptions({ readOnly })
     return session
   }
 
@@ -250,8 +326,12 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('session:prompt', async (value: unknown) => {
     const request = promptSchema.parse(value)
+    const session = getSession(request)
+    ledger.recordPrompt(request.id, request.agent, request.text)
     try {
-      return await getSession(request).prompt(request.text)
+      const outcome = await session.prompt(request.text, request.context)
+      if (outcome) ledger.recordOutcome(request.id, outcome)
+      return outcome
     } finally {
       void updateLimits(request.agent, 30_000)
     }
@@ -262,13 +342,90 @@ function setupBridge(window: BrowserWindow) {
     z.null()
   ])
   handle('session:answer', (id: unknown, requestId: unknown, value: unknown) => {
-    const session = sessions.get(z.uuid().parse(id))
+    const sessionId = z.uuid().parse(id)
+    const reqId = z.uuid().parse(requestId)
+    const parsedAnswer = answer.parse(value)
+    const session = sessions.get(sessionId)
     if (!session) throw new Error('Session unavailable.')
-    session.answer(z.uuid().parse(requestId), answer.parse(value))
+    session.answer(reqId, parsedAnswer)
+    ledger.recordReviewAnswer(sessionId, reqId, parsedAnswer)
+  })
+  handle('handoff:prepare', async (value: unknown) => {
+    const request = handoffPrepareSchema.parse(value)
+    projectPath(request.project)
+    knownThreads.add(request.threadId)
+    const canNativeFork = request.sourceSessionIds.some(sessionId => {
+      const session = sessions.get(sessionId)
+      if (!session || !session.canFork || !session.acpSessionId) return false
+      return !request.targetAgent || session.agent === request.targetAgent
+    })
+    return buildHandoffCapsule(ledger, request, canNativeFork)
+  })
+  handle('session:fork', async (value: unknown) => {
+    const request = forkSessionSchema.parse(value)
+    projectPath(request.project)
+    const source = sessions.get(request.sourceSessionId)
+    if (!source) return { forked: false, reason: 'Source session is not active.' }
+    if (sessions.has(request.newSessionId) || terminals.has(request.newSessionId)) {
+      return { forked: false, reason: 'Target session already exists.' }
+    }
+    if (source.project !== request.project || source.agent !== request.agent) {
+      return { forked: false, reason: 'Native fork requires the same project and agent.' }
+    }
+    const launch = getLaunch(request.agent)
+    if (!launch) return { forked: false, reason: 'Agent unavailable.' }
+    if (request.threadId) {
+      sessionThreads.set(request.newSessionId, request.threadId)
+      knownThreads.add(request.threadId)
+    }
+    const target = new Session(request.agent, request.project, launch, update => {
+      if (sessions.get(request.newSessionId) === target) ledger.recordUpdate(request.newSessionId, request.agent, update)
+      if (!window.isDestroyed() && sessions.get(request.newSessionId) === target) {
+        window.webContents.send('session:update', request.newSessionId, update)
+      }
+    })
+    sessions.set(request.newSessionId, target)
+    const result = await target.forkFrom(source)
+    if (!result.forked) {
+      sessions.delete(request.newSessionId)
+      sessionThreads.delete(request.newSessionId)
+      ledger.clearSession(request.newSessionId)
+      target.close()
+    }
+    return result
+  })
+  handle('handoff:audit', async (value: unknown) => {
+    const request = auditReviewSchema.parse(value)
+    projectPath(request.project)
+    const launch = getLaunch(request.reviewerAgent)
+    if (!launch) return { agent: request.reviewerAgent, verdict: 'caution', summary: 'Reviewer agent is unavailable.' }
+    return auditReview(launch, request.reviewerAgent, request.project, request.tool as unknown as Tool)
+  })
+  handle('app:copy', (value: unknown) => {
+    clipboard.writeText(z.string().max(200_000).parse(value))
+  })
+  handle('worktree:create', async (project: unknown, label: unknown) => {
+    const parentProject = projectPath(project)
+    return worktrees.createWorktree(parentProject, z.string().max(100).parse(label))
+  })
+  handle('worktree:diff', async (worktreePath: unknown) => {
+    const path = z.string().max(1_000).parse(worktreePath)
+    if (!worktrees.has(path)) throw new Error('Worktree not found.')
+    return worktrees.diffWorktree(path)
+  })
+  handle('worktree:apply', async (worktreePath: unknown) => {
+    const path = z.string().max(1_000).parse(worktreePath)
+    if (!worktrees.has(path)) throw new Error('Worktree not found.')
+    return worktrees.applyWorktree(path)
+  })
+  handle('worktree:discard', async (worktreePath: unknown) => {
+    const path = z.string().max(1_000).parse(worktreePath)
+    if (!worktrees.has(path)) return
+    await worktrees.discardWorktree(path)
   })
   handle('session:notify', (value: unknown) => {
     const { id, title, body } = alertSchema.parse(value)
-    if ((!sessions.has(id) && !terminals.has(id)) || window.isFocused() || !Notification.isSupported()) return
+    if ((!sessions.has(id) && !terminals.has(id) && !knownThreads.has(id)) || window.isFocused() || !Notification.isSupported()) return
     alerts.get(id)?.close()
     const alert = new Notification({ title, body })
     alerts.set(id, alert)
@@ -304,6 +461,8 @@ function setupBridge(window: BrowserWindow) {
     const key = z.uuid().parse(id)
     sessions.get(key)?.close()
     sessions.delete(key)
+    sessionThreads.delete(key)
+    ledger.clearSession(key)
     terminals.get(key)?.close()
     terminals.delete(key)
     alerts.get(key)?.close()
@@ -324,6 +483,10 @@ function setupBridge(window: BrowserWindow) {
     terminals.clear()
     for (const session of sessions.values()) session.close()
     sessions.clear()
+    sessionThreads.clear()
+    knownThreads.clear()
+    ledger.clearAll()
+    void worktrees.cleanupAll()
     if (process.platform === 'darwin') app.setBadgeCount(0)
   }
   window.webContents.on('did-start-navigation', details => {
