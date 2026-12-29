@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "A desktop workspace for ACP coding agents",
+  "author": "Zach Kilwin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/kilwizac/nimbus#readme",
   "repository": {
@@ -22,7 +23,8 @@
     "check": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.renderer.json",
     "build": "pnpm check && electron-vite build",
     "start": "electron .",
-    "test": "pnpm build && install-electron && playwright test"
+    "test": "pnpm build && install-electron && playwright test",
+    "package": "pnpm build && electron-builder --win --publish never"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.120.1",
@@ -46,6 +48,7 @@
     "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@types/node": "24.19.5",
     "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
     "svelte": "5.63.0",
     "svelte-check": "4.8.2",

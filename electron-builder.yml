@@ -1,0 +1,42 @@
+appId: com.kilwizac.nimbus
+productName: Nimbus
+copyright: Copyright © 2026 Zach Kilwin
+artifactName: Nimbus-${version}-windows-${arch}.${ext}
+
+# The Codex and Claude adapters run in the user's own Node.js, which can't read an asar archive.
+asar: false
+npmRebuild: false
+publish: null
+
+files:
+  - out/**
+  - package.json
+  # Nimbus only runs CLIs the user installed, so leave out the adapters' own copies.
+  - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+  - '!**/node_modules/@openai/codex-*/**'
+
+extraFiles:
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: build/licenses
+    to: licenses
+  - from: node_modules/@fontsource-variable/geist/LICENSE
+    to: licenses/geist.txt
+  - from: node_modules/@fontsource-variable/newsreader/LICENSE
+    to: licenses/newsreader.txt
+  - from: node_modules/@lucide/svelte/LICENSE
+    to: licenses/lucide.txt
+  - from: node_modules/svelte/LICENSE.md
+    to: licenses/svelte.txt
+
+win:
+  icon: brand/icons/windows/nimbus.ico
+  target:
+    - target: nsis
+      arch: x64
+    - target: zip
+      arch: x64
+
+nsis:
+  differentialPackage: false
+  artifactName: Nimbus-${version}-windows-${arch}-setup.${ext}

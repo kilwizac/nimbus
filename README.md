@@ -22,7 +22,7 @@
 Open a project, pick an agent and tell it what you need. Start another while the first one works. Nimbus shows you who's busy, who's finished and who's waiting for you.
 
 > [!NOTE]
-> Nimbus is in early development. It runs on Windows and macOS, and for now you start it from source. There are no installers yet.
+> Nimbus is in early development. There's an installer for Windows. On a Mac, you start it from source for now.
 
 ## What you can do
 
@@ -60,7 +60,16 @@ Nimbus runs the agents installed on your computer and leaves sign-in to each one
 
 ## Get started
 
-You'll need [Git](https://git-scm.com/downloads), [Node.js 24](https://nodejs.org/) and [pnpm](https://pnpm.io/installation). Then run:
+### Install on Windows
+
+1. Install [Node.js 24](https://nodejs.org/). Nimbus uses it to connect to Codex and Claude.
+2. Download the installer (`setup.exe`) from the [latest release](https://github.com/kilwizac/nimbus/releases/latest) and run it. It installs for your account only and doesn't need administrator rights.
+
+The installer isn't code-signed yet, so Windows may show a SmartScreen warning. Compare the file with `SHA256SUMS.txt` on the release page, then choose **More info → Run anyway**. Nimbus doesn't update itself, so check the releases page for new versions.
+
+### Run from source
+
+On macOS, or to work on Nimbus itself, you'll need [Git](https://git-scm.com/downloads), [Node.js 24](https://nodejs.org/) and [pnpm](https://pnpm.io/installation). Then run:
 
 ```sh
 git clone https://github.com/kilwizac/nimbus.git
@@ -69,9 +78,11 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-The first launch takes a little longer while it downloads Electron. You can look around without connecting an account.
+The first launch takes a little longer while it downloads Electron.
 
-Once Nimbus opens:
+### First steps
+
+You can look around without connecting an account. Once Nimbus opens:
 
 1. **Connect an agent.** Install Codex, Claude Code or Antigravity if you haven't yet. Then open **Settings → Agents**, choose **Check CLIs**, expand your agent and sign in.
 2. **Open a project.** Press **Ctrl+O** and choose a folder.
