@@ -141,7 +141,8 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
 
       await button('Settings').click()
       const settings = page.getByRole('dialog', { name: 'Settings' })
-      const top = 'dialog h2, dialog header button, dialog select, dialog h3, dialog section:first-of-type .summary'
+      await settings.getByRole('tab', { name: 'Agents' }).click()
+      const top = 'dialog h2, dialog header button, dialog [role="tab"], dialog h3, dialog section:first-of-type .summary'
       const fixed = await places(top)
       for (const name of ['Codex', 'Claude Agent']) {
         const region = settings.getByRole('region', { name })

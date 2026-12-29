@@ -8,6 +8,14 @@ const nimbus: Nimbus = {
   account: (agent, action) => ipcRenderer.invoke('agent:account', agent, action),
   cancelAccount: agent => ipcRenderer.invoke('agent:cancel', agent),
   agentDocs: agent => ipcRenderer.invoke('agent:docs', agent),
+  openLink: link => ipcRenderer.invoke('app:link', link),
+  setScale: scale => ipcRenderer.invoke('app:scale', scale),
+  notify: alert => ipcRenderer.invoke('session:notify', alert),
+  onOpenSession(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, id: string) => callback(id)
+    ipcRenderer.on('session:open', listener)
+    return () => ipcRenderer.removeListener('session:open', listener)
+  },
   openClaudeTerminal: request => ipcRenderer.invoke('terminal:open', request),
   writeClaudeTerminal: (id, data) => ipcRenderer.invoke('terminal:write', id, data),
   resizeClaudeTerminal: (id, size) => ipcRenderer.invoke('terminal:resize', id, size),

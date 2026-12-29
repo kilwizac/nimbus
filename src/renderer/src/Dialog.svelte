@@ -11,7 +11,7 @@
   function openDialog(dialog: HTMLDialogElement) {
     const opener = document.activeElement
     dialog.showModal()
-    dialog.querySelector('input')?.focus()
+    dialog.querySelector<HTMLElement>('input[type="search"], [role="tab"][aria-selected="true"]')?.focus()
     // Removing an open dialog drops focus. Return it to the control that opened the dialog.
     return () => {
       if (opener instanceof HTMLElement) opener.focus()

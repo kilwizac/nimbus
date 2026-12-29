@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { agentIds, agents, type AgentId, type SessionKey, type Project, type Workspace } from '../shared/bridge'
+import { agentIds, agents, links, scales, type AgentId, type SessionKey, type Project, type Workspace } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
+import { applyScale, getScale, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
 import icon from '../../resources/nimbus.png?asset'
@@ -12,6 +13,11 @@ const sessionSchema = z.object({
   id: z.uuid(),
   agent: z.enum(agentIds),
   project: z.string()
+})
+const alertSchema = z.object({
+  id: z.uuid(),
+  title: z.string().max(100),
+  body: z.string().max(200)
 })
 const promptSchema = sessionSchema.extend({
   text: z.string().trim().min(1).max(100_000)
@@ -22,6 +28,8 @@ function setupBridge(window: BrowserWindow) {
   const terminals = new Map<string, ClaudeTerminal>()
   const projects = new Map<string, Project>()
   const accounts = new Map<AgentId, AbortController>()
+  // Holding each notification keeps its click handler alive.
+  const alerts = new Map<string, Notification>()
   let cliCheck: AbortController | undefined
   // Opening a folder trusts it. Only folders opened here can run agents.
   function addProject(path: string) {
@@ -50,8 +58,17 @@ function setupBridge(window: BrowserWindow) {
   handle('workspace', async (): Promise<Workspace> => ({
     projects: [...projects.values()],
     ...await getAgentSetup(),
-    platform: process.platform
+    platform: process.platform,
+    version: app.getVersion(),
+    scale: getScale()
   }))
+
+  handle('app:link', (value: unknown) =>
+    shell.openExternal(links[z.enum(['guide', 'security', 'issues']).parse(value)]))
+  handle('app:scale', (value: unknown) => {
+    saveScale(z.literal(scales).parse(value))
+    applyScale(window)
+  })
 
   const agentSchema = z.enum(agentIds)
   handle('agent:check-clis', async () => {
@@ -171,6 +188,21 @@ function setupBridge(window: BrowserWindow) {
     if (!session) throw new Error('Session unavailable.')
     session.answer(z.uuid().parse(requestId), answer.parse(value))
   })
+  handle('session:notify', (value: unknown) => {
+    const { id, title, body } = alertSchema.parse(value)
+    if (!sessions.has(id) || window.isFocused() || !Notification.isSupported()) return
+    alerts.get(id)?.close()
+    const alert = new Notification({ title, body })
+    alerts.set(id, alert)
+    alert.on('click', () => {
+      if (window.isDestroyed()) return
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+      window.webContents.send('session:open', id)
+    })
+    alert.show()
+  })
   handle('session:cancel', (id: unknown) => sessions.get(z.uuid().parse(id))?.cancel())
   handle('session:close', (id: unknown) => {
     const key = z.uuid().parse(id)
@@ -178,12 +210,16 @@ function setupBridge(window: BrowserWindow) {
     sessions.delete(key)
     terminals.get(key)?.close()
     terminals.delete(key)
+    alerts.get(key)?.close()
+    alerts.delete(key)
   })
 
   function closeSessions() {
     cliCheck?.abort()
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
+    for (const alert of alerts.values()) alert.close()
+    alerts.clear()
     for (const terminal of terminals.values()) terminal.close()
     terminals.clear()
     for (const session of sessions.values()) session.close()
@@ -199,10 +235,8 @@ function setupBridge(window: BrowserWindow) {
   })
 }
 
-// Scales the whole interface. Sizes in the renderer match the designs at 100%.
-const zoom = 0.8
-
 function createWindow() {
+  const { zoomFactor, ...chrome } = scaledWindow()
   const window = new BrowserWindow({
     title: 'Nimbus',
     icon,
@@ -212,20 +246,18 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#111216',
     titleBarStyle: 'hidden',
-    // Native controls align with the zoomed 50px header, excluding its bottom border.
-    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: Math.round(50 * zoom) - 1 },
-    trafficLightPosition: { x: 14, y: 13 },
+    ...chrome,
     show: false,
     webPreferences: {
-      zoomFactor: zoom,
+      zoomFactor,
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
     }
   })
-  // Chromium remembers zoom per host in the profile, which would override the default above.
-  window.webContents.on('did-navigate', () => window.webContents.setZoomFactor(zoom))
+  // Chromium remembers zoom per host in the profile, which would override the saved size.
+  window.webContents.on('did-navigate', () => applyScale(window))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.on('will-redirect', event => event.preventDefault())

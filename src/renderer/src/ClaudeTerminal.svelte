@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import '@xterm/xterm/css/xterm.css'
+  import type { Terminal } from '@xterm/xterm'
+  import type { FitAddon } from '@xterm/addon-fit'
+  import { preferences } from './preferences.svelte'
   import { errorText } from './workspace'
 
   let { id, project, visible, onexit, onnew }: {
@@ -15,6 +18,15 @@
   let ended = $state(false)
   let error = $state('')
   let opening = $state(true)
+  let view = $state.raw<{ terminal: Terminal; fit: FitAddon }>()
+
+  $effect(() => {
+    const fontSize = preferences.terminalSize
+    if (!view || view.terminal.options.fontSize === fontSize) return
+    view.terminal.options.fontSize = fontSize
+    // A hidden terminal fits itself when it is shown again.
+    if (host.clientWidth) view.fit.fit()
+  })
 
   onMount(() => {
     const api = window.nimbus
@@ -35,13 +47,14 @@
       ])
       if (disposed) return
       const terminal = new Terminal({
-        fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace', fontSize: 14,
+        fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace', fontSize: preferences.terminalSize,
         cursorBlink: true, scrollback: 1500, theme: { background: '#111216', foreground: '#e9ebef' }
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
       terminal.open(host)
       fit.fit()
+      view = { terminal, fit }
 
       // The emulator owns the screen. No terminal data enters conversation history.
       const unsubscribe = api.onClaudeTerminal(id, data => {
@@ -68,6 +81,7 @@
       })
       observer.observe(host)
       cleanup = () => {
+        view = undefined
         observer.disconnect()
         unsubscribe()
         terminal.dispose()

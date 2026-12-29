@@ -1,22 +1,23 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Check, ChevronRight, Folder, FolderOpen, FolderPlus,
-    GitPullRequest, Keyboard, LoaderCircle, PanelLeft, Plus, X
+    BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
+    GitPullRequest, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
-  import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
+  import { type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
   import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
-  import AgentPanel from './AgentPanel.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
   import ProjectPicker from './ProjectPicker.svelte'
+  import { preferences, setPreference } from './preferences.svelte'
   import ReviewCard from './ReviewCard.svelte'
+  import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
 
-  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Keyboard shortcuts' | 'Close session'
+  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -24,10 +25,6 @@
   ]
 
   const api = window.nimbus
-  const saved = localStorage.getItem('default-agent')
-  const initialAgent = agentIds.find(id => id === saved) ?? 'codex'
-  let defaultAgent = $state<AgentId>(initialAgent)
-  let modifiedEnter = $state(localStorage.getItem('modified-enter') === 'true')
   let sidebar = $state(true)
   let panel = $state<Panel>()
   let setupAgent = $state<AgentId>()
@@ -42,7 +39,7 @@
   let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
-  let draft = $state<Draft>({ id: crypto.randomUUID(), draft: '', agent: initialAgent })
+  let draft = $state<Draft>({ id: crypto.randomUUID(), draft: '', agent: preferences.defaultAgent })
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
@@ -50,36 +47,37 @@
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
-  let shortcuts = $derived([
-    ['New session', modifier + ' N'],
-    ['Search sessions', modifier + ' K'],
-    ['Open project', modifier + ' O'],
-    ['Toggle sidebar', modifier + ' B'],
-    ['Peek at threads', 'Hold Ctrl Space'],
-    ['Preview previous / next', '↑ / ↓ while peeking'],
-    ['Cycle threads', 'Ctrl Tab'],
-    ['Cycle backward', 'Ctrl Shift Tab'],
-    ['Open highlighted thread', 'Release Ctrl while cycling'],
-    ['Cancel switching', 'Esc'],
-    ['Go to thread', modifier + ' 1–9'],
-    ['Settings', modifier + ' ,'],
-    ['Send message', modifiedEnter ? modifier + ' Enter' : 'Enter'],
-    ['New line', 'Shift Enter'],
-    ['Stop agent', 'Esc']
-  ])
 
   onMount(() => {
     api.workspace().then(data => {
       workspace = data
       path = data.projects[0]?.path ?? ''
     }).catch(e => error = errorText(e))
-    return api.onUpdate((id, update) => {
+    const stopOpening = api.onOpenSession(id => {
       const thread = threads.find(item => item.id === id)
-      if (thread) append(thread, update)
+      if (thread) select(thread)
+    })
+    const stopUpdates = api.onUpdate((id, update) => {
+      const thread = threads.find(item => item.id === id)
+      if (thread) {
+        append(thread, update)
+        if (update.type === 'review') notify(thread, 'needs your input')
+      }
       else if (draft.id === id && update.type === 'closed') resetDraft(draft.agent)
       else if (draft.id === id) append(draft, update)
     })
+    return () => {
+      stopOpening()
+      stopUpdates()
+    }
   })
+
+  // The main process skips notifications while the window has focus.
+  function notify(thread: Thread, event: string) {
+    if (!preferences.notifications) return
+    api.notify({ id: thread.id, title: agents[thread.agent].name + ' ' + event, body: thread.title })
+      .catch(e => error = errorText(e))
+  }
 
   function show(name: Panel, agent?: AgentId) {
     navigation = undefined
@@ -101,9 +99,8 @@
 
   function changeDefaultAgent(agent: AgentId) {
     // Follow the new default only if this session is untouched. Keep an agent the user picked.
-    const untouched = !draft.draft && !draft.settings && !draft.configuring && draft.agent === defaultAgent
-    defaultAgent = agent
-    localStorage.setItem('default-agent', agent)
+    const untouched = !draft.draft && !draft.settings && !draft.configuring && draft.agent === preferences.defaultAgent
+    setPreference('defaultAgent', agent)
     if (untouched) resetDraft(agent)
   }
 
@@ -128,7 +125,7 @@
   function newSession(nextPath?: string) {
     navigation = undefined
     // Return to a pending first prompt with its original folder and agent.
-    if (!active || !draft.draft || (nextPath && nextPath !== path)) resetDraft(defaultAgent, '')
+    if (!active || !draft.draft || (nextPath && nextPath !== path)) resetDraft(preferences.defaultAgent, '')
     active = undefined
     panel = undefined
     path = nextPath ?? path
@@ -173,6 +170,8 @@
   }
 
   function confirmClose(thread: Thread) {
+    const running = thread.busy || (thread.terminal && !thread.closed)
+    if (!running && !preferences.confirmIdleClose) return closeSession(thread)
     closing = thread
     show('Close session')
   }
@@ -201,7 +200,7 @@
       })
       active = threads[0]
       tick().then(() => composer?.focus())
-      draft = { id: crypto.randomUUID(), draft: '', agent: defaultAgent }
+      draft = { id: crypto.randomUUID(), draft: '', agent: preferences.defaultAgent }
     }
     const thread = active
     thread.draft = ''
@@ -210,21 +209,21 @@
     try {
       const result = await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
       if (result === 'unsent' && !thread.draft) thread.draft = text
+      notify(thread, result === 'unsent' ? 'couldn’t start' : 'is finished')
     } catch (e) {
       append(thread, { type: 'error', text: errorText(e) })
+      notify(thread, 'ran into a problem')
       if (!thread.draft) thread.draft = text
     } finally {
       thread.busy = false
     }
   }
 
-  async function closeSession() {
-    if (!closing) return
-    const id = closing.id
+  async function closeSession({ id }: Thread) {
     await api.closeSession(id)
     threads = threads.filter(t => t.id !== id)
     if (active?.id === id) newSession()
-    panel = undefined
+    if (panel === 'Close session') panel = undefined
     closing = undefined
   }
 
@@ -293,7 +292,7 @@
 <svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
   onblur={() => navigation = undefined} />
 
-<div class={['shell', { mac }]}>
+<div class={['shell', { mac }]} style:--scale={workspace?.scale}>
   <header>
     <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
       title="Toggle sidebar ({modifier}+B)" aria-expanded={sidebar} onclick={toggleSidebar}>
@@ -358,7 +357,7 @@
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
-              {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
+              modifiedEnter={preferences.modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
               oncancel={() => active && api.cancel(active.id)} />
           {/if}
         </div>
@@ -380,7 +379,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => panel = undefined}
-    --dialog-width={panel === 'Settings' || panel === 'Keyboard shortcuts' ? '548px' : undefined}>
+    --dialog-width={panel === 'Settings' ? '760px' : undefined}>
     {#if panel === 'Projects'}
       <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
       {#each workspace.projects as item (item.path)}
@@ -432,37 +431,15 @@
         </div>
       {/if}
     {:else if panel === 'Settings'}
-      <div class="preferences">
-        <label>Default agent
-          <select value={defaultAgent} onchange={e => changeDefaultAgent(e.currentTarget.value as AgentId)}>
-            {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
-          </select>
-        </label>
-        <label>Send message
-          <select bind:value={modifiedEnter} onchange={e => localStorage.setItem('modified-enter', String(e.currentTarget.selectedIndex === 1))}>
-            <option value={false}>Enter</option>
-            <option value={true}>{modifier} + Enter</option>
-          </select>
-        </label>
-      </div>
-      <AgentPanel launchers={workspace.launchers} initialAgent={setupAgent}
-        onchecked={setup => workspace && Object.assign(workspace, setup)}
+      <Settings {workspace} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent}
         onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
-      <button class="item keyboard" onclick={() => show('Keyboard shortcuts')}>
-        <Keyboard size={17} />Keyboard shortcuts<ChevronRight size={15} />
-      </button>
-      <p>Projects and chats close with Nimbus. Agents may keep their own history.</p>
-    {:else if panel === 'Keyboard shortcuts'}
-      {#each shortcuts as [name, keys] (name)}
-        <div class="shortcut">{name}<kbd>{keys}</kbd></div>
-      {/each}
     {:else if panel === 'Close session'}
       <p>{closing?.terminal
         ? 'This will close the terminal and stop any work still running in it.'
         : 'This will stop the agent and remove the conversation from Nimbus.'}</p>
       <div class="actions">
         <button onclick={() => panel = undefined}>Cancel</button>
-        <button onclick={closeSession}>Close session</button>
+        <button onclick={() => closing && closeSession(closing)}>Close session</button>
       </div>
     {/if}
   </Dialog>
@@ -480,7 +457,8 @@
     border-bottom: 1px solid #26282d;
     -webkit-app-region: drag;
   }
-  .mac header { padding-left: 92px; }
+  /* The window buttons keep their size when the interface scales. */
+  .mac header { padding-left: calc(92px * 100 / var(--scale, 100)); }
   .brand {
     gap: 10px;
     font-size: 17px;
@@ -526,16 +504,10 @@
     border-radius: 12px;
     box-shadow: 0 8px 24px #0005;
   }
-  .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .preferences label { display: grid; gap: 7px; font-size: 13px; color: var(--muted); }
-  .preferences select { width: 100%; font-size: 14px; color: var(--text); }
-  .keyboard { margin-block: 6px; }
-  .keyboard :global(svg:last-child) { margin-left: auto; color: var(--muted); }
-  .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
-  .shortcut:last-child, .threads:last-child { margin-bottom: 0; }
+  .threads:last-child { margin-bottom: 0; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
+  kbd, input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
   kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
   input { width: 100%; }
   input::placeholder { color: var(--muted); }

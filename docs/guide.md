@@ -8,6 +8,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Follow an agent's work](#follow-an-agents-work)
 - [Switch between threads](#switch-between-threads)
 - [Keyboard shortcuts](#keyboard-shortcuts)
+- [Settings](#settings)
 - [What Nimbus keeps](#what-nimbus-keeps)
 
 ## Start a session
@@ -73,8 +74,17 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | **Shift+Enter** | New line |
 | **Esc** | Stop the agent, or cancel Peek or a switch |
 
-You can change the send key to **Ctrl+Enter** in **Settings**. While the terminal has focus, it receives your keystrokes, so use the sidebar to switch threads.
+You can change the send key to **Ctrl+Enter** in **Settings → General**. While the terminal has focus, it receives your keystrokes, so use the sidebar to switch threads.
+
+## Settings
+
+Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
+
+- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** tell you when a chat finishes or needs you while Nimbus is in the background. They're off by default and show the session title, which comes from your first message. Terminals don't send them. You can also turn off the confirmation for closing idle sessions. Nimbus always asks before closing one that is still working or a terminal that is still open.
+- **Appearance.** Change the size of the whole interface or just the terminal text.
+- **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
+- **Keyboard shortcuts** and **About.** Look up a shortcut, find your version or report a bug.
 
 ## What Nimbus keeps
 
-Nimbus remembers your default agent and send key. Closing or reloading the window stops every agent and terminal and clears your conversations from Nimbus. Agents may keep their own history, and any changes they made to your files stay.
+Nimbus remembers your settings. Closing or reloading the window stops every agent and terminal and clears your conversations from Nimbus. Agents may keep their own history, and any changes they made to your files stay.

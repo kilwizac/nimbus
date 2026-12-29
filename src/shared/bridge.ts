@@ -55,9 +55,28 @@ export interface Project {
   path: string
 }
 
+// Interface size as a percentage of the default.
+export const scales = [90, 100, 110, 125] as const
+export type Scale = (typeof scales)[number]
+
+export const links = {
+  guide: 'https://github.com/kilwizac/nimbus/blob/main/docs/guide.md',
+  security: 'https://github.com/kilwizac/nimbus/blob/main/SECURITY.md',
+  issues: 'https://github.com/kilwizac/nimbus/issues/new/choose'
+}
+export type Link = keyof typeof links
+
 export interface Workspace extends AgentSetup {
   projects: Project[]
   platform: string
+  version: string
+  scale: Scale
+}
+
+export interface Alert {
+  id: string
+  title: string
+  body: string
 }
 
 export interface TerminalSize {
@@ -120,6 +139,10 @@ export interface Nimbus {
   account(agent: AgentId, action: AccountAction): Promise<AccountState>
   cancelAccount(agent: AgentId): Promise<void>
   agentDocs(agent: AgentId | 'claude-terminal'): Promise<void>
+  openLink(link: Link): Promise<void>
+  setScale(scale: Scale): Promise<void>
+  notify(alert: Alert): Promise<void>
+  onOpenSession(callback: (id: string) => void): () => void
   openClaudeTerminal(request: TerminalSize & { id: string; project: string }): Promise<void>
   writeClaudeTerminal(id: string, data: string): Promise<void>
   resizeClaudeTerminal(id: string, size: TerminalSize): Promise<void>

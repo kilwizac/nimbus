@@ -196,10 +196,9 @@
 </div>
 
 <style>
-  .agents { margin-top: 20px; padding: 12px 0 9px; border-block: 1px solid var(--edge); }
   .heading, .controls, small, .terminal { display: flex; align-items: center; gap: 8px; }
-  .heading { justify-content: space-between; margin-bottom: 6px; }
-  h3 { margin: 0; font-size: 14px; font-weight: 550; }
+  .heading { justify-content: space-between; margin-bottom: 10px; }
+  h3 { margin: 0; font-size: 15px; font-weight: 550; }
   section { margin: 2px -10px; border-radius: 10px; }
   section:has([aria-expanded="true"]) { background: #14161b; }
   .summary {
@@ -240,7 +239,6 @@
   p.warning { margin-bottom: 6px; }
   [role="alert"] { margin-top: 6px; }
   @media (max-height: 720px) {
-    .agents { margin-top: 14px; padding-block: 8px 5px; }
     .summary { padding-block: 8px; min-height: 40px; }
   }
 </style>

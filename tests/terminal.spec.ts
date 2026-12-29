@@ -36,6 +36,7 @@ test('Claude Code terminal only runs in opened projects, without a trust prompt,
     await expect(page.getByRole('button', { name: 'Open terminal', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('tab', { name: 'Agents' }).click()
     await settings.getByRole('button', { name: /^Claude Agent/ }).click()
     await settings.getByRole('button', { name: 'Open terminal', exact: true }).click()
     await expect(settings).toBeHidden()
