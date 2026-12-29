@@ -1,6 +1,6 @@
 # Contributing to Nimbus
 
-Bug reports, documentation fixes and focused pull requests are welcome. The project license is still undecided. For changes to agent support or how sessions work, open an issue first so we can discuss the behavior.
+Bug reports, documentation fixes and focused pull requests are welcome. Contributions are accepted under the [Apache License 2.0](LICENSE). For changes to agent support or how sessions work, open an issue first so we can discuss the behavior.
 
 ## Report a problem
 
