@@ -9,8 +9,13 @@
   } = $props()
 
   function openDialog(dialog: HTMLDialogElement) {
+    const opener = document.activeElement
     dialog.showModal()
     dialog.querySelector('input')?.focus()
+    // Removing an open dialog drops focus. Return it to the control that opened the dialog.
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus()
+    }
   }
 </script>
 
@@ -24,17 +29,23 @@
 
 <style>
   dialog {
-    margin: auto;
+    /* Anchored at the top so the header stays put while the content grows or shrinks. */
+    --top: clamp(5vh, 50vh - 330px, 18vh);
+    margin: var(--top) auto auto;
     color: var(--text);
     background: #1b1d22;
     border: 1px solid var(--edge);
     border-radius: 16px;
-    padding: 19px 22px 22px;
+    padding: 19px 14px 22px;
+    /* Reserve the scrollbar's space so a longer list doesn't narrow the content. */
+    scrollbar-gutter: stable both-edges;
     width: min(var(--dialog-width, 460px), 90vw);
-    max-height: var(--dialog-height, 80vh);
+    max-height: calc(95vh - var(--top));
     scrollbar-width: thin;
+    transition: opacity 120ms;
     box-shadow: 0 24px 96px #0009;
   }
+  @starting-style { dialog { opacity: 0; } }
   dialog::backdrop { background: #03030898; backdrop-filter: blur(3px); }
   header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
   h2 { font-size: 17px; font-weight: 580; letter-spacing: -0.3px; }

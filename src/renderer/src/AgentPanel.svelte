@@ -14,7 +14,8 @@
     onterminal?: () => void
   } = $props()
 
-  let expanded = $derived(initialAgent)
+  // Rows open independently. Closing one to open another would move the row being clicked.
+  let expanded = $derived<Partial<Record<AgentId, boolean>>>(initialAgent ? { [initialAgent]: true } : {})
   let checking = $state<'checking' | 'cancelling'>()
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
@@ -124,10 +125,10 @@
     {const issue = $derived(problem(id, launcher))}
     {const state = $derived(status[id])}
     <section aria-label={agent.name}>
-      <button class="summary" aria-expanded={expanded === id}
-        onclick={() => expanded = expanded === id ? undefined : id}>
+      <button class="summary" aria-expanded={!!expanded[id]}
+        onclick={() => expanded = { ...expanded, [id]: !expanded[id] }}>
         <AgentIcon agent={id} size={19} />
-        <span>
+        <span class="name">
           <strong>{agent.name}</strong>
           <small aria-live="polite">
             {#if pending[id]}
@@ -138,24 +139,20 @@
             {/if}
           </small>
         </span>
-        <span class="source" aria-live="polite">
-          {#if checking}
-            Checking…
-          {:else}
-            {#if launcher.source}
-              <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
-                {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
-                {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
-                {#if validation && !issue}<Check class="verified" size={15} />{/if}
-              </small>
-            {/if}
-            {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
+        <span class={['source', { checking }]} aria-live="polite" aria-busy={!!checking}>
+          {#if launcher.source}
+            <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
+              {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
+              {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
+              {#if validation && !issue}<Check class="verified" size={15} />{/if}
+            </small>
           {/if}
+          {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
         </span>
         <ChevronDown size={15} />
       </button>
-      {#if expanded === id}
-        <div class="details">
+      {#if expanded[id]}
+        <div class="details" {@attach node => node.scrollIntoView({ block: 'nearest' })}>
           {#if issue}<p class="warning">{issue.help}</p>{/if}
           {#if id === 'claude'}
             <p>ACP chat uses a Console API key or cloud provider with separate billing.</p>
@@ -217,7 +214,11 @@
   .summary > :global(svg) { color: var(--muted); }
   [aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
   strong { font-weight: 500; }
-  .source { margin-left: auto; font-size: 13px; color: var(--muted); }
+  /* The account status sits beside the name, so a row keeps its height when it appears. */
+  .name { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+  .name small { overflow: hidden; }
+  .source { flex: none; margin-left: auto; font-size: 13px; color: var(--muted); transition: opacity 120ms; }
+  .source.checking { opacity: .5; }
   small, p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   small { gap: 5px; }
   .source small { justify-content: end; }

@@ -9,9 +9,10 @@
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
   let {
-    thread, project, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
+    id, thread, project, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
+    id: string
     thread?: Thread
     project?: Project
     launcher: LauncherInfo
@@ -48,13 +49,27 @@
   })
   // A session with settings already has a running adapter, even after a rescan.
   let available = $derived(!!settings || chatAvailable(launcher))
+  let hasEffort = $derived(available && (!settings || !!settings.thought_level))
   let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
   let showCommands = $derived(available && browseCommands && !picker && (value === '/' || matches.length > 0))
+
+  // One composer serves every session, so switching doesn't rebuild the page.
+  // Clear what belonged to the last session. Async work below checks the ID too.
+  $effect.pre(() => {
+    void id
+    picker = undefined
+    browseCommands = false
+    error = ''
+  })
 
   export function focus() {
     picker = undefined
     browseCommands = false
     input?.focus()
+  }
+
+  function show(node: HTMLElement) {
+    node.showPopover()
   }
 
   function selected(key: Setting) {
@@ -71,16 +86,15 @@
     }
     if (!project) return onproject()
     picker = key
+    const session = id
     try {
       if (!settings) await configure()
       await tick()
-      if (picker === key) {
-        box?.scrollIntoView({ block: 'nearest' })
-        if (key !== 'mode') {
-          box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
-        }
+      if (id === session && picker === key && key !== 'mode') {
+        box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
       }
     } catch (e) {
+      if (id !== session) return
       picker = undefined
       error = errorText(e)
     }
@@ -89,10 +103,12 @@
   async function loadCommands() {
     if (!project) return onproject()
     error = ''
+    const session = id
     try {
       await configure()
-      input?.focus()
+      if (id === session) input?.focus()
     } catch (e) {
+      if (id !== session) return
       browseCommands = false
       error = errorText(e)
     }
@@ -112,14 +128,20 @@
   }
 
   async function choose(setting: Setting, value: string) {
+    const session = id
     try {
       if (value !== settings?.[setting]?.current) await configure({ setting, value })
-      focus()
+      if (id === session) focus()
     } catch (e) {
-      error = errorText(e)
-    } finally {
+      if (id !== session) return
       picker = undefined
+      error = errorText(e)
     }
+  }
+
+  function submit() {
+    error = ''
+    onsend()
   }
 
   function handleKey(event: KeyboardEvent) {
@@ -139,21 +161,22 @@
     if (event.key !== 'Enter') return
     if (modifiedEnter && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
-    if (canSend) onsend()
+    if (canSend) submit()
   }
 
   async function referenceFiles() {
     if (!project) return onproject()
     error = ''
+    const session = id
     try {
       const paths = await window.nimbus.pickFiles(project.path)
-      if (paths.length) {
+      if (paths.length && id === session) {
         const references = paths.map(path => '@"' + path + '"').join(' ')
         value = (value ? value.trimEnd() + ' ' : '') + references + ' '
         focus()
       }
     } catch (e) {
-      error = errorText(e)
+      if (id === session) error = errorText(e)
     }
   }
 </script>
@@ -175,7 +198,7 @@
 
 <section class={{ welcome: !thread }} aria-label="Prompt">
   {#if !thread}
-    <img src={blueHour} class="sky" width="792" height="250" alt="" draggable="false" />
+    <img src={blueHour} class="sky" width="792" height="250" alt="" draggable="false" decoding="sync" />
     <h1>What shall we build?</h1>
   {/if}
 
@@ -196,7 +219,7 @@
         spellcheck="false"
       ></textarea>
       {#if showCommands}
-        <div class="options commands" role="group" aria-label="Slash commands">
+        <div class="options commands" popover="manual" {@attach show} role="group" aria-label="Slash commands">
           {#if configuring}
             <p role="status">Loading {agents[agent].name} commands…</p>
           {:else if !settings}
@@ -233,45 +256,44 @@
                 else onagent(id)
               }}>
               <AgentIcon agent={id} />
-              {#if active}
-                <span class="truncate">{selected('model') ?? name}</span>
+              <!-- Always rendered, so the pill can glide between agents. -->
+              <span class="label" aria-hidden={!active}>
+                <span class="truncate">{(active && selected('model')) || name}</span>
                 <ChevronDown size={14} />
-              {/if}
+              </span>
             </button>
           {/each}
         </div>
-        {#if available && (!settings || settings.thought_level)}
-          <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
-            disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
-            onclick={() => toggle('thought_level')}>
-            <ChartNoAxesColumn size={16} />
-            <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
-            <ChevronDown size={14} />
-          </button>
-          <span class="rule"></span>
-        {/if}
-        {#if available}
-          <button class="mode" title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
-            aria-label="Permission mode" aria-describedby="current-mode"
-            disabled={thread?.busy || configuring} aria-expanded={picker === 'mode'}
-            onclick={() => toggle('mode')}>
-            <Shield size={16} />
-            <span class="truncate" id="current-mode">{mode}</span>
-            <ChevronDown size={14} />
-          </button>
-        {/if}
+        <!-- Unavailable controls stay in place so switching agents doesn't rearrange the toolbar. -->
+        <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort"
+          title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
+          disabled={thread?.busy || configuring || !hasEffort} aria-expanded={picker === 'thought_level'}
+          onclick={() => toggle('thought_level')}>
+          <ChartNoAxesColumn size={16} />
+          <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
+          <ChevronDown size={14} />
+        </button>
+        <span class="rule"></span>
+        <button class={['mode', { missing: !available }]} title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
+          aria-label="Permission mode" aria-describedby="current-mode"
+          disabled={thread?.busy || configuring || !available} aria-expanded={picker === 'mode'}
+          onclick={() => toggle('mode')}>
+          <Shield size={16} />
+          <span class="truncate" id="current-mode">{mode}</span>
+          <ChevronDown size={14} />
+        </button>
         {#if thread?.busy}
           <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
             <Square size={14} fill="currentColor" />
           </button>
         {:else}
-          <button class="send" title="Send" aria-label="Send" disabled={!canSend} onclick={onsend}>
+          <button class="send" title="Send" aria-label="Send" disabled={!canSend} onclick={submit}>
             <ArrowRight size={20} />
           </button>
         {/if}
       </div>
       {#if picker}
-        <div class="options" role="group" aria-label={groups[picker]}>
+        <div class={['options', { end: picker === 'mode' }]} popover="manual" {@attach show} role="group" aria-label={groups[picker]}>
           {#if configuring}
             <p role="status">Loading {agents[agent].name} settings…</p>
           {:else if choices?.options.length}
@@ -319,13 +341,11 @@
 </section>
 
 <style>
-  section { flex: none; width: var(--content); margin: 0 auto 34px; }
+  section { flex: none; display: flex; flex-direction: column; width: var(--content); margin: 0 auto 34px; }
   .welcome {
     width: 100%;
     max-height: 100%;
     margin: 0;
-    display: flex;
-    flex-direction: column;
     align-items: center;
     padding-block: max(24px, 50dvh - 350px) 24px;
   }
@@ -346,6 +366,7 @@
     text-align: center;
   }
   .composer {
+    anchor-name: --composer;
     padding: 18px 16px 14px 20px;
     background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
     border: 1px solid var(--edge);
@@ -410,32 +431,74 @@
   }
   .welcome .agents { min-width: 176px; }
   .agents + button { margin-left: 6px; }
-  .agents button { flex: none; height: 32px; padding-inline: 9px; border-radius: 20px; gap: 7px; }
+  .agents button {
+    flex: none;
+    height: 32px;
+    padding-inline: 8px;
+    border: 1px solid transparent;
+    border-radius: 20px;
+    transition: color 120ms, background 180ms, border-color 180ms, padding 180ms ease-out;
+  }
   .agents [aria-pressed="true"] {
     flex: 0 1 auto;
     min-width: 0;
     padding-inline: 12px;
     font-weight: 500;
     background: #32353b;
-    border: 1px solid #42454b;
+    border-color: #42454b;
   }
-  .agents .truncate { max-width: 186px; }
+  /* The selected agent opens into a pill with its model. The others fold back to an icon. */
+  .label {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    width: 0;
+    overflow: hidden;
+    visibility: hidden;
+    opacity: 0;
+    interpolate-size: allow-keywords;
+    transition: width 180ms ease-out, opacity 180ms, visibility 180ms;
+  }
+  [aria-pressed="true"] .label { width: auto; visibility: visible; opacity: 1; }
+  .label .truncate { flex: none; max-width: 186px; margin-inline: 7px; }
+  [aria-pressed="true"] .truncate { flex: 0 1 auto; }
   .effort, .mode { height: 32px; padding-inline: 8px; gap: 6px; border-radius: 8px; }
   .effort { flex: none; max-width: 134px; }
-  .mode { min-width: 100px; max-width: 220px; }
+  /* A fixed width keeps a new mode from moving the effort control. */
+  .mode { flex: 0 1 150px; min-width: 100px; }
+  .mode :global(svg:last-child) { margin-left: auto; }
+  .missing { opacity: .4; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
   .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
   .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled, .options button:hover { background: #ffffff14; }
+  .toolbar button[aria-expanded="true"] { anchor-name: --picker; }
+  /* Lists float over the page. Opening one must never move the composer or conversation. */
   .options {
-    margin: 14px 0 0 -4px;
-    padding-top: 12px;
-    border-top: 1px solid #ffffff20;
-    max-height: min(25dvh, 209px);
+    inset: auto;
+    position-anchor: --picker;
+    position-area: top span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    width: 340px;
+    max-height: 320px;
+    margin: 8px 0;
+    padding: 6px;
+    color: var(--text);
+    background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
+    border: 1px solid var(--edge);
+    border-radius: 16px;
+    box-shadow: 0 8px 24px #0005;
     scrollbar-width: thin;
     overscroll-behavior: contain;
     overflow-y: auto;
+    transition: opacity 120ms;
   }
+  @starting-style { .options { opacity: 0; } }
+  .options.end { position-area: top span-left; }
+  .welcome .options { position-area: bottom span-right; }
+  .welcome .options.end { position-area: bottom span-left; }
+  .commands { position-anchor: --composer; position-area: top center; width: 100%; max-height: 260px; }
+  .welcome .commands { position-area: bottom center; }
   .options button {
     width: 100%;
     min-height: 36px;
@@ -445,13 +508,15 @@
     text-align: left;
     overflow-wrap: anywhere;
   }
-  .options button + button { margin-top: 4px; }
+  .options button + button { margin-top: 2px; }
   .options [aria-pressed="true"] { background: #373e43; font-weight: 500; }
   .options :global(svg) { color: #a4e2dc; }
   .options p { color: var(--muted); padding: 8px 12px; }
   .options small, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
   .options small { display: block; margin-top: 2px; }
-  .error { font-size: 13px; color: #ffb8a5; padding-top: 12px; }
+  /* In a thread the composer sits at the bottom, so errors go above it and it stays put. */
+  .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
+  .welcome .error { order: 0; padding: 12px 0 0; }
   .error button { color: var(--accent); display: inline; }
   .closed { gap: 12px; justify-content: center; color: var(--muted); }
   .closed button { color: var(--accent); }
@@ -469,7 +534,6 @@
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
     textarea { min-height: 38px; }
     .welcome textarea { min-height: 48px; }
-    .options { max-height: 129px; }
     section { margin-bottom: 18px; }
   }
 </style>

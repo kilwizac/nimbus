@@ -33,7 +33,7 @@ function peer(...replies: (object | 'pending')[]) {
       runAccountAction(agent, action, launch, cwd, cancel.signal),
     async session(agent: AgentId, run: (session: Session, updates: SessionUpdate[]) => Promise<void>) {
       const updates: SessionUpdate[] = []
-      const session = new Session(agent, cwd, launch, async () => true, update => updates.push(update))
+      const session = new Session(agent, cwd, launch, update => updates.push(update))
       try { await run(session, updates) } finally { session.close() }
     }
   }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { Nimbus } from '../src/shared/bridge'
 
-test('Claude Code terminal requires project trust and keeps a private, interactive session', async ({}, info) => {
+test('Claude Code terminal only runs in opened projects, without a trust prompt, and keeps a private, interactive session', async ({}, info) => {
   const project = info.outputPath('terminal project')
   mkdirSync(project, { recursive: true })
   // Exercise a real PTY with the Node REPL, without a Claude account or the user's REPL history.
@@ -20,7 +20,7 @@ test('Claude Code terminal requires project trust and keeps a private, interacti
     page.on('pageerror', error => errors.push(error.message))
     await app.evaluate(({ dialog }, cwd) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [cwd] })
-      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
     }, project)
 
     const open = () => page.evaluate(request => {
@@ -31,14 +31,7 @@ test('Claude Code terminal requires project trust and keeps a private, interacti
     await page.getByRole('button', { name: 'Projects' }).click()
     await page.getByRole('button', { name: 'Open project', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(project)
-    await expect(open()).rejects.toThrow(/cancelled/i)
 
-    await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => ({
-        response: options?.title === 'Project trust' && options.defaultId === 0 ? 1 : 0,
-        checkboxChecked: false
-      })
-    })
     await page.getByRole('button', { name: 'Claude Agent', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Open terminal', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Settings' }).click()

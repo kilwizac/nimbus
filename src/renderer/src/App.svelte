@@ -100,6 +100,14 @@
     draft = { id: crypto.randomUUID(), draft: text, agent }
   }
 
+  function changeDefaultAgent(agent: AgentId) {
+    // Follow the new default only if this session is untouched. Keep an agent the user picked.
+    const untouched = !draft.draft && !draft.settings && !draft.configuring && draft.agent === defaultAgent
+    defaultAgent = agent
+    localStorage.setItem('default-agent', agent)
+    if (untouched) resetDraft(agent)
+  }
+
   function switchAgent(agent: AgentId) {
     resetDraft(agent)
     tick().then(() => composer?.focus())
@@ -346,15 +354,13 @@
                 {#each draft.notices as notice (notice.id)}<p>{notice.text}</p>{/each}
               </div>
             {/if}
-            {#key current.id}
-              <Composer bind:this={composer} thread={active} {project}
-                settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
-                launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
-                onterminal={workspace.claudeTerminal ? openTerminal : undefined}
-                onsetup={() => show('Settings', current.agent)}
-                {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
-                oncancel={() => active && api.cancel(active.id)} />
-            {/key}
+            <Composer bind:this={composer} id={current.id} thread={active} {project}
+              settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
+              launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
+              onterminal={workspace.claudeTerminal ? openTerminal : undefined}
+              onsetup={() => show('Settings', current.agent)}
+              {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
+              oncancel={() => active && api.cancel(active.id)} />
           {/if}
         </div>
       {/if}
@@ -375,8 +381,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => panel = undefined}
-    --dialog-width={panel === 'Settings' ? '548px' : undefined}
-    --dialog-height={panel === 'Settings' ? '90vh' : undefined}>
+    --dialog-width={panel === 'Settings' || panel === 'Keyboard shortcuts' ? '548px' : undefined}>
     {#if panel === 'Projects'}
       <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
       {#each workspace.projects as item (item.path)}
@@ -430,10 +435,7 @@
     {:else if panel === 'Settings'}
       <div class="preferences">
         <label>Default agent
-          <select bind:value={defaultAgent} onchange={e => {
-            localStorage.setItem('default-agent', e.currentTarget.value)
-            if (!active) resetDraft(e.currentTarget.value as AgentId)
-          }}>
+          <select value={defaultAgent} onchange={e => changeDefaultAgent(e.currentTarget.value as AgentId)}>
             {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
           </select>
         </label>
@@ -492,20 +494,39 @@
   .brand :global(svg) { margin-left: 18px; color: var(--muted); }
   .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     flex: 1;
     --content: min(690px, 100% - 40px);
   }
-  .session-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
-  .session-bar { height: 62px; padding-inline: 18px; gap: 12px; }
+  .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .usage { display: flex; gap: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .usage strong { font-weight: 550; color: var(--text); }
-  .notices { width: var(--content); margin: 14px auto 0; max-height: 12vh; overflow: auto; flex: none; }
+  /* Below the composer, so a late notice doesn't move it. */
+  .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-  .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
+  /* Floats over the session instead of pushing it down. */
+  .error {
+    position: absolute;
+    z-index: 1;
+    top: 70px;
+    left: 50%;
+    translate: -50%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: var(--content);
+    padding: 6px 8px 6px 16px;
+    overflow-wrap: anywhere;
+    color: #ffb8b8;
+    background: #2a1d20;
+    border: 1px solid #5b373c;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px #0005;
+  }
   .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .preferences label { display: grid; gap: 7px; font-size: 13px; color: var(--muted); }
   .preferences select { width: 100%; font-size: 14px; color: var(--text); }

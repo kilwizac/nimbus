@@ -28,7 +28,6 @@ export class Session {
     readonly agent: AgentId,
     readonly project: string,
     private readonly launch: Launch,
-    private readonly trust: () => Promise<boolean>,
     private readonly emit: (update: SessionUpdate) => void
   ) {}
 
@@ -128,8 +127,6 @@ export class Session {
   }
 
   private async start() {
-    // Even opening a picker can load project hooks during session/new.
-    if (!await this.trust() || this.closed || this.stopping) throw new Error('Agent launch cancelled.')
     const early: SessionNotification[] = []
     let ready = false
     const active = () => this.connection === connection && !this.closed

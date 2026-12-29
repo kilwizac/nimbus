@@ -10,23 +10,37 @@
     const log = content.parentElement!
     let follow = true
     let previous = 0
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
-      if (log.scrollHeight - log.scrollTop - log.clientHeight < 60) follow = true
+      if (atEnd()) follow = true
       else if (log.scrollTop < previous) follow = false
       previous = log.scrollTop
     }
+    function onclick(event: MouseEvent) {
+      // Keep the row under the pointer when it opens. Following would scroll it away.
+      if (event.target instanceof Element && event.target.closest('summary')) follow = false
+    }
     log.addEventListener('scroll', onscroll)
+    content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
       if (follow) log.scrollTop = log.scrollHeight
+      else if (atEnd()) follow = true
     })
     observer.observe(content)
     observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
+      content.removeEventListener('click', onclick)
       observer.disconnect()
     }
+  }
+
+  // Open the row and render its content together, so it only resizes once.
+  function toggle(event: MouseEvent, message: Thread['messages'][number]) {
+    event.preventDefault()
+    message.expanded = !message.expanded
   }
 </script>
 
@@ -41,8 +55,8 @@
           <Markdown text={message.text} />
         </div>
       {:else if message.type === 'thought'}
-        <details bind:open={message.expanded}>
-          <summary>Reasoning<ChevronDown size={15} /></summary>
+        <details open={message.expanded}>
+          <summary onclick={event => toggle(event, message)}>Reasoning<ChevronDown size={15} /></summary>
           {#if message.expanded}<Markdown text={message.text} />{/if}
         </details>
       {:else if message.plan}
@@ -71,8 +85,8 @@
           </span>
         {/snippet}
         {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null}
-          <details bind:open={message.expanded}>
-            <summary>{@render toolSummary()}<ChevronDown size={15} /></summary>
+          <details open={message.expanded}>
+            <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
             {#if message.expanded}
               <div class="output"><ToolDetails {tool} /></div>
             {/if}

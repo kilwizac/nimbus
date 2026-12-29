@@ -78,6 +78,10 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await page.getByRole('button', { name: 'Settings' }).click()
     await page.getByLabel('Default agent').selectOption('antigravity')
     await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // A new default applies to new sessions. It leaves the agent picked for this draft alone.
+    await expect(page.getByRole('button', { name: 'Claude Agent' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('textbox')).toHaveValue(/Review the current changes/)
     await page.keyboard.press('Control+n')
     await expect(page.getByRole('button', { name: 'Antigravity' })).toHaveAttribute('aria-pressed', 'true')
     await page.keyboard.press('Control+,')
@@ -87,7 +91,7 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await settings.getByRole('button', { name: /^Antigravity/ }).press('Enter')
     await expect(settings).toContainText('agy login')
     await settings.getByRole('button', { name: /^Claude Agent/ }).press('Space')
-    await expect(settings).not.toContainText('agy login')
+    await expect(settings).toContainText('agy login')
     await expect(settings).toContainText('claude auth login --console')
     await expect(settings.getByRole('button', { name: /sign in with claude/i })).toHaveCount(0)
     await settings.getByRole('button', { name: 'Keyboard shortcuts' }).click()
@@ -216,7 +220,7 @@ test('the composer toolbar fits long settings and lines up with the conversation
     const place = await project.boundingBox()
     // The widest default labels fit in full.
     await prompt.getByRole('button', { name: 'Claude Agent' }).click()
-    expect(await truncated()).toEqual([])
+    await expect.poll(truncated).toEqual([])
     expect(await inset()).toBe(before)
     // Opening any composer list leaves the project where it is.
     for (const [name, list] of [
@@ -227,7 +231,7 @@ test('the composer toolbar fits long settings and lines up with the conversation
       expect(await project.boundingBox()).toEqual(place)
     }
     expect(await inset()).toBe(before)
-    expect(await truncated()).toEqual(['A model with a very long display name', 'Full access without asking first'])
+    await expect.poll(truncated).toEqual(['A model with a very long display name', 'Full access without asking first'])
 
     await prompt.getByRole('textbox').fill('Hello')
     await prompt.getByRole('textbox').press('Enter')
@@ -324,10 +328,7 @@ test('review edits and large writes in one thread while another stays usable', a
     await app.evaluate(({ BrowserWindow, dialog }, folder) => {
       BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => {
-        if (options?.title !== 'Project trust') throw new Error('Unexpected native dialog')
-        return { response: 1, checkboxChecked: false }
-      }
+      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
     }, cwd)
     await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
     await page.keyboard.press('Control+o')
@@ -432,7 +433,7 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     page.on('pageerror', error => errors.push(error.message))
     await app.evaluate(({ dialog }, project) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
-      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
     }, cwd)
     await page.getByRole('button', { name: 'Projects' }).click()
     await page.getByRole('button', { name: 'Open project', exact: true }).click()
@@ -464,15 +465,6 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await expect(provider).toContainText('Signed in')
     await page.keyboard.press('Escape')
     const models = page.getByRole('group', { name: 'Available models' })
-    await page.getByRole('button', { name: /Antigravity model/ }).click()
-    await expect(page.getByRole('alert')).toContainText('Agent launch cancelled.')
-    await expect(models).toBeHidden()
-    await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => ({
-        response: options?.title === 'Project trust' && options.defaultId === 0 ? 1 : 0,
-        checkboxChecked: false
-      })
-    })
     await page.getByRole('button', { name: /Antigravity model/ }).click()
     await expect(models.getByRole('button')).toHaveText(['Gemini 3 Pro', 'Gemini 3 Flash'])
     await page.getByRole('button', { name: 'Codex', exact: true }).click()
