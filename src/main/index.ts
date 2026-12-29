@@ -12,6 +12,7 @@ import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from 
 import { applyScale, getScale, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
+import { checkForUpdate, getUpdate, installUpdate, startUpdates } from './updates'
 import { readLimits } from './usage'
 import icon from '../../resources/nimbus.png?asset'
 
@@ -181,16 +182,19 @@ function setupBridge(window: BrowserWindow) {
       checkingClis: true,
       platform: process.platform,
       version: app.getVersion(),
-      scale: getScale()
+      scale: getScale(),
+      update: getUpdate()
     }
   })
 
   handle('app:link', (value: unknown) =>
-    shell.openExternal(links[z.enum(['guide', 'security', 'issues']).parse(value)]))
+    shell.openExternal(links[z.enum(['guide', 'security', 'issues', 'releases']).parse(value)]))
   handle('app:scale', (value: unknown) => {
     saveScale(z.literal(scales).parse(value))
     applyScale(window)
   })
+  handle('update:check', () => checkForUpdate())
+  handle('update:install', () => installUpdate())
 
   // One read per agent at a time. Never opens a project or sends a prompt.
   function getLimits(agent: AgentId) {
@@ -552,6 +556,9 @@ function createWindow() {
 app.whenReady().then(() => {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
   createWindow()
+  void startUpdates(status => {
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('update:status', status)
+  })
   app.on('activate', () => {
     if (!BrowserWindow.getAllWindows().length) createWindow()
   })

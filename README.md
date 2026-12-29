@@ -65,7 +65,9 @@ Nimbus runs the agents installed on your computer and leaves sign-in to each one
 1. Install [Node.js 24](https://nodejs.org/). Nimbus uses it to connect to Codex and Claude.
 2. Download the installer (`setup.exe`) from the [latest release](https://github.com/kilwizac/nimbus/releases/latest) and run it. It installs for your account only and doesn't need administrator rights.
 
-The installer isn't code-signed yet, so Windows may show a SmartScreen warning. Compare the file with `SHA256SUMS.txt` on the release page, then choose **More info → Run anyway**. Nimbus doesn't update itself, so check the releases page for new versions.
+The installer isn't code-signed yet, so Windows may show a SmartScreen warning. Compare the file with `SHA256SUMS.txt` on the release page, then choose **More info → Run anyway**.
+
+Nimbus downloads new versions in the background and installs them when you close it, or right away if you choose **Restart to update**. The zip on the release page doesn't update itself.
 
 ### Run from source
 

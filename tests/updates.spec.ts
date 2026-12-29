@@ -1,0 +1,77 @@
+import { _electron, expect, test } from '@playwright/test'
+import type { UpdateStatus } from '../src/shared/bridge'
+
+test('an update waits for the user, who can restart from the title bar or settings', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ ipcMain }) => {
+      const calls: string[] = []
+      Object.assign(globalThis, { calls })
+      const handle = (name: string, action: Parameters<typeof ipcMain.handle>[1]) => {
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, action)
+      }
+      const installed = { source: 'installed' }
+      handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: false, version: '0.1.0', scale: 100,
+        launchers: { codex: installed, claude: installed, antigravity: installed }, update: { state: 'checking' }
+      }))
+      handle('update:check', () => { calls.push('check') })
+      handle('update:install', () => { calls.push('install') })
+    })
+    await page.reload()
+    const calls = () => app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)
+    const send = (status: UpdateStatus) => app.evaluate(({ BrowserWindow }, value) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('update:status', value), status)
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const status = settings.getByRole('tabpanel').getByRole('status')
+    const restart = page.getByRole('button', { name: 'Restart to update' })
+    const confirm = page.getByRole('dialog', { name: 'Restart to update' })
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await settings.getByRole('tab', { name: 'About' }).click()
+    await expect(status).toHaveText('Checking for updates…')
+    await send({ state: 'failed' })
+    await expect(status).toHaveText('Couldn’t check for updates')
+    await settings.getByRole('button', { name: 'Try again' }).click()
+    await expect.poll(calls).toEqual(['check'])
+    await send({ state: 'current' })
+    await expect(status).toHaveText('Nimbus is up to date')
+    await send({ state: 'downloading', version: '0.2.0' })
+    await expect(status).toHaveText('Downloading Nimbus 0.2.0…')
+    await expect(restart).toHaveCount(0)
+
+    await send({ state: 'ready', version: '0.2.0' })
+    await expect(status).toHaveText('Nimbus 0.2.0 is ready')
+    await settings.getByRole('button', { name: 'Restart to update' }).click()
+    await expect(confirm).toContainText('clears your conversations')
+    await confirm.getByRole('button', { name: 'Later' }).click()
+    await expect(confirm).toHaveCount(0)
+    expect(await calls()).toEqual(['check'])
+
+    // The button stays in the title bar when the sidebar is hidden, and fits the smallest window.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await page.getByRole('button', { name: 'Hide sidebar' }).click()
+    await expect(restart).toBeInViewport({ ratio: 1 })
+    await restart.click()
+    await confirm.getByRole('button', { name: 'Restart now' }).click()
+    await expect.poll(calls).toEqual(['check', 'install'])
+  } finally {
+    await app.close()
+  }
+})
+
+test('a copy that can’t update itself doesn’t offer to', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('tab', { name: 'About' }).click()
+    await expect(settings.getByRole('button', { name: 'Release notes' })).toBeVisible()
+    await expect(settings.getByRole('tabpanel').getByRole('status')).toHaveCount(0)
+  } finally {
+    await app.close()
+  }
+})

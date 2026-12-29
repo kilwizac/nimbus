@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, Info, Keyboard, ShieldCheck, SlidersHorizontal
+    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, History, Info, Keyboard, ShieldCheck, SlidersHorizontal
   } from '@lucide/svelte'
   import type { Snippet } from 'svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
@@ -11,7 +11,7 @@
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal }: {
+  let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal, onrestart }: {
     workspace: Workspace
     checkingClis?: boolean
     modifier: string
@@ -20,6 +20,7 @@
     onchecked?: (setup: AgentSetup) => void
     onaccount?: (agent: AgentId, state: AccountState) => void
     onterminal?: () => void
+    onrestart: () => void
   } = $props()
 
   const tabs = [
@@ -31,6 +32,7 @@
 
   const resources = [
     { link: 'guide', name: 'User guide', icon: BookOpen },
+    { link: 'releases', name: 'Release notes', icon: History },
     { link: 'security', name: 'Security and privacy', icon: ShieldCheck },
     { link: 'issues', name: 'Report a bug', icon: Bug }
   ] as const
@@ -65,6 +67,19 @@
       ['Cancel switching', 'Esc']
     ] }
   ])
+
+  let update = $derived(workspace.update ?? { state: 'unsupported' as const })
+  let updateText = $derived(
+    update.state === 'ready' ? `Nimbus ${update.version} is ready`
+      : update.state === 'downloading' ? `Downloading Nimbus ${update.version}…`
+      : update.state === 'checking' ? 'Checking for updates…'
+      : update.state === 'failed' ? 'Couldn’t check for updates'
+      : 'Nimbus is up to date')
+
+  function checkForUpdate() {
+    error = ''
+    window.nimbus.checkForUpdate().catch(() => error = 'Couldn’t check for updates.')
+  }
 
   function choose(id: typeof tab) {
     tab = id
@@ -249,6 +264,18 @@
           <Wordmark width={124} />
           <p>Version {workspace.version}</p>
         </div>
+        {#if update.state !== 'unsupported'}
+          <div class="group update">
+            <div class="setting">
+              <span role="status">{updateText}</span>
+              {#if update.state === 'ready'}
+                <button onclick={onrestart}>Restart to update</button>
+              {:else if update.state === 'current' || update.state === 'failed'}
+                <button onclick={checkForUpdate}>{update.state === 'failed' ? 'Try again' : 'Check now'}</button>
+              {/if}
+            </div>
+          </div>
+        {/if}
         <div class="group">
           {#each resources as item (item.link)}
             <button class="resource" onclick={() => open(item.link)}>
@@ -358,6 +385,9 @@
     border-radius: 12px;
   }
   .app p { margin-top: 8px; user-select: text; }
+  .panel .update { margin-bottom: 12px; }
+  .update button { color: var(--accent); font-weight: 500; }
+  .update button:hover { text-decoration: underline; }
   .resource { width: 100%; gap: 12px; min-height: 44px; padding: 0 14px; }
   .resource:hover { background: var(--hover); }
   .resource > :global(svg) { color: var(--muted); }

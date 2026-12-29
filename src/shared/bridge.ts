@@ -86,9 +86,14 @@ export type Scale = (typeof scales)[number]
 export const links = {
   guide: 'https://github.com/kilwizac/nimbus/blob/main/docs/guide.md',
   security: 'https://github.com/kilwizac/nimbus/blob/main/SECURITY.md',
-  issues: 'https://github.com/kilwizac/nimbus/issues/new/choose'
+  issues: 'https://github.com/kilwizac/nimbus/issues/new/choose',
+  releases: 'https://github.com/kilwizac/nimbus/releases'
 }
 export type Link = keyof typeof links
+
+export type UpdateStatus =
+  | { state: 'unsupported' | 'checking' | 'current' | 'failed' }
+  | { state: 'downloading' | 'ready'; version: string }
 
 export interface Workspace extends AgentSetup {
   projects: Project[]
@@ -96,6 +101,7 @@ export interface Workspace extends AgentSetup {
   version: string
   scale: Scale
   checkingClis?: boolean
+  update?: UpdateStatus
 }
 
 export interface Alert {
@@ -282,6 +288,9 @@ export interface Nimbus {
   agentDocs(agent: AgentId | 'claude-terminal'): Promise<void>
   openLink(link: Link): Promise<void>
   setScale(scale: Scale): Promise<void>
+  checkForUpdate(): Promise<void>
+  installUpdate(): Promise<void>
+  onUpdateStatus(callback: (status: UpdateStatus) => void): () => void
   notify(alert: Alert): Promise<void>
   dismissNotification(id: string): Promise<void>
   setBadge(count: number): Promise<void>

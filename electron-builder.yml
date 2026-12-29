@@ -6,7 +6,12 @@ artifactName: Nimbus-${version}-windows-${arch}.${ext}
 # The Codex and Claude adapters run in the user's own Node.js, which can't read an asar archive.
 asar: false
 npmRebuild: false
-publish: null
+# Where installed copies look for new versions. `pnpm package` never uploads anything.
+publish:
+  provider: github
+  owner: kilwizac
+  repo: nimbus
+electronUpdaterCompatibility: '>=2.16'
 
 files:
   - out/**
@@ -38,5 +43,4 @@ win:
       arch: x64
 
 nsis:
-  differentialPackage: false
   artifactName: Nimbus-${version}-windows-${arch}-setup.${ext}
