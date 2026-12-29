@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { runAccountAction } from '../src/main/accounts'
 import type { Launch } from '../src/main/agents'
 import { Session } from '../src/main/session'
-import { agents, type AccountAction, type AgentId, type SessionUpdate } from '../src/shared/bridge'
+import { agents, claudeSubscriptionHelp, type AccountAction, type AgentId, type SessionUpdate } from '../src/shared/bridge'
 
 const script = fileURLToPath(new URL('./account-agent.mjs', import.meta.url))
 const ready = { protocolVersion: 1, agentCapabilities: { auth: { status: {} } } }
@@ -33,7 +33,7 @@ function peer(...replies: (object | 'pending')[]) {
       runAccountAction(agent, action, launch, cwd, cancel.signal),
     async session(agent: AgentId, run: (session: Session, updates: SessionUpdate[]) => Promise<void>) {
       const updates: SessionUpdate[] = []
-      const session = new Session(agent, cwd, launch, async () => true, update => updates.push(update))
+      const session = new Session(agent, cwd, launch, update => updates.push(update))
       try { await run(session, updates) } finally { session.close() }
     }
   }
@@ -152,8 +152,18 @@ test('Claude blocks prompts on failed or unreadable billing checks and retries i
   ])
 })
 
+test('Claude reports a subscription separately and ends the attempt before session creation', async () => {
+  const agent = peer(subscription, { ...subscription, exitCode: 1 }, ready, subscription)
+  expect(await agent.run('claude', 'check')).toBe('subscription')
+  expect(await agent.run('claude', 'check')).toBe('unknown')
+  await agent.session('claude', async session => {
+    await expect(session.prompt('never sent')).rejects.toThrow(new Error(claudeSubscriptionHelp))
+  })
+  expect(agent.calls()).toEqual(['cli-status', 'cli-status', 'initialize', 'cli-status'])
+})
+
 for (const [source, status] of Object.entries({
-  subscription, unknown, bearer: { ...apiKey, apiKeySource: 'ANTHROPIC_AUTH_TOKEN' },
+  unknown, bearer: { ...apiKey, apiKeySource: 'ANTHROPIC_AUTH_TOKEN' },
   wrongProvider: { ...apiKey, apiProvider: 'gateway' },
   wrongHelper: { ...apiKey, authMethod: 'api_key_helper' },
   oauth: { ...firstParty, authMethod: 'oauth_token' }, signedOut: { loggedIn: false }
@@ -167,14 +177,16 @@ for (const [source, status] of Object.entries({
   })
 }
 
-for (const [billing, state, changed] of [[apiKey, 'api-key', subscription], [cloud, 'cloud', unknown]] as const) {
+for (const [billing, state, changed, help] of [
+  [apiKey, 'api-key', subscription, claudeSubscriptionHelp], [cloud, 'cloud', unknown, agents.claude.authHelp]
+] as const) {
   test(`Claude permits ${state} billing and stops if the active account changes`, async () => {
     const agent = peer(billing, { protocolVersion: 1, agentCapabilities: {} }, billing, created, billing, done, changed)
     expect(await agent.run('claude', 'check')).toBe(state)
     await agent.session('claude', async (session, updates) => {
       await session.prompt('one')
       await session.prompt('two')
-      expect(updates).toContainEqual({ type: 'error', text: agents.claude.authHelp + ' Start a new session.' })
+      expect(updates).toContainEqual({ type: 'error', text: help + ' Start a new session.' })
       expect(updates).toContainEqual({ type: 'closed' })
       await expect(session.prompt('three')).rejects.toThrow('Session closed')
     })

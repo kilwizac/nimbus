@@ -33,6 +33,28 @@ test('the build loads the bundled renderer even with a leftover dev server URL',
   }
 })
 
+test('the interface scale ignores a zoom level saved in the profile', async ({}, info) => {
+  const args = ['.', '--user-data-dir=' + info.outputPath('profile')]
+  const zoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
+  let app = await _electron.launch({ args })
+  let expected: number
+  try {
+    await expect((await app.firstWindow()).getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
+    expected = await zoom()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.5))
+    expect(await zoom()).toBeCloseTo(1.5)
+  } finally {
+    await app.close()
+  }
+  app = await _electron.launch({ args })
+  try {
+    await expect((await app.firstWindow()).getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
+    expect(await zoom()).toBeCloseTo(expected)
+  } finally {
+    await app.close()
+  }
+})
+
 test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {
@@ -56,6 +78,10 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await page.getByRole('button', { name: 'Settings' }).click()
     await page.getByLabel('Default agent').selectOption('antigravity')
     await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // A new default applies to new sessions. It leaves the agent picked for this draft alone.
+    await expect(page.getByRole('button', { name: 'Claude Agent' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('textbox')).toHaveValue(/Review the current changes/)
     await page.keyboard.press('Control+n')
     await expect(page.getByRole('button', { name: 'Antigravity' })).toHaveAttribute('aria-pressed', 'true')
     await page.keyboard.press('Control+,')
@@ -65,7 +91,7 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await settings.getByRole('button', { name: /^Antigravity/ }).press('Enter')
     await expect(settings).toContainText('agy login')
     await settings.getByRole('button', { name: /^Claude Agent/ }).press('Space')
-    await expect(settings).not.toContainText('agy login')
+    await expect(settings).toContainText('agy login')
     await expect(settings).toContainText('claude auth login --console')
     await expect(settings.getByRole('button', { name: /sign in with claude/i })).toHaveCount(0)
     await settings.getByRole('button', { name: 'Keyboard shortcuts' }).click()
@@ -118,7 +144,7 @@ test('the composer switches projects without moving an existing thread or losing
     }, [folder, other])
     await page.reload()
     const prompt = page.getByRole('region', { name: 'Prompt' })
-    const picker = prompt.getByRole('combobox', { name: 'Project' })
+    const picker = page.getByRole('combobox', { name: 'Project' })
     const message = prompt.getByRole('textbox')
     await message.fill('Keep this first prompt')
     await picker.click()
@@ -153,6 +179,70 @@ test('the composer switches projects without moving an existing thread or losing
     await expect(picker).toHaveValue(other)
     await expect(message).toHaveValue('Unsent follow-up')
     await stop.click()
+  } finally {
+    await app.close()
+  }
+})
+
+test('the composer toolbar fits long settings and lines up with the conversation', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'a project with a long but realistic name', path: 'project' }], platform: process.platform, claudeTerminal: true,
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
+      }))
+      const only = (name: string) => ({ current: name, options: [{ value: name, name }] })
+      ipcMain.removeHandler('session:configure')
+      ipcMain.handle('session:configure', () => ({
+        model: only('A model with a very long display name'), thought_level: only('Extra high'),
+        mode: only('Full access without asking first')
+      }))
+      ipcMain.removeHandler('session:prompt')
+      ipcMain.handle('session:prompt', ({ sender }, { id }: Prompt) => {
+        sender.send('session:update', id, { type: 'text', text: 'A long reply.\n\n'.repeat(40) })
+      })
+    })
+    await page.reload()
+    const prompt = page.getByRole('region', { name: 'Prompt' })
+    const send = prompt.getByRole('button', { name: 'Send' })
+    const truncated = () => page.locator('header .truncate, .toolbar .truncate').evaluateAll(labels =>
+      labels.filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent))
+    const inset = async () => {
+      const [box, button] = await Promise.all([prompt.locator('.composer').boundingBox(), send.boundingBox()])
+      return Math.round(box!.x + box!.width - button!.x - button!.width)
+    }
+    const project = page.getByRole('combobox', { name: 'Project' })
+    const before = await inset()
+    const place = await project.boundingBox()
+    // The widest default labels fit in full.
+    await prompt.getByRole('button', { name: 'Claude Agent' }).click()
+    await expect.poll(truncated).toEqual([])
+    expect(await inset()).toBe(before)
+    // Opening any composer list leaves the project where it is.
+    for (const [name, list] of [
+      [/^Claude Agent model/, 'Available models'], ['Permission mode', 'Permission modes'], ['Reasoning effort', 'Effort levels']
+    ] as const) {
+      await prompt.getByRole('button', { name }).click()
+      await expect(prompt.getByRole('group', { name: list })).toBeVisible()
+      expect(await project.boundingBox()).toEqual(place)
+    }
+    expect(await inset()).toBe(before)
+    await expect.poll(truncated).toEqual(['A model with a very long display name', 'Full access without asking first'])
+
+    await prompt.getByRole('textbox').fill('Hello')
+    await prompt.getByRole('textbox').press('Enter')
+    const log = page.getByRole('log')
+    await expect(log).toContainText('A long reply.')
+    expect(await log.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
+    const [messages, composer] = await Promise.all([
+      log.locator('.messages').boundingBox(), prompt.locator('.composer').boundingBox()
+    ])
+    expect(Math.abs(messages!.x - composer!.x)).toBeLessThan(1)
+    expect(await project.boundingBox()).toEqual(place)
   } finally {
     await app.close()
   }
@@ -238,10 +328,7 @@ test('review edits and large writes in one thread while another stays usable', a
     await app.evaluate(({ BrowserWindow, dialog }, folder) => {
       BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => {
-        if (options?.title !== 'Project trust') throw new Error('Unexpected native dialog')
-        return { response: 1, checkboxChecked: false }
-      }
+      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
     }, cwd)
     await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
     await page.keyboard.press('Control+o')
@@ -346,7 +433,7 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     page.on('pageerror', error => errors.push(error.message))
     await app.evaluate(({ dialog }, project) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
-      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
     }, cwd)
     await page.getByRole('button', { name: 'Projects' }).click()
     await page.getByRole('button', { name: 'Open project', exact: true }).click()
@@ -378,15 +465,6 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await expect(provider).toContainText('Signed in')
     await page.keyboard.press('Escape')
     const models = page.getByRole('group', { name: 'Available models' })
-    await page.getByRole('button', { name: /Antigravity model/ }).click()
-    await expect(page.getByRole('alert')).toContainText('Agent launch cancelled.')
-    await expect(models).toBeHidden()
-    await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => ({
-        response: options?.title === 'Project trust' && options.defaultId === 0 ? 1 : 0,
-        checkboxChecked: false
-      })
-    })
     await page.getByRole('button', { name: /Antigravity model/ }).click()
     await expect(models.getByRole('button')).toHaveText(['Gemini 3 Pro', 'Gemini 3 Flash'])
     await page.getByRole('button', { name: 'Codex', exact: true }).click()

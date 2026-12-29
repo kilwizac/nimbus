@@ -8,7 +8,7 @@ Run [Nimbus locally](../README.md#run-locally) under your own OS account. Each C
 
 1. Open **Settings → Agents** to see which launchers Nimbus found. Choose **Check CLIs** to check local chat compatibility. Expand an agent to see setup help and run **Check account** for ACP chat credentials. Both checks run outside your project. Model access, quota, billing and project settings can still vary.
 2. Follow the setup below for the agent you want. After installing or updating a CLI, choose **Check CLIs** again. If you changed `PATH` or another environment variable, restart Nimbus from a fresh terminal with those settings.
-3. Open a project and select the agent in the composer. Review the folder before trusting it. Opening a picker for permissions, model or effort, or loading slash commands, can start a session before your first prompt.
+3. Open a project and select the agent in the composer. Opening a folder trusts it, so review it first. Opening a picker for permissions, model or effort, or loading slash commands, can start a session before your first prompt.
 4. Check the agent's mode under **Permissions**. Choose a model if the agent offers one, or keep its default. Review tool requests and deny anything unexpected. Project hooks and existing CLI permissions can allow commands without a prompt. Agents can read files outside the project and send code to their provider. See [Security](../SECURITY.md).
 
 If sign-in is required, finish it in **Settings → Agents** or through the CLI, then retry. Nimbus never resends a prompt automatically. If the conversation has ended, start a new session. Close existing sessions before changing accounts. Signing in through Nimbus can also change the account used in your terminal.
@@ -25,11 +25,11 @@ OpenAI [excludes commercial and hosted services from app-server authentication](
 
 ### Use a subscription in the terminal
 
-1. [Install Claude Code](https://code.claude.com/docs/en/quickstart). Put the native `claude` executable on `PATH` or set `CLAUDE_CODE_EXECUTABLE` to its absolute path. On Windows, use `claude.exe`. Restart Nimbus.
-2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Confirm trust only after reviewing the folder.
+1. [Install Claude Code](https://code.claude.com/docs/en/quickstart). Put the native `claude` executable on `PATH` or set `CLAUDE_CODE_EXECUTABLE` to its absolute path. On Windows, use `claude.exe`. Nimbus also finds the executable behind npm and pnpm launchers on `PATH`. Restart Nimbus.
+2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Nimbus doesn't ask for confirmation first, so only open folders you trust.
 3. Follow [Claude Code's sign-in flow](https://code.claude.com/docs/en/authentication#log-in-to-claude-code) with your own account. Run `/status` in the terminal to confirm the active account and billing method. An API key or cloud configuration can take precedence over a subscription.
 
-Nimbus starts your unmodified `claude` in the project without arguments or injected commands. The CLI uses its normal credentials and handles prompts, permissions and all built-in sign-in methods directly. This terminal runs independently of ACP. **Check account** can still show that chat needs setup.
+Nimbus starts your unmodified `claude` in the project without arguments or injected commands. The CLI uses its normal credentials and handles prompts, permissions and all built-in sign-in methods directly. This terminal runs independently of ACP. **Check account** shows **Claude subscription** when the CLI uses one. Chat stays unavailable for that account.
 
 Return to a running terminal through **Recent sessions**. Use **Close session** and open another terminal for a fresh start. Nimbus does not save or index terminal output. Claude Code can keep its own history.
 
@@ -73,4 +73,4 @@ Nimbus chat uses [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) 
 | `claude` | 2.1.327 or newer | `CLAUDE_CODE_EXECUTABLE` |
 | `agy` | Includes `agy acp` | Must be on `PATH` |
 
-An explicit path takes priority over `PATH`. Use a trusted executable (`.exe` on Windows). Fix or remove invalid overrides. When Nimbus can't find an installed Codex or Claude executable, ACP chat uses the copy bundled with the adapter. The interactive terminal always requires your own Claude Code installation.
+An explicit path takes priority over `PATH`. Use a trusted executable (`.exe` on Windows). On `PATH`, Nimbus also follows the npm and pnpm `.cmd` launchers for `codex` and `claude` to their native executables without running the launchers. Fix or remove invalid overrides. When Nimbus can't find an installed Codex or Claude executable, ACP chat uses the copy bundled with the adapter. The interactive terminal always requires your own Claude Code installation.

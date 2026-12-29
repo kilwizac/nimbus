@@ -13,6 +13,7 @@
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
+  import ProjectPicker from './ProjectPicker.svelte'
   import ReviewCard from './ReviewCard.svelte'
   import Sidebar from './Sidebar.svelte'
 
@@ -97,6 +98,14 @@
     // Opening a picker can start an ACP session before the first prompt.
     void api.closeSession(draft.id)
     draft = { id: crypto.randomUUID(), draft: text, agent }
+  }
+
+  function changeDefaultAgent(agent: AgentId) {
+    // Follow the new default only if this session is untouched. Keep an agent the user picked.
+    const untouched = !draft.draft && !draft.settings && !draft.configuring && draft.agent === defaultAgent
+    defaultAgent = agent
+    localStorage.setItem('default-agent', agent)
+    if (untouched) resetDraft(agent)
   }
 
   function switchAgent(agent: AgentId) {
@@ -292,6 +301,9 @@
       <img src={nimbus} width="26" height="26" alt="" />Nimbus
       <PanelLeft size={17} />
     </button>
+    {#if workspace}
+      <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
+    {/if}
   </header>
 
   <div class="workspace">
@@ -342,15 +354,13 @@
                 {#each draft.notices as notice (notice.id)}<p>{notice.text}</p>{/each}
               </div>
             {/if}
-            {#key current.id}
-              <Composer bind:this={composer} thread={active} {project} projects={workspace.projects}
-                settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
-                launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
-                onterminal={workspace.claudeTerminal ? openTerminal : undefined}
-                onsetup={() => show('Settings', current.agent)}
-                {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
-                oncancel={() => active && api.cancel(active.id)} />
-            {/key}
+            <Composer bind:this={composer} id={current.id} thread={active} {project}
+              settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
+              launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
+              onterminal={workspace.claudeTerminal ? openTerminal : undefined}
+              onsetup={() => show('Settings', current.agent)}
+              {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
+              oncancel={() => active && api.cancel(active.id)} />
           {/if}
         </div>
       {/if}
@@ -371,8 +381,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => panel = undefined}
-    --dialog-width={panel === 'Settings' ? '548px' : undefined}
-    --dialog-height={panel === 'Settings' ? '90vh' : undefined}>
+    --dialog-width={panel === 'Settings' || panel === 'Keyboard shortcuts' ? '548px' : undefined}>
     {#if panel === 'Projects'}
       <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
       {#each workspace.projects as item (item.path)}
@@ -426,10 +435,7 @@
     {:else if panel === 'Settings'}
       <div class="preferences">
         <label>Default agent
-          <select bind:value={defaultAgent} onchange={e => {
-            localStorage.setItem('default-agent', e.currentTarget.value)
-            if (!active) resetDraft(e.currentTarget.value as AgentId)
-          }}>
+          <select value={defaultAgent} onchange={e => changeDefaultAgent(e.currentTarget.value as AgentId)}>
             {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
           </select>
         </label>
@@ -468,6 +474,7 @@
   header {
     display: flex;
     align-items: center;
+    gap: 14px;
     height: 50px;
     flex: none;
     padding-left: 21px;
@@ -487,41 +494,63 @@
   .brand :global(svg) { margin-left: 18px; color: var(--muted); }
   .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     flex: 1;
     --content: min(690px, 100% - 40px);
   }
-  .session-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
-  .session-bar { height: 62px; padding-inline: 18px; gap: 12px; }
+  .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .usage { display: flex; gap: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .usage strong { font-weight: 550; color: var(--text); }
-  .notices { width: var(--content); margin: 14px auto 0; max-height: 12vh; overflow: auto; flex: none; }
+  /* Below the composer, so a late notice doesn't move it. */
+  .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-  .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
+  /* Floats over the session instead of pushing it down. */
+  .error {
+    position: absolute;
+    z-index: 1;
+    top: 70px;
+    left: 50%;
+    translate: -50%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: var(--content);
+    padding: 6px 8px 6px 16px;
+    overflow-wrap: anywhere;
+    color: #ffb8b8;
+    background: #2a1d20;
+    border: 1px solid #5b373c;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px #0005;
+  }
   .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .preferences label { display: grid; gap: 7px; font-size: 13px; color: var(--muted); }
   .preferences select { width: 100%; font-size: 14px; color: var(--text); }
   .keyboard { margin-block: 6px; }
   .keyboard :global(svg:last-child) { margin-left: auto; color: var(--muted); }
   .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
-  small { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .shortcut:last-child, .threads:last-child { margin-bottom: 0; }
+  small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
   kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
   kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
-  input, .item { width: 100%; }
+  input { width: 100%; }
   input::placeholder { color: var(--muted); }
-  .results { margin-block: 14px; }
+  .results { margin-top: 14px; }
   .row { display: flex; align-items: center; gap: 3px; }
-  .item { min-width: 0; padding: 10px; border-radius: 8px; gap: 10px; }
+  /* Hover fills extend past the text so icons line up with the dialog title. */
+  .item { width: calc(100% + 20px); min-width: 0; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
+  .row .item { margin-right: 0; }
   .item:hover { background: var(--hover); }
   .item[aria-current="true"] { background: var(--selected); }
   .item small { max-width: 36%; }
   .starters, .project { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
-  .threads { margin: 0 0 8px 18px; border-left: 1px solid var(--line); padding-left: 10px; }
-  .threads small, .starters small { display: block; padding: 6px 10px; }
+  .threads { margin: 0 0 8px 8px; border-left: 1px solid var(--line); padding-left: 18px; }
+  .threads > small, .starters small { display: block; padding: 6px 0; }
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
   .actions button:last-child { color: #ffb8b8; }
   @media (max-height: 720px) {

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { getAgentSetup, getLaunch } from '../src/main/agents'
 
 // Only exercise launcher resolution. None of these placeholders can run an agent.
@@ -89,6 +89,63 @@ test('rejects missing runtimes, directories and shell launchers', ({}, info) => 
   for (const agent of ['codex', 'claude', 'antigravity'] as const) {
     expect(getLaunch(agent, env)).toBeUndefined()
   }
+})
+
+test('finds the native executables behind npm and pnpm launchers on Windows', ({}, info) => {
+  test.skip(process.platform !== 'win32', 'Other platforms link the executable itself')
+  const native = (path: string, header = 'MZ') => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, header)
+    return path
+  }
+  const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc'
+  const install = (bin: string, modules: string, shim: (entry: string) => string) => {
+    const claude = native(join(modules, '@anthropic-ai/claude-code/bin/claude.exe'))
+    const entry = native(join(modules, '@openai/codex/bin/codex.js'), '')
+    const platform = join(modules, '@openai/codex-win32-' + process.arch)
+    const codex = native(join(platform, 'vendor', triple, 'bin/codex.exe'))
+    writeFileSync(join(platform, 'package.json'), '{}')
+    writeFileSync(join(bin, 'claude.cmd'), shim(claude))
+    writeFileSync(join(bin, 'codex.cmd'), shim(entry))
+    return { claude, codex }
+  }
+  const npm = info.outputPath('npm')
+  binary(npm, 'node')
+  const pnpm = info.outputPath('pnpm', 'bin')
+  binary(pnpm, 'node')
+  const installs = [
+    [npm, install(npm, join(npm, 'node_modules'), path =>
+      `"%_prog%"  "%dp0%\\${path.slice(npm.length + 1)}" %*\r\n`)],
+    [pnpm, install(pnpm, info.outputPath('pnpm', 'global', 'node_modules'), path =>
+      `@"%~dp0\\node.exe" "%~dp0\\..\\${path.slice(dirname(pnpm).length + 1)}" %*\r\n`)]
+  ] as const
+  for (const [bin, { claude, codex }] of installs) {
+    const env = { PATH: bin }
+    expect(getLaunch('claude-terminal', env)?.file).toBe(claude)
+    expect(getLaunch('claude', env)).toMatchObject({ source: 'installed', env: { CLAUDE_CODE_EXECUTABLE: claude } })
+    expect(getLaunch('codex', env)).toMatchObject({ source: 'installed', env: { CODEX_PATH: codex } })
+  }
+  // A skipped postinstall leaves a text file in place of the executable.
+  writeFileSync(installs[0][1].claude, 'echo "not installed"')
+  expect(getLaunch('claude-terminal', { PATH: npm })).toBeUndefined()
+  expect(getLaunch('claude', { PATH: npm })?.source).toBe('bundled')
+  // A launcher for any other program is ignored.
+  writeFileSync(join(npm, 'claude.cmd'), '@"%~dp0\\node.exe" %*')
+  expect(getLaunch('claude-terminal', { PATH: npm })).toBeUndefined()
+})
+
+test('agents do not join the Claude Code session that started Nimbus', ({}, info) => {
+  const bin = info.outputPath('bin')
+  binary(bin, 'node')
+  binary(bin, 'claude')
+  const own = { PATH: bin, ANTHROPIC_API_KEY: 'api', CLAUDE_CONFIG_DIR: info.outputPath('profile') }
+  const env = {
+    ...own, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'id', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_EFFORT: 'low',
+    CLAUDE_CODE_MESSAGING_SOCKET: 'socket', Claude_Code_Messaging_Token: 'token', CLAUDE_CODE_ENTRYPOINT: 'cli'
+  }
+  expect(getLaunch('claude-terminal', env)?.env).toEqual(own)
+  expect(getLaunch('claude', env)?.env).toEqual({ ...own, CLAUDE_CODE_EXECUTABLE: expect.any(String) })
+  expect(getLaunch('codex', env)?.env).toEqual({ PATH: bin })
 })
 
 test('isolates provider credentials and removes Claude OAuth and automatic login overrides', ({}, info) => {

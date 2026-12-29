@@ -23,24 +23,7 @@ function setupBridge(window: BrowserWindow) {
   const projects = new Map<string, Project>()
   const accounts = new Map<AgentId, AbortController>()
   let cliCheck: AbortController | undefined
-  const trustChecks = new Map<string, Promise<boolean>>()
-  function trustProject(project: string) {
-    const existing = trustChecks.get(project)
-    if (existing) return existing
-    const check = dialog.showMessageBox(window, {
-      type: 'warning',
-      title: 'Project trust',
-      message: 'Trust this folder to run local agents?',
-      detail: project + '\n\nAgents can run project hooks and commands, read files outside this folder and send code to their provider. This can start when loading models. Your choice lasts until you reload or close Nimbus.',
-      buttons: ['Cancel', 'Trust folder'], defaultId: 0, cancelId: 0, noLink: true
-    }).then(({ response }) => {
-      if (trustChecks.get(project) !== check) return false
-      if (response !== 1) trustChecks.delete(project)
-      return response === 1
-    })
-    trustChecks.set(project, check)
-    return check
-  }
+  // Opening a folder trusts it. Only folders opened here can run agents.
   function addProject(path: string) {
     const project = { name: basename(path) || path, path }
     projects.set(path, project)
@@ -109,8 +92,6 @@ function setupBridge(window: BrowserWindow) {
     const terminal = new ClaudeTerminal()
     terminals.set(id, terminal)
     try {
-      if (!await trustProject(project)) throw new Error('Terminal launch cancelled.')
-      if (terminals.get(id) !== terminal) return
       await terminal.open(request, data => {
         if (!window.isDestroyed() && terminals.get(id) === terminal) {
           window.webContents.send('terminal:data:' + id, data)
@@ -160,7 +141,7 @@ function setupBridge(window: BrowserWindow) {
     if (!session) {
       const launch = getLaunch(agent)
       if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
-      session = new Session(agent, project, launch, () => trustProject(project), update => {
+      session = new Session(agent, project, launch, update => {
         if (!window.isDestroyed() && sessions.get(id) === session) window.webContents.send('session:update', id, update)
       })
       sessions.set(id, session)
@@ -203,7 +184,6 @@ function setupBridge(window: BrowserWindow) {
     cliCheck?.abort()
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
-    trustChecks.clear()
     for (const terminal of terminals.values()) terminal.close()
     terminals.clear()
     for (const session of sessions.values()) session.close()
@@ -219,6 +199,9 @@ function setupBridge(window: BrowserWindow) {
   })
 }
 
+// Scales the whole interface. Sizes in the renderer match the designs at 100%.
+const zoom = 0.8
+
 function createWindow() {
   const window = new BrowserWindow({
     title: 'Nimbus',
@@ -230,17 +213,19 @@ function createWindow() {
     backgroundColor: '#111216',
     titleBarStyle: 'hidden',
     // Native controls align with the zoomed 50px header, excluding its bottom border.
-    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: 44 },
-    trafficLightPosition: { x: 14, y: 15 },
+    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: Math.round(50 * zoom) - 1 },
+    trafficLightPosition: { x: 14, y: 13 },
     show: false,
     webPreferences: {
-      zoomFactor: 0.9,
+      zoomFactor: zoom,
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
     }
   })
+  // Chromium remembers zoom per host in the profile, which would override the default above.
+  window.webContents.on('did-navigate', () => window.webContents.setZoomFactor(zoom))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.on('will-redirect', event => event.preventDefault())

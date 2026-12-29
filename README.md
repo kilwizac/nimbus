@@ -34,18 +34,18 @@ ACP chats can use bundled versions of Codex and Claude when a local CLI is missi
 
 This integration is for local use. [OpenAI excludes commercial and hosted services from App Server authentication](https://learn.chatgpt.com/docs/app-server#auth-endpoints). Before distributing a product that runs Claude Code, review [Anthropic's commercial terms and conditions for hosting the CLI](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
 
-**Only open projects you trust.** An agent runs under your user account and can access files outside the project. It may send prompts or code to its provider. Check **Permissions** in the composer before sending a prompt. Nimbus keeps the agent's starting mode, which may let it act without asking. In the terminal, Claude Code handles approvals directly. See [Security](SECURITY.md) for details.
+**Only open projects you trust.** Opening a folder trusts it, and Nimbus doesn't ask again before starting an agent there. An agent runs under your user account and can access files outside the project. It may send prompts or code to its provider. Check **Permissions** in the composer before sending a prompt. Nimbus keeps the agent's starting mode, which may let it act without asking. In the terminal, Claude Code handles approvals directly. See [Security](SECURITY.md) for details.
 
 ## Start a session
 
-1. Choose **Projects → Open project** or press **Ctrl+O**. Check the folder above the clouds before sending a prompt.
-2. Pick an agent in the composer. For a Claude subscription, select **Claude Agent → Open terminal** or open **Settings → Agents → Claude Agent** and choose **Open terminal**. Review the folder before confirming trust.
+1. Choose **Projects → Open project** or press **Ctrl+O**. Check the folder in the title bar before sending a prompt.
+2. Pick an agent in the composer. For a Claude subscription, select **Claude Agent → Open terminal** or open **Settings → Agents → Claude Agent** and choose **Open terminal**.
 3. In chat, send with **Enter** and interrupt with **Esc**. The paperclip inserts project-relative file names as text. In the terminal, interact directly with Claude Code.
 4. Press **Ctrl+N** to start another session. **Recent sessions** lists chats and terminals. **Ctrl+K** searches chat messages only. **Ctrl+B** toggles the sidebar.
 
 ## Review agent activity
 
-Opening **Permissions** starts the agent after folder trust. The shield then shows the current mode when the agent reports one. Read the available modes before choosing one. Codex can start in **Auto review** and Claude can start in **Auto**.
+Opening **Permissions** starts the agent. The shield then shows the current mode when the agent reports one. Read the available modes before choosing one. Codex can start in **Auto review** and Claude can start in **Auto**.
 
 When an agent asks for approval, review the folder, file changes and inputs in the card above the composer. Scroll to inspect long requests. The agent supplies the options and their scope. Choose the rejection option if unsure, or press **Esc** to stop the turn. You can switch threads while a request is pending.
 

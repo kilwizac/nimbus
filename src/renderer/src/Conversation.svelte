@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { Check, ChevronDown, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
   import AgentIcon from './AgentIcon.svelte'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
@@ -10,23 +10,37 @@
     const log = content.parentElement!
     let follow = true
     let previous = 0
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
-      if (log.scrollHeight - log.scrollTop - log.clientHeight < 60) follow = true
+      if (atEnd()) follow = true
       else if (log.scrollTop < previous) follow = false
       previous = log.scrollTop
     }
+    function onclick(event: MouseEvent) {
+      // Keep the row under the pointer when it opens. Following would scroll it away.
+      if (event.target instanceof Element && event.target.closest('summary')) follow = false
+    }
     log.addEventListener('scroll', onscroll)
+    content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
       if (follow) log.scrollTop = log.scrollHeight
+      else if (atEnd()) follow = true
     })
     observer.observe(content)
     observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
+      content.removeEventListener('click', onclick)
       observer.disconnect()
     }
+  }
+
+  // Open the row and render its content together, so it only resizes once.
+  function toggle(event: MouseEvent, message: Thread['messages'][number]) {
+    event.preventDefault()
+    message.expanded = !message.expanded
   }
 </script>
 
@@ -41,8 +55,8 @@
           <Markdown text={message.text} />
         </div>
       {:else if message.type === 'thought'}
-        <details bind:open={message.expanded}>
-          <summary>Reasoning</summary>
+        <details open={message.expanded}>
+          <summary onclick={event => toggle(event, message)}>Reasoning<ChevronDown size={15} /></summary>
           {#if message.expanded}<Markdown text={message.text} />{/if}
         </details>
       {:else if message.plan}
@@ -71,8 +85,8 @@
           </span>
         {/snippet}
         {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null}
-          <details bind:open={message.expanded}>
-            <summary>{@render toolSummary()}</summary>
+          <details open={message.expanded}>
+            <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
             {#if message.expanded}
               <div class="output"><ToolDetails {tool} /></div>
             {/if}
@@ -83,7 +97,7 @@
       {:else}
         <div class={['notice', { failure: message.type === 'error' }]}>
           {#if message.type === 'error'}<CircleAlert size={15} />{/if}
-          {message.text}
+          <span>{message.text}</span>
         </div>
       {/if}
     {/each}
@@ -94,19 +108,21 @@
 </div>
 
 <style>
-  .log { min-height: 0; flex: 1; overflow-y: auto; user-select: text; overflow-anchor: none; }
+  .log { min-height: 0; flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; user-select: text; overflow-anchor: none; }
   .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
   .user { justify-self: end; max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
   .author, .notice { display: flex; align-items: center; gap: 10px; }
-  .author { font-weight: 550; margin-bottom: 12px; }
-  .notice { color: var(--muted); font-size: 13px; }
+  .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; }
+  .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
   .failure { color: #ffacac; }
-  small { margin-left: auto; white-space: nowrap; }
+  small { margin-left: auto; font-size: 12px; white-space: nowrap; }
   details, section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-  summary .notice { display: inline-flex; vertical-align: middle; width: calc(100% - 20px); }
+  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: 13px; line-height: 18px; }
+  summary .notice { flex: 1; min-width: 0; }
+  summary > :global(svg) { margin-left: auto; }
+  details[open] > summary > :global(svg) { transform: rotate(180deg); }
   details[open] summary, strong { margin-bottom: 10px; }
   strong { display: block; }
   .output { overflow: auto; max-height: 50dvh; }

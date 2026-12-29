@@ -14,7 +14,7 @@ Follow the [local setup instructions](README.md#run-locally). Use the pnpm versi
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main/index.ts` | Electron window, project selection, folder trust and IPC validation |
+| `src/main/index.ts` | Electron window, project selection and IPC validation |
 | `src/main/agents.ts`, `validation.ts`, `acp.ts` and `accounts.ts` | Launcher discovery, CLI validation, stdio transport, account checks and sign-in |
 | `src/main/session.ts`, `settings.ts`, `reviews.ts` and `forms.ts` | ACP sessions, configuration, permission requests and questions |
 | `src/main/terminal.ts` and `src/renderer/src/ClaudeTerminal.svelte` | Interactive Claude Code process and its terminal display |

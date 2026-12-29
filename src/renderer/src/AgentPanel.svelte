@@ -14,14 +14,15 @@
     onterminal?: () => void
   } = $props()
 
-  let expanded = $derived(initialAgent)
+  // Rows open independently. Closing one to open another would move the row being clicked.
+  let expanded = $derived<Partial<Record<AgentId, boolean>>>(initialAgent ? { [initialAgent]: true } : {})
   let checking = $state<'checking' | 'cancelling'>()
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
   let error = $state('')
 
   const labels: Record<AccountState, string> = {
-    'signed-in': 'Signed in', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
+    'signed-in': 'Signed in', subscription: 'Claude subscription', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
     setup: 'Setup needed', unknown: 'Account unverified', 'not-required': 'No login needed',
     failed: 'Couldn’t connect'
   }
@@ -124,10 +125,10 @@
     {const issue = $derived(problem(id, launcher))}
     {const state = $derived(status[id])}
     <section aria-label={agent.name}>
-      <button class="summary" aria-expanded={expanded === id}
-        onclick={() => expanded = expanded === id ? undefined : id}>
+      <button class="summary" aria-expanded={!!expanded[id]}
+        onclick={() => expanded = { ...expanded, [id]: !expanded[id] }}>
         <AgentIcon agent={id} size={19} />
-        <span>
+        <span class="name">
           <strong>{agent.name}</strong>
           <small aria-live="polite">
             {#if pending[id]}
@@ -138,24 +139,20 @@
             {/if}
           </small>
         </span>
-        <span class="source" aria-live="polite">
-          {#if checking}
-            Checking…
-          {:else}
-            {#if launcher.source}
-              <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
-                {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
-                {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
-                {#if validation && !issue}<Check class="verified" size={15} />{/if}
-              </small>
-            {/if}
-            {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
+        <span class={['source', { checking }]} aria-live="polite" aria-busy={!!checking}>
+          {#if launcher.source}
+            <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
+              {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
+              {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
+              {#if validation && !issue}<Check class="verified" size={15} />{/if}
+            </small>
           {/if}
+          {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
         </span>
         <ChevronDown size={15} />
       </button>
-      {#if expanded === id}
-        <div class="details">
+      {#if expanded[id]}
+        <div class="details" {@attach node => node.scrollIntoView({ block: 'nearest' })}>
           {#if issue}<p class="warning">{issue.help}</p>{/if}
           {#if id === 'claude'}
             <p>ACP chat uses a Console API key or cloud provider with separate billing.</p>
@@ -184,8 +181,8 @@
           {#if id === 'claude'}
             <div class="terminal">
               {#if onterminal}
-                <p>Use your subscription in Claude Code. Check billing with <code>/status</code>.</p>
-                <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
+                <p>{state === 'subscription' ? 'You’re signed in with a Claude subscription. Use it in the terminal.' : 'Use your subscription in Claude Code.'} Check billing with <code>/status</code>.</p>
+                <button class={{ primary: state === 'subscription' }} onclick={onterminal}><Terminal size={14} />Open terminal</button>
               {:else}
                 <p>Install Claude Code on PATH to use your subscription in a terminal.</p>
                 <button onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
@@ -203,7 +200,7 @@
   .heading, .controls, small, .terminal { display: flex; align-items: center; gap: 8px; }
   .heading { justify-content: space-between; margin-bottom: 6px; }
   h3 { margin: 0; font-size: 14px; font-weight: 550; }
-  section { margin: 2px -8px; border-radius: 10px; }
+  section { margin: 2px -10px; border-radius: 10px; }
   section:has([aria-expanded="true"]) { background: #14161b; }
   .summary {
     width: 100%;
@@ -217,12 +214,16 @@
   .summary > :global(svg) { color: var(--muted); }
   [aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
   strong { font-weight: 500; }
-  .source { margin-left: auto; font-size: 13px; color: var(--muted); }
+  /* The account status sits beside the name, so a row keeps its height when it appears. */
+  .name { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+  .name small { overflow: hidden; }
+  .source { flex: none; margin-left: auto; font-size: 13px; color: var(--muted); transition: opacity 120ms; }
+  .source.checking { opacity: .5; }
   small, p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   small { gap: 5px; }
   .source small { justify-content: end; }
   .source :global(svg.verified) { color: #95d5b9; }
-  .details { padding: 0 14px 14px 39px; }
+  .details { padding: 0 10px 14px 39px; }
   code { font-size: 12px; user-select: text; }
   .details > code { display: block; margin-top: 4px; }
   .controls { margin-top: 10px; flex-wrap: wrap; }
@@ -232,7 +233,8 @@
   button:not(.summary):hover:enabled { background: var(--selected); }
   button:disabled { cursor: default; opacity: .6; }
   .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
-  .check, .guide { color: var(--accent); gap: 6px; margin-right: -8px; }
+  .terminal button.primary { color: var(--text); background: var(--selected); }
+  .check, .guide { color: var(--accent); gap: 6px; margin-right: -10px; }
   .guide { margin-left: auto; gap: 2px; }
   .warning, [role="alert"] { color: #ffc097; }
   p.warning { margin-bottom: 6px; }

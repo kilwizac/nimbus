@@ -14,7 +14,7 @@ function peer(scenario = 'normal') {
   const updates: SessionUpdate[] = []
   const session = new Session('codex', cwd, {
     file: process.execPath, args: [script], env: { SCENARIO: scenario }, source: 'bundled'
-  }, async () => true, update => updates.push(update))
+  }, update => updates.push(update))
   return {
     session, updates,
     calls: () => readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n'),
