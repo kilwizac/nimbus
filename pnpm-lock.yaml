@@ -194,6 +194,15 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: 2.16.1
         version: 2.16.1(zod@4.6.7)
+      '@lydell/node-pty':
+        specifier: 1.2.0-beta.19
+        version: 1.2.0-beta.19
+      '@xterm/addon-fit':
+        specifier: 0.11.0
+        version: 0.11.0
+      '@xterm/xterm':
+        specifier: 6.0.0
+        version: 6.0.0
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -464,6 +473,39 @@ packages:
     resolution: {integrity: sha512-09vECdzXYnTJjpWJ4UXd0o8ASHncTxHi8nF9RyIx/E0s8JK51PQIbr2+Unbu8PpnDDR7PJmDEb9CktdepF/ulA==}
     peerDependencies:
       svelte: ^5
+
+  '@lydell/node-pty-darwin-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-EZd2PIxyYyweMQvku/Q0FR2HJ704MSET/fmIjmNmlSJL79Fpw9ZuL1HZfTK+EKKxj4hHuPp1XrESRUZz5aO5aw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@lydell/node-pty-darwin-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-8ZLQfpZrLHWjER80OJRV4WYgoO5q/uCGnO7X8q2flcx3bGJ+3U30MjVsTwLB7xltlQ9J/q5m7qah0vDvvONOtg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@lydell/node-pty-linux-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-tT0r1Po/VgbZk2wHyBX5dTJZ+LNa6lkCKBPUYVU9FTU0o7JVL6RCxkAqA6EW+m7w9gTwrZWkwSCjWxPnb9NGkw==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@lydell/node-pty-linux-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-b7S42RQA6Sh4TMu4gS7xqKngi0UyjV+MIyPKDOCEKGe7eaC7yeP+6pDM2mhg9pS7tp6KOkcl3849cQjZbR+60A==}
+    cpu: [x64]
+    os: [linux]
+
+  '@lydell/node-pty-win32-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-waEKwusRNjDhNaC4nEYcAjnCpcV/Z8rsXt1XHpLRUnMd5qdzhjiQTvFrBqy5oEpGjYFpILznfh0ktqQmNxf8xQ==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@lydell/node-pty-win32-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-Uwmuo/roPYPa5iSxuW4nQZlSgGYjF+td6oOOgtQvv29VU3BLyT7FiBfflirNbEVAoasy+kdpNkoe4rUbnbPX7Q==}
+    cpu: [x64]
+    os: [win32]
+
+  '@lydell/node-pty@1.2.0-beta.19':
+    resolution: {integrity: sha512-/L5do6rkKDreqfWshbcVrb4U49hiGcl2NKe4wMn/XfukEqC209qLIcSdNdD76dZp3d++aHemO49TDIfBgUXsTQ==}
 
   '@modelcontextprotocol/sdk@1.32.3':
     resolution: {integrity: sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==}
@@ -899,6 +941,12 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@xterm/addon-fit@0.11.0':
+    resolution: {integrity: sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==}
+
+  '@xterm/xterm@6.0.0':
+    resolution: {integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==}
 
   accepts@2.0.0:
     resolution: {integrity: sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==}
@@ -1977,6 +2025,33 @@ snapshots:
     dependencies:
       svelte: 5.63.0
 
+  '@lydell/node-pty-darwin-arm64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty-darwin-x64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty-linux-arm64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty-linux-x64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty-win32-arm64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty-win32-x64@1.2.0-beta.19':
+    optional: true
+
+  '@lydell/node-pty@1.2.0-beta.19':
+    optionalDependencies:
+      '@lydell/node-pty-darwin-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-darwin-x64': 1.2.0-beta.19
+      '@lydell/node-pty-linux-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-linux-x64': 1.2.0-beta.19
+      '@lydell/node-pty-win32-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-win32-x64': 1.2.0-beta.19
+
   '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.2.0(hono@4.13.28)
@@ -2244,6 +2319,10 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
+
+  '@xterm/addon-fit@0.11.0': {}
+
+  '@xterm/xterm@6.0.0': {}
 
   accepts@2.0.0:
     dependencies:

@@ -1,17 +1,16 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { Readable, Writable } from 'node:stream'
 import {
-  client, methods, ndJsonStream, PROTOCOL_VERSION, RequestError,
+  client, methods, RequestError,
   type SessionConfigOption, type ClientConnection, type RequestPermissionRequest, type RequestPermissionResponse,
   type SessionUpdate as AcpUpdate
 } from '@agentclientprotocol/sdk'
-import type { AgentId, Configuration, Settings, SessionUpdate } from '../shared/bridge'
+import { agents, type AgentId, type Configuration, type Settings, type SessionUpdate } from '../shared/bridge'
+import { requireClaudeBilling } from './accounts'
+import { connect, initialize } from './acp'
 import type { Launch } from './agents'
 
 type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
 
 export class Session {
-  private child?: ChildProcessWithoutNullStreams
   private connection?: ClientConnection
   private sessionId?: string
   private stopping?: NodeJS.Timeout
@@ -24,6 +23,7 @@ export class Session {
     readonly agent: AgentId,
     readonly project: string,
     private readonly launch: Launch,
+    private readonly trust: () => Promise<boolean>,
     private readonly emit: (update: SessionUpdate) => void,
     private readonly permission: PermissionHandler
   ) {}
@@ -67,47 +67,58 @@ export class Session {
   }
 
   private async start() {
-    const child = spawn(this.launch.file, this.launch.args, {
-      cwd: this.project, windowsHide: true, stdio: 'pipe'
-    })
-    this.child = child
-    // Drain logs independently of the protocol stream. They may contain secrets.
-    child.stderr.resume()
+    // Even opening a model picker can load project hooks during session/new.
+    if (!await this.trust() || this.closed) throw new Error('Agent launch cancelled.')
     const app = client({ name: 'Nimbus' })
       .onNotification(methods.client.session.update, ({ params }) => {
         if (params.sessionId === this.sessionId) this.update(params.update)
       })
-      .onRequest(methods.client.session.requestPermission, ({ params }) => {
-        if (this.closed || this.stopping || params.sessionId !== this.sessionId) {
+      .onRequest(methods.client.session.requestPermission, async ({ params }) => {
+        if (this.closed || this.stopping || !this.sessionId || params.sessionId !== this.sessionId) {
           return { outcome: { outcome: 'cancelled' } }
         }
-        return this.permission(params)
+        const choice = await this.permission(params)
+        return this.closed || this.stopping ? { outcome: { outcome: 'cancelled' } } : choice
       })
 
-    const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))
-    const connection = app.connect(stream)
+    const connection = connect(this.launch, this.project, app)
     this.connection = connection
-    child.on('error', (error) => connection.close(error))
-    child.stdin.on('error', (error) => connection.close(error))
     connection.closed.then(() => {
-      if (!this.closed && !this.busy) {
+      if (this.connection === connection && !this.closed && !this.busy) {
         this.emit({ type: 'error', text: 'Agent disconnected. Start a new session to continue.' })
         this.close()
       }
     })
 
-    const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
-    const info = await connection.agent.request(methods.agent.initialize, {
-      protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: {},
-      clientInfo: { name: 'nimbus', version: '0.1.0' }
-    }, options)
-    if (info.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version.')
+    await initialize(connection)
+    if (this.agent === 'claude') {
+      await requireClaudeBilling(this.launch, this.project, connection.signal)
+    }
     const session = await connection.agent.request(methods.agent.session.new, {
-      cwd: this.project, mcpServers: []
-    }, options)
+      cwd: this.project, mcpServers: [],
+      ...(this.agent === 'claude' && {
+        _meta: { claudeCode: { options: { allowDangerouslySkipPermissions: false } } }
+      })
+    }, { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true })
     this.sessionId = session.sessionId
     this.readSettings(session.configOptions ?? [])
+  }
+
+  private failure(error: unknown) {
+    // A failed handshake can be retried after external login. An established
+    // conversation cannot be silently replaced with a fresh agent session.
+    const starting = !this.sessionId && !!this.connection
+    if (!this.sessionId) {
+      this.connection?.close()
+      this.connection = undefined
+    } else if (this.connection?.signal.aborted) this.close()
+    if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
+      if (this.sessionId) this.close()
+      return agents[this.agent].authHelp + (this.sessionId ? ' Start a new session.' : ' Then try again.')
+    }
+    // Some adapters put the entire worker stderr in a startup error.
+    if (starting) return agents[this.agent].name + ' could not start. Check your CLI version, account and project settings.'
+    return error instanceof Error ? error.message : 'Could not contact the agent.'
   }
 
   async configure(change?: Configuration['change']) {
@@ -129,11 +140,7 @@ export class Session {
       }
       return this.settings
     } catch (error) {
-      if (!this.sessionId || this.connection?.signal.aborted) this.close()
-      if (error instanceof RequestError && error.code === -32000) {
-        throw new Error('Sign in with “' + this.launch.login + '” in a terminal and try again.')
-      }
-      throw error
+      throw new Error(this.failure(error))
     } finally {
       this.busy = false
     }
@@ -146,6 +153,9 @@ export class Session {
     try {
       if (!this.connection) await this.start()
       if (this.closed || !this.sessionId || !this.connection) return
+      if (this.agent === 'claude') await requireClaudeBilling(this.launch, this.project, this.connection.signal)
+      if (this.closed) return
+      if (this.stopping) return this.emit({ type: 'status', text: 'Stopped' })
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt: [{ type: 'text', text }]
       })
@@ -155,10 +165,8 @@ export class Session {
       }
     } catch (error) {
       if (this.closed) return
-      if (!this.sessionId || this.connection?.signal.aborted) this.close()
-      const message = error instanceof RequestError && error.code === -32000
-        ? 'Sign in with “' + this.launch.login + '” in a terminal, then start a new session.'
-        : error instanceof Error ? error.message : 'Could not contact the agent.'
+      const message = this.failure(error)
+      if (!this.sessionId) throw new Error(message)
       this.emit({ type: 'error', text: message })
     } finally {
       clearTimeout(this.stopping)
@@ -185,12 +193,5 @@ export class Session {
     this.emit({ type: 'closed' })
     clearTimeout(this.stopping)
     this.connection?.close()
-    // EOF lets the adapter shut down its own worker processes first.
-    const child = this.child
-    if (child) {
-      child.stdin.end()
-      const kill = setTimeout(() => child.kill(), 2000)
-      child.once('close', () => clearTimeout(kill))
-    }
   }
 }

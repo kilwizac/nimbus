@@ -27,7 +27,13 @@ function text(text) {
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line)
   if (method === 'initialize') {
-    send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+    send({ id, result: {
+      protocolVersion: 1, agentCapabilities: {},
+      authMethods: [{ id: 'oauth-personal', name: 'Fixture login' }]
+    } })
+  } else if (method === 'authenticate') {
+    if (JSON.stringify(params) !== '{"methodId":"oauth-personal"}') throw new Error('Unexpected login payload')
+    send({ id, result: {} })
   } else if (method === 'session/new') {
     if (params.cwd !== process.cwd()) throw new Error('Unexpected working directory')
     send({ id, result: { sessionId, configOptions } })

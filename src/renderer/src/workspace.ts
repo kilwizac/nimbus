@@ -1,10 +1,6 @@
 import type { AgentId, Project, Settings, SessionUpdate } from '../../shared/bridge'
 
-export const agents = {
-  codex: { name: 'Codex', adapter: '@agentclientprotocol/codex-acp', login: 'codex login' },
-  claude: { name: 'Claude Code', adapter: '@agentclientprotocol/claude-agent-acp', login: 'claude auth login' },
-  antigravity: { name: 'Antigravity', adapter: 'agy acp', login: 'agy login' }
-}
+export { agents } from '../../shared/bridge'
 
 interface Message {
   id: string
@@ -23,6 +19,7 @@ export interface Draft {
 }
 
 export interface Thread extends Draft {
+  terminal?: boolean
   project: Project
   title: string
   messages: Message[]

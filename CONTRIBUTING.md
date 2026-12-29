@@ -15,7 +15,8 @@ Follow the [local setup instructions](README.md#run-locally). Use the pnpm versi
 | Path | Responsibility |
 | --- | --- |
 | `src/main/index.ts` | Electron window, project selection, IPC validation and permission dialogs |
-| `src/main/agents.ts` and `session.ts` | Launcher discovery, agent processes and ACP sessions |
+| `src/main/agents.ts`, `acp.ts`, `accounts.ts` and `session.ts` | Launcher discovery, stdio transport, account checks, sign-in and ACP sessions |
+| `src/main/terminal.ts` and `src/renderer/src/ClaudeTerminal.svelte` | Interactive Claude Code process and its terminal display |
 | `src/shared/bridge.ts` | Types shared by the main process and renderer |
 | `src/preload/index.ts` | Methods exposed to the renderer as `window.nimbus` |
 | `src/renderer/src/` | Svelte components, styles and conversation state |

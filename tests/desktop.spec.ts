@@ -1,5 +1,5 @@
 import { _electron, expect, test } from '@playwright/test'
-import { copyFileSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs'
+import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 
 test('the build loads the bundled renderer even with a leftover dev server URL', async ({}, info) => {
@@ -27,8 +27,8 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await expect(page.getByLabel('Project', { exact: true })).toBeVisible()
     await expect(page.getByPlaceholder('Describe a task…')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
-    await page.getByRole('button', { name: 'Claude Code' }).click()
-    await expect(page.getByRole('button', { name: 'Claude Code' })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: 'Claude Agent' }).click()
+    await expect(page.getByRole('button', { name: 'Claude Agent' })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: 'Search', exact: true }).click()
     await page.getByText('Review changes').click()
     await expect(page.getByRole('textbox')).toHaveValue(/Review the current changes/)
@@ -41,7 +41,10 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await page.keyboard.press('Control+n')
     await expect(page.getByRole('button', { name: 'Antigravity' })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: 'Agents', exact: true }).click()
-    await expect(page.getByRole('dialog')).toContainText('agy acp')
+    const agents = page.getByRole('dialog')
+    await expect(agents).toContainText('agy login')
+    await expect(agents).toContainText('claude auth login --console')
+    await expect(agents.getByRole('button', { name: /sign in with claude/i })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Recent sessions' }).click()
     await expect(page.getByRole('dialog')).toContainText('Your sessions will appear here')
@@ -64,10 +67,15 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
 test('two-way ACP over stdio with a local agent', async ({}, info) => {
   const cwd = info.outputPath('example project')
   const bin = info.outputPath('bin')
+  const profile = info.outputPath('profile')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(bin)
+  mkdirSync(profile)
   // Run the fixture as "agy acp" from a project directory containing spaces.
   copyFileSync('tests/agent.mjs', join(cwd, 'acp'))
+  // Account operations must run independently of the chosen project.
+  copyFileSync('tests/agent.mjs', join(profile, 'acp'))
+  writeFileSync(join(profile, 'login'), "process.exit(process.argv[2] === '--status' ? 1 : 2)")
   const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
   if (process.platform === 'win32') copyFileSync(process.execPath, executable)
   else symlinkSync(process.execPath, executable)
@@ -77,7 +85,7 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
   }
   env.PATH = [bin, dirname(process.execPath)].join(delimiter)
 
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')], env })
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
   try {
     const page = await app.firstWindow()
     const errors: string[] = []
@@ -106,7 +114,24 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await page.getByRole('button', { name: 'Reference project files' }).click()
     await expect(page.getByRole('textbox')).toHaveValue('@"acp" ')
     await page.getByRole('button', { name: 'Antigravity' }).click()
+    await page.getByRole('button', { name: 'Agents', exact: true }).click()
+    const provider = page.getByRole('region', { name: 'Antigravity' })
+    await expect(provider).toContainText('Installed CLI')
+    await provider.getByRole('button', { name: 'Check account' }).click()
+    await expect(provider).toContainText('Setup needed')
+    await provider.getByRole('button', { name: 'Sign in with Google' }).click()
+    await expect(provider).toContainText('Signed in')
+    await page.keyboard.press('Escape')
     const models = page.getByRole('group', { name: 'Available models' })
+    await page.getByRole('button', { name: /Antigravity model/ }).click()
+    await expect(page.getByRole('alert')).toContainText('Agent launch cancelled.')
+    await expect(models).toBeHidden()
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => ({
+        response: options?.title === 'Project trust' && options.defaultId === 0 ? 1 : 0,
+        checkboxChecked: false
+      })
+    })
     await page.getByRole('button', { name: /Antigravity model/ }).click()
     await expect(models.getByRole('button')).toHaveText(['Gemini 3 Pro', 'Gemini 3 Flash'])
     await page.getByRole('button', { name: 'Codex', exact: true }).click()

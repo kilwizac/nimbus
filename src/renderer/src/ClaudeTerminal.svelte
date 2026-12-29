@@ -1,0 +1,108 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import '@xterm/xterm/css/xterm.css'
+  import { errorText } from './workspace'
+
+  let { id, project, visible, onexit, onnew }: {
+    id: string
+    project: string
+    visible: boolean
+    onexit: () => void
+    onnew: () => void
+  } = $props()
+
+  let host: HTMLDivElement
+  let ended = $state(false)
+  let error = $state('')
+  let opening = $state(true)
+
+  onMount(() => {
+    const api = window.nimbus
+    let disposed = false
+    let cleanup: (() => void) | undefined
+
+    function finish(reason?: unknown) {
+      if (disposed || ended) return
+      ended = true
+      opening = false
+      if (reason) error = errorText(reason)
+      onexit()
+    }
+
+    async function open() {
+      const [{ Terminal }, { FitAddon }] = await Promise.all([
+        import('@xterm/xterm'), import('@xterm/addon-fit')
+      ])
+      if (disposed) return
+      const terminal = new Terminal({
+        fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace', fontSize: 14,
+        cursorBlink: true, scrollback: 1500, theme: { background: '#111216', foreground: '#e9ebef' }
+      })
+      const fit = new FitAddon()
+      terminal.loadAddon(fit)
+      terminal.open(host)
+      fit.fit()
+
+      // The emulator owns the screen. No terminal data enters conversation history.
+      const unsubscribe = api.onClaudeTerminal(id, data => {
+        if (data === null) {
+          terminal.options.disableStdin = true
+          finish()
+        } else terminal.write(data)
+      })
+      terminal.onData(data => {
+        if (!ended) void api.writeClaudeTerminal(id, data).catch(finish)
+      })
+      terminal.onResize(size => {
+        if (!ended && !opening) void api.resizeClaudeTerminal(id, size).catch(finish)
+      })
+      let hidden = true
+      const observer = new ResizeObserver(() => {
+        if (!host.clientWidth || !host.clientHeight) {
+          hidden = true
+          return
+        }
+        fit.fit()
+        if (hidden && !ended) terminal.focus()
+        hidden = false
+      })
+      observer.observe(host)
+      cleanup = () => {
+        observer.disconnect()
+        unsubscribe()
+        terminal.dispose()
+      }
+      const { cols, rows } = terminal
+      await api.openClaudeTerminal({ id, project, cols, rows })
+      if (disposed || ended) return
+      opening = false
+      if (terminal.cols !== cols || terminal.rows !== rows) {
+        await api.resizeClaudeTerminal(id, { cols: terminal.cols, rows: terminal.rows })
+      }
+      if (visible && !disposed) terminal.focus()
+    }
+
+    void open().catch(finish)
+    return () => {
+      disposed = true
+      cleanup?.()
+    }
+  })
+</script>
+
+<section hidden={!visible} aria-label="Claude Code terminal">
+  <div class="screen" bind:this={host}></div>
+  {#if opening}
+    <p role="status">Opening Claude Code…</p>
+  {:else if ended}
+    <p role="status">{error || 'Terminal session ended'} <button onclick={onnew}>New session</button></p>
+  {/if}
+</section>
+
+<style>
+  section:not([hidden]) { display: flex; min-height: 0; flex: 1; flex-direction: column; padding: 4px 16px 14px; }
+  .screen { flex: 1; min-height: 0; overflow: hidden; user-select: text; }
+  .screen :global(.xterm) { height: 100%; }
+  p { display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--muted); padding: 10px; }
+  button { color: var(--accent); flex: none; }
+</style>

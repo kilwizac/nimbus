@@ -1,5 +1,26 @@
 export const agentIds = ['codex', 'claude', 'antigravity'] as const
 export type AgentId = (typeof agentIds)[number]
+export type AccountState = 'signed-in' | 'api-key' | 'cloud' | 'setup' | 'unknown' | 'not-required' | 'failed'
+export type AccountAction = 'check' | 'login'
+export type Launchers = Record<AgentId, 'installed' | 'bundled' | null>
+
+export const agents = {
+  codex: {
+    name: 'Codex', command: 'codex login',
+    authHelp: 'Sign in to Codex in Agents or run “codex login” in a terminal.',
+    docs: 'https://learn.chatgpt.com/docs/auth'
+  },
+  claude: {
+    name: 'Claude Agent', command: 'claude auth login --console',
+    authHelp: 'Claude Agent chat requires an API key or cloud provider. For a subscription, open the Claude Code terminal from Agents.',
+    docs: 'https://code.claude.com/docs/en/agent-sdk/quickstart'
+  },
+  antigravity: {
+    name: 'Antigravity', command: 'agy login',
+    authHelp: 'Sign in to Google in Agents or run “agy login” in a terminal.',
+    docs: 'https://antigravity.google/docs/ide/extensions/acp/'
+  }
+} satisfies Record<AgentId, { name: string; command: string; authHelp: string; docs: string }>
 
 export interface Project {
   name: string
@@ -8,8 +29,14 @@ export interface Project {
 
 export interface Workspace {
   projects: Project[]
-  available: Record<AgentId, boolean>
+  launchers: Launchers
+  claudeTerminal: boolean
   platform: string
+}
+
+export interface TerminalSize {
+  cols: number
+  rows: number
 }
 
 export interface SessionKey {
@@ -43,6 +70,13 @@ export type SessionUpdate =
 
 export interface Nimbus {
   workspace(): Promise<Workspace>
+  account(agent: AgentId, action: AccountAction): Promise<AccountState>
+  cancelAccount(agent: AgentId): Promise<void>
+  agentDocs(agent: AgentId | 'claude-terminal'): Promise<void>
+  openClaudeTerminal(request: TerminalSize & { id: string; project: string }): Promise<void>
+  writeClaudeTerminal(id: string, data: string): Promise<void>
+  resizeClaudeTerminal(id: string, size: TerminalSize): Promise<void>
+  onClaudeTerminal(id: string, callback: (data: string | null) => void): () => void
   openProject(): Promise<Project | null>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>

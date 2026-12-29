@@ -8,6 +8,8 @@
   import { agents, append, errorText, type Draft, type Thread } from './workspace'
   import nimbus from './nimbus.svg'
   import AgentIcon from './AgentIcon.svelte'
+  import AgentPanel from './AgentPanel.svelte'
+  import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
@@ -32,13 +34,14 @@
   let workspace = $state<Workspace>()
   let path = $state('')
   let threads = $state<Thread[]>([])
+  let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
   let draft = $state<Draft>({ id: crypto.randomUUID(), draft: '', agent: initialAgent })
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
-  let running = $derived(threads.filter(t => t.busy).length)
+  let running = $derived(threads.filter(t => t.busy || (t.terminal && !t.closed)).length)
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : workspace?.platform === 'win32' ? 'Show in Explorer' : 'Show in files')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
@@ -73,7 +76,7 @@
 
   function resetDraft(agent: AgentId, text = draft.draft) {
     // Opening a picker can start an ACP session before the first prompt.
-    if (draft.settings || draft.configuring) void api.closeSession(draft.id)
+    void api.closeSession(draft.id)
     draft = { id: crypto.randomUUID(), draft: text, agent }
   }
 
@@ -142,6 +145,19 @@
     show('Close session')
   }
 
+  async function openTerminal() {
+    if (!project) await openProject()
+    if (!project) return
+    // This is a new, interactive process. Never forward the composer draft.
+    terminalCount++
+    threads.unshift({
+      id: crypto.randomUUID(), project, agent: 'claude', terminal: true,
+      title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
+      messages: [], busy: false, closed: false, draft: ''
+    })
+    select(threads[0])
+  }
+
   async function send() {
     const text = current.draft.trim()
     if (!text || current.configuring || active?.busy || active?.closed) return
@@ -181,6 +197,7 @@
 
   function keyboard(event: KeyboardEvent) {
     if (!workspace || event.isComposing) return
+    if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
     if (event.key === 'Escape' && active?.busy) void api.cancel(active.id)
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
@@ -242,16 +259,24 @@
 
       {#if workspace}
         <div class="stage">
-          {#if active}
-            {#key active.id}<Conversation thread={active} />{/key}
+          {#each threads.filter(t => t.terminal) as thread (thread.id)}
+            <ClaudeTerminal id={thread.id} project={thread.project.path} visible={thread === active}
+              onexit={() => thread.closed = true} onnew={() => newSession()} />
+          {/each}
+          {#if !active?.terminal}
+            {#if active}
+              {#key active.id}<Conversation thread={active} />{/key}
+            {/if}
+            {#key active?.id ?? draft.agent}
+              <Composer bind:this={composer} thread={active} {project}
+                settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
+                launchers={workspace.launchers} agent={current.agent} bind:value={current.draft}
+                onterminal={workspace.claudeTerminal ? openTerminal : undefined}
+                onsetup={() => show('Agents')}
+                {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
+                oncancel={() => active && api.cancel(active.id)} />
+            {/key}
           {/if}
-          {#key active?.id ?? draft.agent}
-            <Composer bind:this={composer} thread={active} {project}
-              settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
-              available={workspace.available} agent={current.agent} bind:value={current.draft}
-              {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
-              oncancel={() => active && api.cancel(active.id)} />
-          {/key}
         </div>
       {/if}
     </main>
@@ -322,15 +347,7 @@
         </div>
       {/if}
     {:else if panel === 'Agents'}
-      <p>Local · ACP v1</p>
-      <p>Sign in through each agent’s CLI before starting a session. Availability checks the local launcher only.</p>
-      {#each agentIds as id (id)}
-        <div class="agent">
-          <AgentIcon agent={id} size={22} />
-          <div>{agents[id].name}<code>{agents[id].adapter}</code><code>{agents[id].login}</code></div>
-          <small>{workspace.available[id] ? 'Available' : id === 'antigravity' ? 'Install agy' : 'Install Node.js'}</small>
-        </div>
-      {/each}
+      <AgentPanel launchers={workspace.launchers} onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
     {:else if panel === 'Settings'}
       <label class="preference">Default agent
         <select bind:value={defaultAgent} onchange={e => {
@@ -353,7 +370,9 @@
         <div class="shortcut">{name}<kbd>{keys}</kbd></div>
       {/each}
     {:else if panel === 'Close session'}
-      <p>This will stop the agent and remove the conversation from Nimbus.</p>
+      <p>{closing?.terminal
+        ? 'This will close the terminal and stop any work still running in it.'
+        : 'This will stop the agent and remove the conversation from Nimbus.'}</p>
       <div class="actions">
         <button onclick={() => panel = undefined}>Cancel</button>
         <button onclick={closeSession}>Close session</button>
@@ -411,10 +430,8 @@
   .title { color: var(--muted); border-left: 1px solid var(--edge); padding-left: 20px; margin-right: auto; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
-  .agent, .preference, .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
-  .agent { padding: 13px 0 0; border-top: 1px solid var(--edge); }
+  .preference, .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
   small { margin-left: auto; color: var(--muted); white-space: nowrap; }
-  code { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; user-select: text; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
   kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
   select { width: 155px; }

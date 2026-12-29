@@ -1,18 +1,18 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Square } from '@lucide/svelte'
-  import { agentIds, type AgentId, type Configuration, type Project, type Setting, type Settings } from '../../shared/bridge'
+  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Square, Terminal } from '@lucide/svelte'
+  import { agentIds, type AgentId, type Configuration, type Launchers, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import blueHour from './blue-hour.png'
 
   let {
-    thread, project, available, agent, settings, configuring, configure, onagent, value = $bindable(),
-    modifiedEnter, onproject, onsend, oncancel, onnew
+    thread, project, launchers, agent, settings, configuring, configure, onagent, value = $bindable(),
+    modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     thread?: Thread
     project?: Project
-    available: Record<AgentId, boolean>
+    launchers: Launchers
     agent: AgentId
     settings?: Settings
     configuring: boolean
@@ -24,6 +24,8 @@
     onsend: () => void
     oncancel: () => void
     onnew: () => void
+    onsetup: () => void
+    onterminal?: () => void
   } = $props()
 
   let input = $state<HTMLTextAreaElement>()
@@ -34,7 +36,7 @@
     id, active: agent === id, name: agents[id].name
   })))
   let choices = $derived(picker && settings?.[picker])
-  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available[agent])
+  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && !!launchers[agent])
 
   export function focus() {
     picker = undefined
@@ -141,7 +143,7 @@
             <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
               aria-expanded={active ? picker === 'model' : undefined}
               title={active ? 'Choose ' + name + ' model' : name}
-              disabled={active && (thread?.busy || configuring || !available[id])}
+              disabled={active && (thread?.busy || configuring || !launchers[id])}
               onclick={() => {
                 if (active) void toggle('model')
                 else onagent(id)
@@ -154,7 +156,7 @@
             </button>
           {/each}
         </div>
-        {#if available[agent] && (!settings || settings.thought_level)}
+        {#if launchers[agent] && (!settings || settings.thought_level)}
           <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
             disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
             onclick={() => toggle('thought_level')}>
@@ -191,10 +193,20 @@
         </div>
       {/if}
     </div>
-    {#if !available[agent]}
-      <p class="error" role="status">{agents[agent].name} is unavailable. Check Agents for setup instructions.</p>
+    {#if !thread && agent === 'claude'}
+      <div class="terminal">
+        <span>Use your subscription in Claude Code</span>
+        {#if onterminal}
+          <button onclick={onterminal}><Terminal size={15} />Open terminal</button>
+        {:else}
+          <button onclick={onsetup}>Set up CLI</button>
+        {/if}
+      </div>
+    {/if}
+    {#if !launchers[agent]}
+      <p class="error" role="status">{agents[agent].name} is unavailable. <button onclick={onsetup}>Open Agents</button></p>
     {:else if error}
-      <p class="error" role="alert">{error}</p>
+      <p class="error" role="alert">{error} <button onclick={onsetup}>Open Agents</button></p>
     {/if}
   {/if}
 </section>
@@ -315,8 +327,19 @@
   .options :global(svg) { color: #a4e2dc; }
   .options p { color: var(--muted); padding: 8px 12px; }
   .error { font-size: 13px; color: #ffb8a5; padding-top: 12px; }
+  .error button { color: var(--accent); display: inline; }
   .closed { gap: 12px; justify-content: center; color: var(--muted); }
   .closed button { color: var(--accent); }
+  .terminal {
+    color: var(--muted);
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    font-size: 13px;
+    margin-top: 12px;
+  }
+  .terminal button { color: var(--accent); gap: 5px; flex: none; padding: 4px 0; }
+  .terminal button:hover { text-decoration: underline; }
   @media (max-height: 720px) {
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
     .welcome textarea { min-height: 48px; }

@@ -3,6 +3,18 @@ import type { Nimbus, SessionUpdate } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
+  account: (agent, action) => ipcRenderer.invoke('agent:account', agent, action),
+  cancelAccount: agent => ipcRenderer.invoke('agent:cancel', agent),
+  agentDocs: agent => ipcRenderer.invoke('agent:docs', agent),
+  openClaudeTerminal: request => ipcRenderer.invoke('terminal:open', request),
+  writeClaudeTerminal: (id, data) => ipcRenderer.invoke('terminal:write', id, data),
+  resizeClaudeTerminal: (id, size) => ipcRenderer.invoke('terminal:resize', id, size),
+  onClaudeTerminal(id, callback) {
+    const channel = 'terminal:data:' + id
+    const listener = (_event: Electron.IpcRendererEvent, data: string | null) => callback(data)
+    ipcRenderer.on(channel, listener)
+    return () => ipcRenderer.removeListener(channel, listener)
+  },
   openProject: () => ipcRenderer.invoke('project:open'),
   revealProject: (path) => ipcRenderer.invoke('project:reveal', path),
   pickFiles: (project) => ipcRenderer.invoke('project:files', project),
