@@ -325,7 +325,8 @@ test('agent settings diagnose missing dependencies and refresh CLI support witho
     await page.keyboard.press('Escape')
     await expect(message).toHaveValue('Keep this draft')
     await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
-    unlinkSync(executable)
+    // Windows keeps the file locked until the last check of it has exited.
+    await expect(() => unlinkSync(executable)).toPass({ timeout: 5000 })
     await page.keyboard.press('Control+,')
     await settings.getByRole('tab', { name: 'Agents' }).click()
     await expect(agy).toContainText('ACP supported')
