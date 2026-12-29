@@ -31,6 +31,7 @@
   let shortcuts = $derived([
     { name: 'Sessions', keys: [
       ['New session', modifier + ' N'],
+      ['Hand off thread', modifier + ' Shift H'],
       ['Archive session', modifier + ' Shift A'],
       ['Search sessions', modifier + ' K'],
       ['Open project', modifier + ' O'],

@@ -1,10 +1,11 @@
 <script lang="ts">
   import { ArrowDown, ArrowUp, Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
-  import { agents, threadState, type Thread } from './workspace'
+  import { agents, threadParticipants, threadState, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let { thread }: { thread: Thread } = $props()
   let state = $derived(threadState(thread))
+  let participants = $derived(thread.terminal ? [] : threadParticipants(thread))
   let reply = $derived(thread.messages.findLast(m => m.type === 'text' || m.type === 'error'))
   let tool = $derived(thread.messages.findLast(m => m.type === 'tool' || m.type === 'user'))
   let activity = $derived(thread.reviews?.length ? 'Waiting for your response' :
@@ -16,11 +17,22 @@
   <div class="author">
     {#if thread.terminal}
       <Terminal size={15} /> Claude Code terminal
+    {:else if participants.length > 1}
+      {@const from = participants[0]}
+      {@const to = participants[participants.length - 1]}
+      <AgentIcon agent={from} size={14} />
+      <span class="pair truncate">{agents[from].name} → {agents[to].name}</span>
+      <AgentIcon agent={to} size={14} />
     {:else}
       <AgentIcon agent={thread.agent} size={15} /> {agents[thread.agent].name}
     {/if}
-    <span>Preview</span>
+    <span class="label">Preview</span>
   </div>
+  {#if thread.handoff}
+    <div class="lineage truncate" title="Handed off from “{thread.handoff.parentTitle}”">
+      Handed off from “{thread.handoff.parentTitle}”
+    </div>
+  {/if}
   {#if thread.terminal}
     <p>Terminal output stays in the terminal.</p>
   {:else}
@@ -69,7 +81,9 @@
   }
   .author, .activity, .instructions { display: flex; align-items: center; gap: 7px; font-size: 12px; }
   .author { font-size: 13px; font-weight: 550; height: 18px; }
-  .author span, .instructions span { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 450; }
+  .pair { min-width: 0; font-size: 12.5px; }
+  .author .label, .instructions span { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 450; }
+  .lineage { font-size: 11.5px; line-height: 15px; color: var(--muted); margin-top: -4px; }
   p {
     height: 63px;
     line-height: 21px;
