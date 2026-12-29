@@ -1,5 +1,5 @@
 import {
-  meteredAgents, type LimitPool, type LimitWindow, type Limits, type MeteredAgent, type Settings, type Workspace
+  meteredAgents, type AgentId, type LimitPool, type LimitWindow, type Limits, type MeteredAgent, type Settings, type Workspace
 } from '../../shared/bridge'
 import { agents } from './workspace'
 
@@ -139,6 +139,7 @@ export interface Notice {
   reached: boolean
   message: string
   detail: string
+  switchTo?: AgentId
 }
 
 // Speaks up only when the limit behind the next message is low or used up.
@@ -158,6 +159,7 @@ export function limitNotice(agent: MeteredAgent, model: string | undefined, canS
     detail: [
       item.resetsAt && 'Resets ' + resetDay(item.resetsAt) + '.',
       readings[agent].limits?.credits ? 'Credits cover extra use.' : room && agents[other].name + ' has room.'
-    ].filter(Boolean).join(' ')
+    ].filter(Boolean).join(' '),
+    ...(room && { switchTo: other })
   }
 }
