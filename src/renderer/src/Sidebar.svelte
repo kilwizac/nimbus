@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
   import type { MeteredAgent } from '../../shared/bridge'
-  import { threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
+  import { agents, threadParticipants, threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
   import UsageButton from './UsageButton.svelte'
@@ -57,6 +57,10 @@
         {const status = $derived(threadStatusLabel(thread))}
         {const shortcut = $derived(i < 9 ? ' (' + modifier + '+' + (i + 1) + ')' : '')}
         {const name = $derived(thread.title + ' · ' + thread.project.name + (status ? ' · ' + status : ''))}
+        {const participants = $derived(thread.terminal ? [] : threadParticipants(thread))}
+        {const secondary = $derived(participants.length > 1 ? (participants.findLast(a => a !== thread.agent) ?? participants[1]) : undefined)}
+        {const parentAgent = $derived(thread.handoff?.parentAgents[0])}
+        {const fromPrefix = $derived(parentAgent ? 'From ' + agents[parentAgent].name + ' · ' : '')}
         <div class="slot" {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
           <button class={['thread', { current, highlighted: navigation?.thread === thread }]}
             aria-label={name} aria-current={current} title={name + shortcut}
@@ -68,11 +72,16 @@
               {:else}
                 <AgentIcon agent={thread.agent} size={thread.agent === 'codex' ? 20 : 18} />
               {/if}
+              {#if secondary}
+                <span class="co-agent" aria-hidden="true">
+                  <AgentIcon agent={secondary} size={11} />
+                </span>
+              {/if}
             </span>
             {#if peek}
               <span class="details">
                 <span class="truncate">{thread.title}</span>
-                <small class="truncate">{current ? 'Open · ' : ''}{status && state !== 'working' ? status + ' · ' : ''}{thread.project.name}</small>
+                <small class="truncate">{fromPrefix}{current ? 'Open · ' : ''}{status && state !== 'working' ? status + ' · ' : ''}{thread.project.name}</small>
               </span>
               {#if i < 9}<kbd>{i + 1}</kbd>{/if}
             {/if}
@@ -159,6 +168,22 @@
   .slot { height: 52px; }
   .mark { position: relative; width: 40px; height: 40px; flex: none; }
   .mark.ended { opacity: .55; }
+  .co-agent {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: #14161b;
+    border: 1px solid #2c313b;
+  }
+  .current .co-agent { background: #2b3344; border-color: #3d475c; }
+  .peek .current .co-agent { background: #272b34; }
+  .highlighted .co-agent { background: #242c40; }
   .working::after, .stopping::after, .waiting::after, .problem::after, .ready::after {
     content: '';
     position: absolute;

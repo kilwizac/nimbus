@@ -1,22 +1,27 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    Archive, ArchiveRestore, BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
-    GitPullRequest, LoaderCircle, PanelLeft, Plus, X
+    Archive, ArchiveRestore, ArrowRightFromLine, BookOpen, Bug, Check, Copy, Folder, FolderOpen,
+    FolderPlus, GitBranch, GitPullRequest, Layers, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
   import {
     agentIds, chatAvailable,
-    type AgentId, type Configuration, type MeteredAgent, type PromptOutcome, type Workspace
+    type AgentId, type Configuration, type ContextMode, type HandoffCapsule, type MeteredAgent,
+    type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
-    agents, append, canArchive, errorText, highestAttention, isRunning, isSettledForArchive,
-    threadState, threadStatusLabel, type Draft, type Thread, type ThreadNavigation
+    activeSession, agents, append, canArchive, ensureSessions, errorText, findThreadBySession,
+    formatCapsuleMarkdown, highestAttention, isRunning, isSettledForArchive, needsContextBridge,
+    summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
+    threadStatusLabel, type Draft, type Thread, type ThreadNavigation
   } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
+  import BlackboardPanel from './BlackboardPanel.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
+  import HandoffDialog, { type HandoffConfirmOptions } from './HandoffDialog.svelte'
   import ProjectPicker from './ProjectPicker.svelte'
   import { preferences, setPreference } from './preferences.svelte'
   import ReviewCard from './ReviewCard.svelte'
@@ -26,7 +31,7 @@
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session'
+  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session' | 'Hand off'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -66,6 +71,8 @@
   let draftProject = ''
   let checkingClis = $state(false)
   const preloaded = new Set<string>()
+  const pendingHandoffContexts = new Map<string, PromptContextPayload>()
+  let handoffToken = 0
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
@@ -77,10 +84,39 @@
   let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
   let usageOpen = $state(false)
+  let blackboardOpen = $state(false)
+  let handoffSource = $state<Thread>()
+  let handoffFromMessageId = $state<string>()
+  let handoffCapsule = $state<HandoffCapsule>()
+  let handoffLoading = $state(false)
+  let handoffError = $state('')
+  let worktreeBusy = $state(false)
+  let worktreeMessage = $state<{ text: string; tone: 'ok' | 'warn' }>()
   // The model each agent would use next: the open session's, or the newest one that has started.
   let models = $derived({ codex: modelFor('codex'), antigravity: modelFor('antigravity') })
+  let otherAvailableAgents = $derived(
+    workspace ? agentIds.filter(a => a !== current.agent && chatAvailable(workspace!.launchers[a])) : []
+  )
   let notice = $derived(current.agent === 'claude' ? undefined
-    : limitNotice(current.agent, selectedModel(current.settings), !active))
+    : limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents.length > 0))
+  let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
+  let showContextBridge = $derived(!!active && !active.terminal && needsContextBridge(active, active.agent))
+  let attachableThreads = $derived(
+    threads
+      .filter(t => !t.terminal && t !== active && !active?.attachedThreads?.some(a => a.threadId === t.id))
+      .map(t => ({ id: t.id, title: t.title, agents: threadParticipants(t), project: t.project.name }))
+  )
+  let reviewOtherAgents = $derived.by(() => {
+    const rev = active?.reviews?.[0]
+    if (!workspace || !active || !rev) return []
+    const requester = rev.agent ?? active.agent
+    return agentIds.filter(a => a !== requester && chatAvailable(workspace!.launchers[a]))
+  })
+  let handoffRecommendedAgent = $derived.by(() => {
+    if (!workspace || !handoffSource || handoffSource.terminal || handoffSource.agent === 'claude') return undefined
+    const n = limitNotice(handoffSource.agent, selectedModel(handoffSource.settings), true)
+    return n?.switchTo && chatAvailable(workspace.launchers[n.switchTo]) ? n.switchTo : undefined
+  })
 
   $effect(() => {
     if (workspace) void api.setBadge(waiting).catch(() => {})
@@ -168,12 +204,13 @@
     })
     const stopLimitUpdates = api.onLimits(applyLimits)
     const stopUpdates = api.onUpdate((id, update) => {
-      const thread = threads.find(item => item.id === id)
-      if (thread) {
+      const matched = findThreadBySession(threads, id)
+      if (matched) {
+        const { thread, agent, sessionId } = matched
         const hadReviews = (thread.reviews?.length ?? 0) > 0
-        append(thread, update)
+        append(thread, update, { agent, sessionId })
         if (update.type === 'review') {
-          if (!update.refreshed && !hadReviews) notify(thread, 'needs your input', 'attention')
+          if (!update.refreshed && !hadReviews) notify(thread, 'needs your input', 'attention', agent)
         } else if (update.type === 'dismiss') {
           if (!thread.reviews?.length) void api.dismissNotification(thread.id).catch(() => {})
         } else if (!thread.busy && !thread.archived && (update.type === 'error' || update.type === 'closed')) {
@@ -184,7 +221,7 @@
       const slot = agentIds.find(agent => drafts[agent].id === id)
       if (!slot) return
       if (update.type === 'closed') resetDraft(slot, slot === draftAgent ? drafts[slot].draft : '')
-      else append(drafts[slot], update)
+      else append(drafts[slot], update, { agent: slot, sessionId: id })
     })
     return () => {
       unmounted = true
@@ -198,10 +235,10 @@
   })
 
   // The main process skips notifications while the window has focus.
-  function notify(thread: Thread, event: string, level: 'attention' | 'completion') {
+  function notify(thread: Thread, event: string, level: 'attention' | 'completion', speaker: AgentId = thread.agent) {
     if (preferences.notifications === 'off') return
     if (level === 'completion' && preferences.notifications !== 'all') return
-    const subject = thread.terminal ? 'Claude Code terminal' : agents[thread.agent].name
+    const subject = thread.terminal ? 'Claude Code terminal' : agents[speaker].name
     api.notify({ id: thread.id, title: subject + ' ' + event, body: thread.title })
       .catch(e => error = errorText(e))
   }
@@ -253,8 +290,18 @@
     else undoArchive = { ...undoArchive, threads: remaining }
   }
 
+  function clearHandoff() {
+    handoffToken++
+    handoffSource = undefined
+    handoffFromMessageId = undefined
+    handoffCapsule = undefined
+    handoffLoading = false
+    handoffError = ''
+  }
+
   function show(name: Panel, agent?: AgentId) {
     navigation = undefined
+    if (name !== 'Hand off') clearHandoff()
     panel = name
     setupAgent = agent
     query = ''
@@ -302,11 +349,106 @@
     tick().then(() => composer?.focus())
   }
 
+  function switchThreadAgent(agent: AgentId, preferredMode?: ContextMode) {
+    if (!active || active.terminal || active.busy) return
+    if (agent === active.agent && !preferredMode) return
+    const prevAgent = active.agent
+    const sessions = ensureSessions(active)
+    let session = sessions[agent]
+    if (!session) {
+      session = {
+        sessionId: crypto.randomUUID(),
+        agent,
+        role: preferredMode === 'cold-read' ? 'cold-read' : 'driver',
+        busy: false,
+        closed: false,
+        lastSeenTurnIndex: 0
+      }
+      sessions[agent] = session
+    } else if (preferredMode === 'relay' && session.role === 'cold-read') {
+      session.role = 'driver'
+    } else if (preferredMode === 'cold-read' && session.lastSeenTurnIndex === 0) {
+      session.role = 'cold-read'
+    }
+    const existing = active.participants ?? [prevAgent]
+    if (!existing.includes(agent)) active.participants = [...existing, agent]
+    active.agent = agent
+    active.settings = session.settings
+    active.commands = session.commands
+    active.usage = session.usage
+    active.configuring = session.configuring
+    active.preloading = session.preloading
+    active.busy = session.busy
+    active.stopping = session.stopping
+    active.closed = session.closed
+    active.outcome = session.outcome
+    if (preferredMode) active.pendingContextMode = preferredMode
+    else if (needsContextBridge(active, agent) && !active.pendingContextMode) active.pendingContextMode = 'relay'
+    if (!session.settings && !session.configuring && !session.preloading && !session.closed && workspace && chatAvailable(workspace.launchers[agent])) {
+      const targetThread = active
+      const targetSession = session
+      targetSession.preloading = true
+      targetThread.preloading = true
+      void api.preload({
+        id: targetSession.sessionId, agent, project: targetThread.project.path,
+        threadId: targetThread.id, readOnly: targetSession.role === 'cold-read'
+      }).then(settings => {
+        if (settings) {
+          targetSession.settings = settings
+          if (targetThread.agent === agent) targetThread.settings = settings
+        }
+      }).catch(() => {}).finally(() => {
+        targetSession.preloading = false
+        if (targetThread.agent === agent) targetThread.preloading = false
+      })
+    }
+    tick().then(() => composer?.focus())
+  }
+
+  function promoteMessage(agent: AgentId, messageId: string) {
+    if (!active || active.terminal) return
+    const msg = active.messages.find(m => m.id === messageId)
+    if (msg) msg.promoted = true
+    switchThreadAgent(agent, 'relay')
+  }
+
+  function attachThread(threadId: string) {
+    if (!active || active.terminal) return
+    const source = threads.find(t => t.id === threadId && !t.terminal && t !== active)
+    if (!source) return
+    const existing = active.attachedThreads ?? []
+    if (existing.some(a => a.threadId === source.id)) return
+    active.attachedThreads = [...existing, summarizeThreadForAttachment(source)]
+  }
+
+  function detachThread(threadId: string) {
+    if (!active?.attachedThreads) return
+    active.attachedThreads = active.attachedThreads.filter(a => a.threadId !== threadId)
+  }
+
   async function configure(change?: Configuration['change']) {
     if (!project || current.configuring || active?.busy) return
-    const target = current
-    if (change && !active) target.customized = true
-    if (!active) draftProject = project.path
+    if (active) {
+      const target = active
+      const session = activeSession(target)
+      session.configuring = true
+      target.configuring = true
+      try {
+        const settings = await api.configure({
+          id: session.sessionId, agent: session.agent, project: project.path,
+          threadId: target.id, readOnly: session.role === 'cold-read' ? true : undefined, change
+        })
+        session.settings = settings
+        if (target.agent === session.agent) target.settings = settings
+      } finally {
+        session.configuring = false
+        if (target.agent === session.agent) target.configuring = false
+      }
+      return
+    }
+    const target = draft
+    if (change) target.customized = true
+    draftProject = project.path
     target.configuring = true
     try {
       target.settings = await api.configure({
@@ -319,6 +461,7 @@
 
   function newSession(nextPath?: string) {
     navigation = undefined
+    worktreeMessage = undefined
     if (nextPath && nextPath !== path) {
       path = nextPath
       resetAllDrafts(false)
@@ -341,6 +484,7 @@
   function select(thread: Thread) {
     navigation = undefined
     panel = undefined
+    worktreeMessage = undefined
     active = thread
     settleAttention(thread)
     if (!draft.draft) path = thread.project.path
@@ -390,7 +534,9 @@
       thread.archived = true
       thread.archivedAt = Date.now()
       thread.attention = undefined
-      void api.parkSession(thread.id).catch(() => {})
+      for (const sid of threadSessionIds(thread)) {
+        void api.parkSession(sid).catch(() => {})
+      }
     }
     if (active && targets.includes(active)) newSession()
     showUndo(targets)
@@ -417,12 +563,286 @@
 
   function cancelThread(thread: Thread) {
     if (!thread.busy || thread.stopping) return
+    const session = activeSession(thread)
+    session.stopping = true
     thread.stopping = true
     thread.attention = undefined
     void api.dismissNotification(thread.id).catch(() => {})
-    void api.cancel(thread.id)
+    void api.cancel(session.sessionId)
   }
 
+  function fallbackMessagesFor(thread: Thread) {
+    if (thread.terminal) return []
+    return thread.messages
+      .filter(m => m.type !== 'thought' && m.type !== 'divider')
+      .map(m => ({
+        id: m.id,
+        type: m.type as 'user' | 'text' | 'error' | 'status' | 'tool' | 'plan',
+        agent: m.agent ?? thread.agent,
+        text: m.text,
+        toolStatus: m.tool?.status,
+        locations: m.tool?.locations?.map(l => l.path).filter(Boolean)
+      }))
+  }
+
+  async function openHandoff(fromMessageId?: string) {
+    if (!active || active.busy || !workspace) return
+    const source = active
+    const token = ++handoffToken
+    navigation = undefined
+    handoffSource = source
+    handoffFromMessageId = fromMessageId
+    handoffCapsule = undefined
+    handoffError = ''
+    handoffLoading = true
+    panel = 'Hand off'
+    try {
+      const capsule = await api.prepareHandoff({
+        threadId: source.id,
+        project: source.project.path,
+        sourceSessionIds: source.terminal ? [] : threadSessionIds(source),
+        sourceTitle: source.title,
+        sourceAgents: source.terminal ? ['claude'] : threadParticipants(source),
+        fromMessageId,
+        fallbackMessages: fallbackMessagesFor(source)
+      })
+      if (token !== handoffToken) return
+      handoffCapsule = capsule
+    } catch (e) {
+      if (token !== handoffToken) return
+      handoffError = errorText(e)
+    } finally {
+      if (token === handoffToken) handoffLoading = false
+    }
+  }
+
+  async function executeHandoff(options: HandoffConfirmOptions) {
+    if (!handoffSource || !handoffCapsule || !workspace) return
+    const source = handoffSource
+    const capsule = handoffCapsule
+    const fromMessageId = handoffFromMessageId
+    const parentAgents = source.terminal ? (['claude'] as AgentId[]) : threadParticipants(source)
+    clearHandoff()
+    panel = undefined
+
+    const goalText = options.goal.trim()
+    const effectiveCapsule: HandoffCapsule = { ...capsule, objective: goalText || capsule.objective }
+
+    if (options.target === 'claude-terminal') {
+      const markdown = formatCapsuleMarkdown(
+        effectiveCapsule, options.selectedDecisions, options.selectedNegativeSpace, options.includeGit
+      )
+      try {
+        await api.copyText(markdown)
+      } catch (e) {
+        error = 'Couldn’t copy handoff brief. ' + errorText(e)
+      }
+      if (options.archiveSource && canArchive(source)) archiveThreads([source])
+      const existing = threads.find(t => t.terminal && !t.closed && t.project.path === source.project.path)
+      if (existing) {
+        existing.terminalBanner = 'Handoff brief copied — paste into Claude Code'
+        select(existing)
+        return
+      }
+      terminalCount++
+      const term: Thread = {
+        id: crypto.randomUUID(),
+        project: source.project,
+        agent: 'claude',
+        terminal: true,
+        title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
+        messages: [],
+        busy: false,
+        closed: false,
+        draft: '',
+        terminalBanner: 'Handoff brief copied — paste into Claude Code',
+        handoff: {
+          parentThreadId: source.id,
+          parentTitle: source.title,
+          parentAgents,
+          mode: 'capsule',
+          fromMessageId
+        }
+      }
+      threads.unshift(term)
+      select(term)
+      return
+    }
+
+    const targetAgent = options.target
+    let targetProject = source.project
+    let worktree: WorktreeInfo | undefined
+    if (options.isolateWorktree && capsule.git.isRepo) {
+      try {
+        worktree = await api.createWorktree(source.project.path, goalText || source.title)
+        targetProject = { name: source.project.name, path: worktree.path }
+      } catch (e) {
+        error = 'Couldn’t create Git worktree. ' + errorText(e)
+        return
+      }
+    }
+
+    const newThreadId = crypto.randomUUID()
+    let modeToUse = options.mode
+
+    if (modeToUse === 'fork' && targetAgent === source.agent && !source.terminal) {
+      try {
+        const res = await api.forkSession({
+          sourceSessionId: activeSession(source).sessionId,
+          newSessionId: newThreadId,
+          agent: targetAgent,
+          project: targetProject.path,
+          threadId: newThreadId
+        })
+        if (res.forked) {
+          const forked: Thread = {
+            id: newThreadId,
+            project: targetProject,
+            agent: targetAgent,
+            settings: res.settings,
+            title: (goalText || source.title).slice(0, 90),
+            messages: [],
+            busy: false,
+            closed: false,
+            draft: goalText,
+            participants: [targetAgent],
+            handoff: {
+              parentThreadId: source.id,
+              parentTitle: source.title,
+              parentAgents,
+              mode: 'fork',
+              fromMessageId,
+              worktree
+            }
+          }
+          ensureSessions(forked)
+          append(forked, {
+            type: 'divider',
+            text: `Forked from “${source.title}”`,
+            agent: targetAgent
+          }, { agent: targetAgent, sessionId: newThreadId })
+          threads.unshift(forked)
+          if (options.archiveSource && canArchive(source)) archiveThreads([source])
+          select(forked)
+          if (options.sendNow && goalText) await send()
+          return
+        }
+        error = 'Native fork unavailable — started a handoff capsule instead.' + (res.reason ? ' ' + res.reason : '')
+        modeToUse = 'capsule'
+      } catch (e) {
+        error = 'Native fork failed — started a handoff capsule instead. ' + errorText(e)
+        modeToUse = 'capsule'
+      }
+    }
+
+    const contextMode: ContextMode = modeToUse === 'cold-read' ? 'cold-read' : 'relay'
+    const selectedDecisions = contextMode === 'cold-read' ? [] : options.selectedDecisions
+    const decisionTexts = contextMode === 'cold-read'
+      ? undefined
+      : capsule.decisions.filter(d => selectedDecisions.includes(d.id)).map(d => d.summary)
+    const negativeTexts = capsule.negativeSpace
+      .filter(n => options.selectedNegativeSpace.includes(n.id))
+      .map(n => n.summary)
+    const context: PromptContextPayload = {
+      mode: contextMode,
+      summary: formatCapsuleMarkdown(effectiveCapsule, selectedDecisions, options.selectedNegativeSpace, options.includeGit),
+      git: options.includeGit ? capsule.git : undefined,
+      decisions: decisionTexts,
+      negativeSpace: negativeTexts,
+      readOnly: contextMode === 'cold-read' ? true : undefined
+    }
+
+    const detailParts: string[] = []
+    if (options.includeGit && capsule.git.isRepo) {
+      detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
+    }
+    if (decisionTexts?.length) detailParts.push(`Decisions: ${decisionTexts.join('; ')}`)
+    if (negativeTexts.length) detailParts.push(`Negative space: ${negativeTexts.join('; ')}`)
+
+    const handedOff: Thread = {
+      id: newThreadId,
+      project: targetProject,
+      agent: targetAgent,
+      title: (goalText || source.title).slice(0, 90),
+      messages: [],
+      busy: false,
+      closed: false,
+      draft: goalText,
+      participants: [targetAgent],
+      pendingContextMode: contextMode,
+      handoff: {
+        parentThreadId: source.id,
+        parentTitle: source.title,
+        parentAgents,
+        mode: modeToUse,
+        fromMessageId,
+        worktree
+      }
+    }
+    const sessions = ensureSessions(handedOff)
+    if (contextMode === 'cold-read' && sessions[targetAgent]) {
+      sessions[targetAgent]!.role = 'cold-read'
+    }
+    append(handedOff, {
+      type: 'divider',
+      text: `Handed off from “${source.title}” · ${contextMode === 'cold-read' ? 'Cold read (read-only)' : 'Capsule'}`,
+      agent: targetAgent,
+      contextMode,
+      contextDetail: detailParts.join('\n') || undefined
+    }, { agent: targetAgent, sessionId: newThreadId })
+
+    pendingHandoffContexts.set(newThreadId, context)
+    threads.unshift(handedOff)
+    if (options.archiveSource && canArchive(source)) archiveThreads([source])
+    select(handedOff)
+    if (options.sendNow && goalText) await send()
+  }
+
+  async function applyActiveWorktree() {
+    const wt = active?.handoff?.worktree
+    if (!wt || worktreeBusy) return
+    worktreeBusy = true
+    worktreeMessage = undefined
+    try {
+      const res = await api.applyWorktree(wt.path)
+      worktreeMessage = { text: res.message || (res.applied ? 'Applied to project.' : 'Could not apply changes.'), tone: res.applied ? 'ok' : 'warn' }
+    } catch (e) {
+      worktreeMessage = { text: errorText(e), tone: 'warn' }
+    } finally {
+      worktreeBusy = false
+    }
+  }
+
+  async function discardActiveWorktree() {
+    const thread = active
+    const wt = thread?.handoff?.worktree
+    if (!thread || !wt || worktreeBusy) return
+    worktreeBusy = true
+    worktreeMessage = undefined
+    try {
+      await api.discardWorktree(wt.path)
+      const parentProj = workspace?.projects.find(p => p.path === wt.parentProject)
+      thread.project = parentProj ?? { name: thread.project.name, path: wt.parentProject }
+      if (thread.handoff) thread.handoff.worktree = undefined
+    } catch (e) {
+      worktreeMessage = { text: errorText(e), tone: 'warn' }
+    } finally {
+      worktreeBusy = false
+    }
+  }
+
+  function matchesSearch(thread: Thread, raw: string) {
+    const q = raw.trim().toLowerCase()
+    if (!q) return true
+    if (thread.title.toLowerCase().includes(q)) return true
+    if (thread.project.name.toLowerCase().includes(q)) return true
+    if (thread.terminal) return false
+    if (threadParticipants(thread).some(a => agents[a].name.toLowerCase().includes(q) || a.includes(q))) return true
+    return thread.messages.some(m =>
+      m.text.toLowerCase().includes(q) ||
+      (m.tool?.locations?.some(l => l.path.toLowerCase().includes(q)) ?? false)
+    )
+  }
   function terminalAttention(thread: Thread) {
     if (thread.closed || (active === thread && windowFocused)) return
     const first = thread.attention !== 'terminal'
@@ -462,10 +882,13 @@
     if (!active) {
       const promoted = drafts[draftAgent]
       forgetPreload(promoted.id)
-      threads.unshift({
+      const created: Thread = {
         id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage,
-        title: text.split('\n')[0].slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: ''
-      })
+        title: text.split('\n')[0].slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
+        participants: [promoted.agent]
+      }
+      ensureSessions(created)
+      threads.unshift(created)
       active = threads[0]
       tick().then(() => composer?.focus())
       drafts[promoted.agent] = makeDraft(promoted.agent)
@@ -478,45 +901,152 @@
       thread.archivedAt = undefined
       clearUndoFor(thread.id)
     }
+    const session = activeSession(thread)
+    if (session.closed) return
+    const usedSessionId = session.sessionId
+    const usedAgent = session.agent
+    const prebuiltContext = pendingHandoffContexts.get(thread.id)
+    const bridgeNeeded = !prebuiltContext && needsContextBridge(thread, usedAgent)
+    const attached = thread.attachedThreads ?? []
+    const contextMode: ContextMode = thread.pendingContextMode ?? (session.role === 'cold-read' ? 'cold-read' : 'relay')
+
     thread.draft = ''
     thread.busy = true
     thread.stopping = false
     thread.attention = undefined
     thread.outcome = undefined
+    session.busy = true
+    session.stopping = false
+    session.outcome = undefined
     void api.dismissNotification(thread.id).catch(() => {})
-    append(thread, { type: 'user', text })
+
+    let context: PromptContextPayload | undefined
+    if (prebuiltContext) {
+      pendingHandoffContexts.delete(thread.id)
+      context = attached.length
+        ? {
+            ...prebuiltContext,
+            attachedThreads: attached.map(a => ({ title: a.title, agents: a.agents, summary: a.summary, touchedFiles: a.touchedFiles }))
+          }
+        : prebuiltContext
+    } else if (bridgeNeeded || attached.length) {
+      const attachedPayload = attached.length
+        ? attached.map(a => ({ title: a.title, agents: a.agents, summary: a.summary, touchedFiles: a.touchedFiles }))
+        : undefined
+      if (bridgeNeeded) {
+        let capsule: HandoffCapsule | undefined
+        try {
+          capsule = await api.prepareHandoff({
+            threadId: thread.id,
+            project: thread.project.path,
+            sourceSessionIds: threadSessionIds(thread).filter(sid => sid !== usedSessionId),
+            sourceTitle: thread.title,
+            sourceAgents: threadParticipants(thread).filter(a => a !== usedAgent),
+            targetAgent: usedAgent,
+            fallbackMessages: fallbackMessagesFor(thread)
+          })
+        } catch {
+          // Proceed with client-side context if prepareHandoff fails.
+        }
+        const decisions = contextMode === 'cold-read' ? undefined : capsule?.decisions.map(d => d.summary)
+        const negativeSpace = capsule?.negativeSpace.map(n => n.summary)
+        const transcript = contextMode === 'full'
+          ? thread.messages
+              .filter(m => m.type === 'user' || m.type === 'text')
+              .slice(-24)
+              .map(m => ({ role: (m.type === 'user' ? 'user' : 'assistant') as 'user' | 'assistant', agent: m.agent, text: m.text }))
+          : undefined
+        context = {
+          mode: contextMode,
+          summary: capsule ? formatCapsuleMarkdown(capsule, contextMode === 'cold-read' ? [] : capsule.decisions.map(d => d.id), capsule.negativeSpace.map(n => n.id), capsule.git.isRepo) : undefined,
+          git: capsule?.git.isRepo ? capsule.git : undefined,
+          decisions,
+          negativeSpace,
+          transcript,
+          attachedThreads: attachedPayload,
+          readOnly: contextMode === 'cold-read' ? true : undefined
+        }
+        const detailParts: string[] = []
+        if (capsule?.git.isRepo) detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
+        if (decisions?.length) detailParts.push(`Decisions: ${decisions.join('; ')}`)
+        if (negativeSpace?.length) detailParts.push(`Negative space: ${negativeSpace.join('; ')}`)
+        if (attached.length) detailParts.push(`Attached: ${attached.map(a => a.title).join(', ')}`)
+        append(thread, {
+          type: 'divider',
+          text: `${agents[usedAgent].name} joined · ${contextMode === 'cold-read' ? 'Cold read (read-only)' : contextMode === 'full' ? 'Full context' : 'Relay'}`,
+          agent: usedAgent,
+          contextMode,
+          contextDetail: detailParts.join('\n') || undefined
+        }, { agent: usedAgent, sessionId: usedSessionId })
+      } else {
+        context = { mode: contextMode, attachedThreads: attachedPayload }
+        append(thread, {
+          type: 'divider',
+          text: `Attached ${attached.map(a => a.title).join(', ')}`,
+          agent: usedAgent,
+          contextDetail: attached.map(a => `${a.title}: ${a.summary}`).join('\n')
+        }, { agent: usedAgent, sessionId: usedSessionId })
+      }
+    }
+
+    thread.pendingContextMode = undefined
+    thread.attachedThreads = undefined
+    append(thread, { type: 'user', text }, { agent: usedAgent, sessionId: usedSessionId })
     try {
-      const raw = await api.prompt({ id: thread.id, project: thread.project.path, agent: thread.agent, text })
-      const outcome: PromptOutcome = raw ?? (thread.stopping ? 'stopped' : 'completed')
-      thread.outcome = outcome
-      if (outcome === 'unsent' && !thread.draft) thread.draft = text
+      const request = (context || usedSessionId !== thread.id || session.role === 'cold-read')
+        ? {
+            id: usedSessionId, project: thread.project.path, agent: usedAgent, text,
+            threadId: thread.id, readOnly: session.role === 'cold-read' ? true : undefined, context
+          }
+        : { id: usedSessionId, project: thread.project.path, agent: usedAgent, text }
+      const raw = await api.prompt(request)
+      const outcome: PromptOutcome = raw ?? (session.stopping ? 'stopped' : 'completed')
+      session.outcome = outcome
+      if (thread.agent === usedAgent) thread.outcome = outcome
+      if (outcome === 'unsent') {
+        if (!thread.draft) thread.draft = text
+        if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
+      } else {
+        session.lastSeenTurnIndex = thread.messages.filter(m => m.type === 'user').length
+      }
       const viewing = active === thread && windowFocused
       if (outcome === 'stopped') {
         void api.dismissNotification(thread.id).catch(() => {})
       } else if (outcome === 'completed') {
         if (!viewing) thread.attention = 'ready'
-        notify(thread, 'is finished', 'completion')
+        notify(thread, 'is finished', 'completion', usedAgent)
       } else if (outcome === 'incomplete') {
         if (!viewing) thread.attention = 'problem'
-        notify(thread, 'stopped early', 'attention')
+        notify(thread, 'stopped early', 'attention', usedAgent)
       } else {
         if (!viewing) thread.attention = 'problem'
-        notify(thread, outcome === 'unsent' ? 'couldn’t start' : 'ran into a problem', 'attention')
+        notify(thread, outcome === 'unsent' ? 'couldn’t start' : 'ran into a problem', 'attention', usedAgent)
       }
     } catch (e) {
-      append(thread, { type: 'error', text: errorText(e) })
-      thread.outcome = 'failed'
+      append(thread, { type: 'error', text: errorText(e) }, { agent: usedAgent, sessionId: usedSessionId })
+      session.outcome = 'failed'
+      if (thread.agent === usedAgent) thread.outcome = 'failed'
       if (active !== thread || !windowFocused) thread.attention = 'problem'
-      notify(thread, 'ran into a problem', 'attention')
+      notify(thread, 'ran into a problem', 'attention', usedAgent)
       if (!thread.draft) thread.draft = text
+      if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
     } finally {
-      thread.busy = false
-      thread.stopping = false
+      session.busy = false
+      session.stopping = false
+      if (thread.agent === usedAgent) {
+        thread.busy = false
+        thread.stopping = false
+      }
     }
   }
 
-  async function closeSession({ id }: Thread) {
-    await api.closeSession(id)
+  async function closeSession(thread: Thread) {
+    const { id } = thread
+    pendingHandoffContexts.delete(id)
+    await Promise.allSettled(threadSessionIds(thread).map(sid => api.closeSession(sid)))
+    if (thread.handoff?.worktree) {
+      void api.discardWorktree(thread.handoff.worktree.path).catch(() => {})
+    }
     clearUndoFor(id)
     threads = threads.filter(t => t.id !== id)
     if (active?.id === id) newSession()
@@ -572,12 +1102,16 @@
     if (!workspace || event.isComposing) return
     if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
-    // Esc closes the usage panel first. It shouldn't also stop the agent.
-    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen) cancelThread(active)
+    // Esc closes the usage or blackboard panel first. It shouldn't also stop the agent.
+    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen && !blackboardOpen) cancelThread(active)
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return
     if (event.shiftKey) {
-      if (event.key.toLowerCase() === 'a' && active && canArchive(active)) {
+      const lower = event.key.toLowerCase()
+      if (lower === 'a' && active && canArchive(active)) {
         archiveThreads([active])
+        event.preventDefault()
+      } else if (lower === 'h' && active && !active.busy) {
+        void openHandoff()
         event.preventDefault()
       }
       return
@@ -635,6 +1169,14 @@
           {/if}
           <button class="icon" title={revealLabel} aria-label={revealLabel}
             onclick={() => active && reveal(active.project.path)}><FolderOpen size={18} /></button>
+          <button class="icon" aria-label="Hand off session"
+            title={`Hand off session (${modifier}+Shift+H)`}
+            disabled={active.busy}
+            onclick={() => active && openHandoff()}><ArrowRightFromLine size={17} /></button>
+          {#if activeParticipants.length > 1}
+            <button class="icon" aria-label="Blackboard" title="Thread blackboard"
+              popovertarget="blackboard"><Layers size={17} /></button>
+          {/if}
           {#if !active.terminal}
             {#if active.archived}
               <button class="icon" title="Unarchive session" aria-label="Unarchive session"
@@ -649,6 +1191,22 @@
           <button class="icon" title={active.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
+        {#if active.handoff?.worktree}
+          {@const wt = active.handoff.worktree}
+          <div class="worktree-bar" role="region" aria-label="Isolated worktree">
+            <GitBranch size={13} />
+            <span class="wt-branch truncate" title={wt.path}>{wt.branch}</span>
+            {#if worktreeMessage}
+              <span class={['wt-msg', worktreeMessage.tone]} role="status">{worktreeMessage.text}</span>
+            {/if}
+            <button class="wt-action apply" disabled={worktreeBusy} onclick={applyActiveWorktree}>
+              Apply to project
+            </button>
+            <button class="wt-action discard" disabled={worktreeBusy} onclick={discardActiveWorktree}>
+              Discard worktree
+            </button>
+          </div>
+        {/if}
       {/if}
 
       {#if error}
@@ -669,6 +1227,15 @@
 
       {#if workspace}
         <div class="stage">
+          {#if active?.terminal && active.terminalBanner}
+            <div class="terminal-banner" role="status">
+              <Copy size={13} />
+              <span>{active.terminalBanner}</span>
+              <button class="icon" aria-label="Dismiss" onclick={() => { if (active) active.terminalBanner = undefined }}>
+                <X size={14} />
+              </button>
+            </div>
+          {/if}
           {#each threads.filter(t => t.terminal) as thread (thread.id)}
             <ClaudeTerminal id={thread.id} project={thread.project.path} visible={thread === active}
               onattention={() => terminalAttention(thread)}
@@ -676,10 +1243,12 @@
           {/each}
           {#if !active?.terminal}
             {#if active}
-              {#key active.id}<Conversation thread={active} />{/key}
+              {#key active.id}
+                <Conversation thread={active} onbranch={id => openHandoff(id)} onpromote={promoteMessage} />
+              {/key}
               {#if active.reviews?.length}
                 {#key active.reviews[0].id}
-                  <ReviewCard thread={active} request={active.reviews[0]} />
+                  <ReviewCard thread={active} request={active.reviews[0]} otherAgents={reviewOtherAgents} />
                 {/key}
               {/if}
             {:else if draft.notices?.length}
@@ -688,8 +1257,19 @@
               </div>
             {/if}
             <Composer bind:this={composer} id={current.id} thread={active} {project}
-              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading} {configure} onagent={switchAgent}
+              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
+              {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
+              contextMode={active ? (active.pendingContextMode ?? 'relay') : undefined}
+              oncontextmode={active ? (mode => { if (active) active.pendingContextMode = mode }) : undefined}
+              {showContextBridge}
+              attachedThreads={active?.attachedThreads}
+              onattach={attachThread}
+              ondetach={detachThread}
+              attachableThreads={active ? attachableThreads : []}
+              onhandoff={active && !active.busy ? () => openHandoff() : undefined}
+              oncontinuewith={active ? (agent => switchThreadAgent(agent, 'relay')) : undefined}
+              otherAvailableAgents={active ? otherAvailableAgents : undefined}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
               modifiedEnter={preferences.modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
@@ -706,6 +1286,10 @@
     onsetup={agent => show('Settings', agent)} onterminal={showTerminal} />
 {/if}
 
+{#if active && !active.terminal && activeParticipants.length > 1}
+  <BlackboardPanel thread={active} onswitch={agent => switchThreadAgent(agent)} onopen={open => blackboardOpen = open} />
+{/if}
+
 {#snippet sessionRow(thread: Thread)}
   {const state = $derived(threadState(thread))}
   {const status = $derived(threadStatusLabel(thread))}
@@ -718,6 +1302,9 @@
         <span class="tag">Archived</span>
       {:else if status && status !== 'Running'}
         <span class={['tag', state]}>{status}</span>
+      {/if}
+      {#if panel === 'Projects' && thread.handoff}
+        <span class="lineage truncate" title="Handed off from “{thread.handoff.parentTitle}”">↩ From {thread.handoff.parentTitle}</span>
       {/if}
       {#if panel !== 'Projects'}<small class="truncate">{thread.project.name}</small>{/if}
     </button>
@@ -736,8 +1323,8 @@
 {/snippet}
 
 {#if panel && workspace}
-  <Dialog title={panel} onclose={() => panel = undefined}
-    --dialog-width={panel === 'Settings' ? '760px' : undefined}>
+  <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
+    --dialog-width={panel === 'Settings' ? '760px' : panel === 'Hand off' ? '640px' : undefined}>
     {#if panel === 'Projects'}
       <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
       {#each workspace.projects as item (item.path)}
@@ -786,7 +1373,7 @@
             </details>
           {/if}
         {:else}
-          {#each [...activeThreads, ...archivedThreads].filter(t => !query || t.messages.some(m => m.text.toLowerCase().includes(query.toLowerCase()))) as thread (thread.id)}
+          {#each [...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)) as thread (thread.id)}
             {@render sessionRow(thread)}
           {:else}
             <p>{threads.length ? 'No matching sessions.' : 'Your sessions will appear here after you send a message.'}</p>
@@ -823,6 +1410,13 @@
           }
         }}
         onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
+    {:else if panel === 'Hand off' && handoffSource}
+      <HandoffDialog {workspace} thread={handoffSource} capsule={handoffCapsule}
+        loading={handoffLoading} error={handoffError}
+        recommendedAgent={handoffRecommendedAgent}
+        canArchiveSource={canArchive(handoffSource)}
+        onconfirm={executeHandoff}
+        oncancel={() => { clearHandoff(); panel = undefined }} />
     {:else if panel === 'Close session'}
       <p>{closing?.terminal
         ? 'This will close the terminal and stop any work still running in it.'
@@ -881,6 +1475,60 @@
   .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
   .session-bar .icon:disabled { opacity: .4; cursor: default; }
   .session-bar .icon:disabled:hover { background: none; color: var(--muted); }
+  .worktree-bar {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 9px;
+    min-height: 36px;
+    padding: 5px 18px 5px 26px;
+    font-size: 12px;
+    color: var(--muted);
+    background: #17191e;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .wt-branch {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #cfd6e3;
+    max-width: 240px;
+  }
+  .wt-msg { font-size: 12px; color: #7fd1a5; }
+  .wt-msg.warn { color: #f6c676; }
+  .wt-action {
+    flex: none;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    color: var(--text);
+  }
+  .wt-action.apply { margin-left: auto; color: #b7caff; border-color: #394868; }
+  .wt-action.apply:hover:enabled { background: #262f42; border-color: var(--accent); }
+  .wt-action.discard { color: var(--muted); }
+  .wt-action.discard:hover:enabled { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
+  .wt-action:disabled { opacity: .45; cursor: default; }
+  .terminal-banner {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 8px;
+    padding: 7px 14px 7px 20px;
+    font-size: 12.5px;
+    color: #cfd9ed;
+    background: #1d222e;
+    border-bottom: 1px solid #2e3748;
+  }
+  .terminal-banner span { flex: 1; }
+  .lineage {
+    flex: none;
+    max-width: 34%;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
   .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .badge {
     font-size: 12px;
