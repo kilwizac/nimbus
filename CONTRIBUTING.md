@@ -21,6 +21,7 @@ Follow the [local setup instructions](README.md#run-locally). Use the pnpm versi
 | `src/shared/bridge.ts` | Types shared by the main process and renderer |
 | `src/preload/index.ts` | Methods exposed to the renderer as `window.nimbus` |
 | `src/renderer/src/` | Svelte components, styles and conversation state |
+| `brand/` | Logo files, app icons, social images and usage rules |
 | `tests/` | Playwright desktop tests and the local ACP agent |
 
 Run `pnpm dev` while editing the renderer. Restart it after changing the main process or preload. Keep filesystem and process access in the main process. When adding a bridge method, update the shared types, expose only the operation needed and validate its arguments in the main process.

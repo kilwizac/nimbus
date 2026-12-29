@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <defs>
+    <style>
+      #nb-tiny-panes { --side:1; --middle:1; --height:1 }
+      #nb-tiny-left { transform-origin:0 8px; transform:scale(var(--side,1),var(--height,1)) }
+      #nb-tiny-center { transform-origin:8px 8px; transform:scale(var(--middle,1),var(--height,1)) }
+      #nb-tiny-right { transform-origin:16px 8px; transform:scale(var(--side,1),var(--height,1)) }
+      @media (width:17px) { #nb-tiny-panes { --side:.94117647; --middle:1.17647059; --height:1.00840336 } }
+      @media (width:18px) { #nb-tiny-panes { --side:.88888889; --middle:1.33333333; --height:1.01587302 } }
+      @media (width:19px) { #nb-tiny-panes { --side:1.01052632; --middle:1.05263158; --height:1.02255639 } }
+      @media (width:20px) { #nb-tiny-panes { --side:.96; --middle:1.2; --height:1.02857143 } }
+      @media (width:21px) { #nb-tiny-panes { --side:.91428571; --middle:1.33333333; --height:1.03401361 } }
+      @media (width:22px) { #nb-tiny-panes { --side:1.01818182; --middle:1.09090909; --height:1.03896104 } }
+      @media (width:23px) { #nb-tiny-panes { --side:.97391304; --middle:1.21739130; --height:1.04347826 } }
+    </style>
+    <linearGradient id="nb-tiny-light" gradientUnits="userSpaceOnUse" x1="0" x2="16" y1="0" y2="0">
+      <stop stop-color="#80AAFF"/>
+      <stop offset=".22" stop-color="#C0C3FF"/>
+      <stop offset=".43" stop-color="#AB90F0"/>
+      <stop offset=".68" stop-color="#FFD2A4"/>
+      <stop offset="1" stop-color="#FFDF9C"/>
+    </linearGradient>
+    <linearGradient id="nb-tiny-shade" gradientUnits="userSpaceOnUse" x1="0" x2="16" y1="0" y2="0">
+      <stop stop-color="#3362E6"/>
+      <stop offset=".43" stop-color="#7751CE"/>
+      <stop offset=".74" stop-color="#D98093"/>
+      <stop offset="1" stop-color="#FF9C54"/>
+    </linearGradient>
+    <linearGradient id="nb-tiny-base" gradientUnits="userSpaceOnUse" x1="0" x2="16" y1="0" y2="0">
+      <stop stop-color="#143A98"/>
+      <stop offset=".54" stop-color="#563C9B"/>
+      <stop offset="1" stop-color="#9F536D"/>
+    </linearGradient>
+  </defs>
+  <g id="nb-tiny-panes" fill="#213E80">
+    <g id="nb-tiny-left">
+      <path d="M0 3Q0 1 2 1H4.5Q5 1 5 1.5V8H0Z"/>
+      <path fill="url(#nb-tiny-light)" d="M0 7.5Q.5 6.5 1.5 6.6Q3.3 5 5 7V9H0Z"/>
+      <path fill="url(#nb-tiny-shade)" d="M0 9Q2.7 7.1 5 8.5V12H0Z"/>
+      <path fill="url(#nb-tiny-base)" d="M0 11.7Q2 10 5 10V14.5Q5 15 4.5 15H2Q0 15 0 13Z"/>
+    </g>
+    <g id="nb-tiny-center">
+      <path d="M6 1.5Q6 1 6.5 1H9.5Q10 1 10 1.5V10H6Z"/>
+      <path fill="url(#nb-tiny-light)" d="M6 8Q7 7.8 8 8.5Q8.6 6.8 10 6.5V11H6Z"/>
+      <path fill="url(#nb-tiny-shade)" d="M6 9.5Q8 10 10 8.5V12H6Z"/>
+      <path fill="url(#nb-tiny-base)" d="M6 10.5Q8 11.5 10 11V14.5Q10 15 9.5 15H6.5Q6 15 6 14.5Z"/>
+    </g>
+    <g id="nb-tiny-right">
+      <path d="M11 1.5Q11 1 11.5 1H14Q16 1 16 3V7H11Z"/>
+      <path fill="url(#nb-tiny-light)" d="M11 6Q11.6 5 12.7 5Q13.5 2.8 16 3.5V9H11Z"/>
+      <path fill="url(#nb-tiny-shade)" d="M11 8Q12 7 13 7Q14.3 5.3 16 5V11H11Z"/>
+      <path fill="url(#nb-tiny-base)" d="M11 10.5Q14 8.5 16 9V13Q16 15 14 15H11.5Q11 15 11 14.5Z"/>
+    </g>
+  </g>
+</svg>
