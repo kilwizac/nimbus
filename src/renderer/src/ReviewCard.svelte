@@ -53,7 +53,7 @@
         requestId: request.id,
         reviewerAgent: reviewer,
         project: thread.project.path,
-        tool: review.tool
+        tool: $state.snapshot(review.tool)
       })
       if (request.id === currentRequestId) audit = result
     } catch (e) {
