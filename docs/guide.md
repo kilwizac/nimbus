@@ -46,7 +46,7 @@ If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to re
 
 ## Check your usage
 
-The two bars above the gear in the sidebar show what's left of your plan limits, with Codex on top and Antigravity below. Claude joins them in the middle if you turn its limits on. Click them to see every limit and when it resets.
+The two bars above the gear in the sidebar show what's left of your plan limits, with Codex in blue on top and Antigravity in green below. Claude joins them in orange, in the middle, if you turn its limits on. A bar's background turns red at 20% or less. Hover over them to see every limit and when it resets, or click to keep the panel open.
 
 Antigravity has separate limits for Gemini models and for Claude and GPT models. **In use** marks the set your current model draws from, and the bar follows it. If the limit behind your next message drops to 20% or runs out, a note appears next to the message box. You can still send, in case credits cover it.
 

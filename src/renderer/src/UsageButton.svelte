@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AgentId } from '../../shared/bridge'
-  import { agentWindows, planName, shownAgents, tightest } from './usage.svelte'
+  import { agentWindows, enterPanel, keepPanel, leavePanel, panel, planName, shownAgents, tightest } from './usage.svelte'
 
   let { models }: { models: Partial<Record<AgentId, string>> } = $props()
 
@@ -9,9 +9,11 @@
     planName(id) + (left === undefined ? ': no reading' : ' ' + left + '% left')).join(' · '))
 </script>
 
-<button aria-label="Usage" title="Usage · {summary}" popovertarget="usage">
+<button aria-label="Usage" title={panel.open ? undefined : 'Usage · ' + summary} popovertarget="usage"
+  onpointerenter={enterPanel} onpointerleave={leavePanel} onclick={keepPanel}>
   {#each bars as { id, left } (id)}
-    <span class={['bar', { unknown: left === undefined, low: left !== undefined && left <= 20, reached: left === 0 }]}>
+    <span class={['bar', { unknown: left === undefined, low: left !== undefined && left <= 20, reached: left === 0 }]}
+      style:--agent="var(--{id})">
       {#if left}<span style:width="{left}%"></span>{/if}
     </span>
   {/each}
@@ -32,10 +34,10 @@
   }
   button:hover { background: var(--hover); }
   :global(body:has(#usage:popover-open)) button { background: #2b3344; }
-  .bar { display: flex; width: 22px; height: 5px; border-radius: 3px; background: #5a5f6a; overflow: clip; }
-  .bar span { min-width: 5px; border-radius: 3px; background: var(--text); }
+  .bar { display: flex; width: 22px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--agent) 28%, #2a2d34); overflow: clip; }
+  .bar span { min-width: 5px; border-radius: 3px; background: var(--agent); }
   .unknown { background: #34373f; }
-  .low { background: #7d5c54; }
-  .low span { background: #ffb8a5; }
-  .reached { background: #8a5a5e; }
+  /* The fill keeps the agent's color, so the track carries the warning. */
+  .low { background: #a3323f; }
+  .reached { background: #e5484d; }
 </style>

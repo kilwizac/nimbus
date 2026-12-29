@@ -5,7 +5,7 @@
   import { preferences } from './preferences.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import {
-    clock, clockTime, left, planName, poolsInUse, readAll, readings, shownAgents, untilReset, type Reading
+    clock, clockTime, enterPanel, leavePanel, left, panelToggled, planName, poolsInUse, readAll, readings, shownAgents, untilReset, type Reading
   } from './usage.svelte'
 
   let { workspace, models, active, floating, onopen, onsetup, onsettings, onterminal }: {
@@ -32,6 +32,7 @@
 
   function toggled(event: ToggleEvent) {
     const open = event.newState === 'open'
+    panelToggled(open)
     onopen(open)
     if (open) readAll(workspace, 60_000)
   }
@@ -72,8 +73,8 @@
   {amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {currency} estimated in this session.
 {/snippet}
 
-<div id="usage" class={['usage', { floating }]} popover="auto" role="dialog" aria-label="Usage"
-  bind:this={panel} onbeforetoggle={toggled}>
+<div id="usage" class={['usage', { floating }]} popover="auto" role="dialog" tabindex="-1" aria-label="Usage"
+  bind:this={panel} onbeforetoggle={toggled} onpointerenter={enterPanel} onpointerleave={leavePanel}>
   <header>
     <h2>Usage</h2>
     <span class="left">Left</span>
@@ -81,7 +82,7 @@
   </header>
 
   {#each agentIds as id (id)}
-    <section aria-label={planName(id)}>
+    <section aria-label={planName(id)} style:--agent="var(--{id})">
       {#if id === 'claude' && !preferences.claudeLimits}
         <h3><AgentIcon agent="claude" />Claude<small>{cost ? 'Session cost' : 'Subscription'}</small></h3>
         <div class="note">
@@ -178,7 +179,7 @@
   .meter { gap: 12px; height: 26px; font-variant-numeric: tabular-nums; }
   .window { width: 48px; flex: none; color: #c3c8cf; white-space: nowrap; }
   .track { display: flex; flex: 1; height: 4px; border-radius: 2px; background: #32353b; overflow: clip; }
-  .track span { min-width: 4px; border-radius: 2px; background: #c3c8cf; }
+  .track span { min-width: 4px; border-radius: 2px; background: var(--agent); }
   .stale .track span { opacity: .5; }
   .left, .reset { flex: none; text-align: right; white-space: nowrap; }
   .left { width: 40px; }

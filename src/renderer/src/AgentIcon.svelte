@@ -18,6 +18,6 @@
   .antigravity { mask-image: url('@lobehub/icons-static-svg/icons/antigravity.svg'); }
   .claude {
     mask-image: url('@lobehub/icons-static-svg/icons/claude.svg');
-    background: #e08b6e;
+    background: var(--claude);
   }
 </style>

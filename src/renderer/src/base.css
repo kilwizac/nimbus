@@ -13,6 +13,9 @@
   --surface: #202226;
   --selected: #25282e;
   --hover: #ffffff0a;
+  --codex: #7fa6ff;
+  --claude: #e08b6e;
+  --antigravity: #6fd3b0;
   color: var(--text);
   user-select: none;
   scrollbar-width: thin;

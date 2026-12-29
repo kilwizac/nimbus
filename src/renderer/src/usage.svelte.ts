@@ -76,8 +76,45 @@ async function read(agent: AgentId) {
 
 export function readAll(workspace: Workspace, age = 0) {
   for (const agent of shownAgents()) {
-    if (workspace.launchers[agent].source && Date.now() - (readings[agent].readAt ?? 0) >= age) void read(agent)
+    // Hovering can open the panel often, so a failed read waits its turn as well.
+    const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
+    if (workspace.launchers[agent].source && Date.now() - last >= age) void read(agent)
   }
+}
+
+// Hovering over the sidebar bars opens the panel until the pointer leaves both. A click keeps it open.
+export const panel = $state({ open: false })
+let hoverOpened = false
+let hoverTimer: ReturnType<typeof setTimeout> | undefined
+
+export function panelToggled(open: boolean) {
+  clearTimeout(hoverTimer)
+  panel.open = open
+  if (!open) hoverOpened = false
+}
+
+export function enterPanel(event: PointerEvent) {
+  clearTimeout(hoverTimer)
+  if (panel.open || event.pointerType === 'touch' || event.buttons) return
+  hoverTimer = setTimeout(() => {
+    // Opening this would close a menu that's in use.
+    if (document.querySelector(':popover-open')) return
+    hoverOpened = true
+    document.getElementById('usage')?.showPopover()
+  }, 120)
+}
+
+export function leavePanel() {
+  clearTimeout(hoverTimer)
+  // Leave time to cross the gap between the bars and the panel.
+  if (hoverOpened) hoverTimer = setTimeout(() => document.getElementById('usage')?.hidePopover(), 250)
+}
+
+export function keepPanel(event: MouseEvent) {
+  if (!hoverOpened) return
+  event.preventDefault()
+  clearTimeout(hoverTimer)
+  hoverOpened = false
 }
 
 export async function setClaudeLimits(on: boolean, workspace: Workspace) {

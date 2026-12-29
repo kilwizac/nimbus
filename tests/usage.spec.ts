@@ -357,3 +357,61 @@ test('Claude limits stay unread until they are turned on in settings', async ({}
     await app.close()
   }
 })
+
+test('hovering over the usage bars shows the panel until the pointer leaves, and a click keeps it', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ ipcMain }) => {
+      const calls: string[] = []
+      Object.assign(globalThis, { calls })
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: true,
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
+      }))
+      ipcMain.removeHandler('agent:limits')
+      ipcMain.handle('agent:limits', (_event, agent: AgentId): Limits => {
+        calls.push(agent)
+        return { state: 'failed' }
+      })
+    })
+    await page.reload()
+    const usage = page.getByRole('button', { name: 'Usage', exact: true })
+    const panel = page.getByRole('dialog', { name: 'Usage' })
+    const message = page.getByRole('textbox', { name: 'Message' })
+    const away = () => message.hover()
+    await message.fill('Draft')
+
+    await usage.hover()
+    await expect(panel).toBeInViewport({ ratio: 1 })
+    // Hovering doesn't take over the keyboard, and the panel replaces the tooltip.
+    await expect(message).toBeFocused()
+    await expect(usage).not.toHaveAttribute('title')
+    await panel.getByRole('heading', { name: 'Usage' }).hover()
+    await page.waitForTimeout(400)
+    await expect(panel).toBeVisible()
+    await away()
+    await expect(panel).toBeHidden()
+
+    // Hovering again soon after doesn't start the CLIs again, even when they failed.
+    await usage.hover()
+    await expect(panel).toBeVisible()
+    expect((await app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)).toSorted()).toEqual(['antigravity', 'codex'])
+    await usage.click()
+    await away()
+    await page.waitForTimeout(400)
+    await expect(panel).toBeVisible()
+    await usage.click()
+    await expect(panel).toBeHidden()
+
+    // Passing over the bars doesn't open anything.
+    await away()
+    await usage.hover()
+    await away()
+    await page.waitForTimeout(300)
+    await expect(panel).toBeHidden()
+  } finally {
+    await app.close()
+  }
+})
