@@ -1,6 +1,7 @@
 import { _electron, expect, test } from '@playwright/test'
 import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Prompt } from '../src/shared/bridge'
 
 function fixtureEnv(bin: string) {
   const env: Record<string, string> = {}
@@ -83,6 +84,75 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await page.getByRole('textbox').fill('A long prompt with several lines.\n'.repeat(20))
     await expect(page.getByRole('group', { name: 'Choose an agent' })).toBeInViewport({ ratio: 1 })
     await expect(page.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 })
+  } finally {
+    await app.close()
+  }
+})
+
+test('the composer switches projects without moving an existing thread or losing its draft', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    const folder = info.outputPath('a project with a very long name for the compact composer')
+    const other = info.outputPath('atlas')
+    // Start with the empty project list of a packaged app and keep the first prompt running.
+    await app.evaluate(({ BrowserWindow, dialog, ipcMain }, paths) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [], platform: process.platform, claudeTerminal: false,
+        launchers: { codex: { source: 'installed' } }
+      }))
+      dialog.showOpenDialog = async () => {
+        const path = paths.shift()
+        return { canceled: !path, filePaths: path ? [path] : [] }
+      }
+      let finish: () => void
+      ipcMain.removeHandler('session:prompt')
+      ipcMain.removeHandler('session:cancel')
+      ipcMain.handle('session:prompt', ({ sender }, { id, project }: Prompt) => {
+        sender.send('session:update', id, { type: 'text', text: project })
+        return new Promise<void>(resolve => { finish = resolve })
+      })
+      ipcMain.handle('session:cancel', () => finish())
+    }, [folder, other])
+    await page.reload()
+    const prompt = page.getByRole('region', { name: 'Prompt' })
+    const picker = prompt.getByRole('combobox', { name: 'Project' })
+    const message = prompt.getByRole('textbox')
+    await message.fill('Keep this first prompt')
+    await picker.click()
+    await expect(page.getByRole('option')).toHaveText(['Open project…'])
+    await page.getByRole('option', { name: 'Open project…' }).click()
+    await expect(picker).toHaveValue(folder)
+    await expect(message).toBeFocused()
+    await expect(prompt.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 })
+    await picker.click()
+    await page.getByRole('option', { name: 'Open another project…' }).click()
+    await expect(picker).toHaveValue(other)
+    await expect(message).toHaveValue('Keep this first prompt')
+    await message.press('Enter')
+    await expect(page.getByRole('log')).toContainText(other)
+    await message.fill('Unsent follow-up')
+    await picker.click()
+    await expect(page.getByText('Changing projects starts a new session.')).toBeVisible()
+    await page.keyboard.press('Escape')
+    const stop = prompt.getByRole('button', { name: 'Stop', exact: true })
+    await expect(stop).toBeVisible()
+    await picker.click()
+    await page.getByRole('option', { name: 'Open another project…' }).click()
+    await expect(picker).toHaveValue(other)
+    await expect(message).toHaveValue('Unsent follow-up')
+    await picker.press('Space')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await expect(picker).toHaveValue(folder)
+    await expect(message).toHaveValue('')
+    await expect(page.getByRole('log')).toHaveCount(0)
+    await page.keyboard.press('Control+1')
+    await expect(picker).toHaveValue(other)
+    await expect(message).toHaveValue('Unsent follow-up')
+    await stop.click()
   } finally {
     await app.close()
   }
@@ -227,6 +297,13 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await expect(models.getByText('Gemini 3 Pro')).toHaveAttribute('aria-pressed', 'true')
     await page.keyboard.press('Escape')
     await expect(models).toBeHidden()
+    await page.getByRole('button', { name: /Antigravity model/ }).click()
+    await expect(models).toBeVisible()
+    await picker.click()
+    await expect(models).toBeHidden()
+    await expect(page.getByRole('option', { name: 'Open another project…' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveValue(cwd)
     await page.getByRole('button', { name: /Antigravity model/ }).click()
     await models.getByText('Gemini 3 Flash').click()
     await expect(models).toBeHidden()

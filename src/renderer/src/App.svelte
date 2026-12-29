@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Check, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus,
+    BookOpen, Bug, Check, ChevronRight, Folder, FolderOpen, FolderPlus,
     GitPullRequest, Keyboard, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
   import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
@@ -148,6 +148,8 @@
       else if (nextPath !== path) {
         resetDraft(draft.agent)
         path = nextPath
+        await tick()
+        composer?.focus()
       }
     } catch (e) {
       panel = undefined
@@ -296,28 +298,13 @@
         onselect={select} onnew={() => newSession()} ondialog={show} />
     {/if}
     <main>
-      {#if workspace}
-        <div class="project-bar">
-          <label class="picker" title={project?.path ?? 'Open project'}>
-            <Folder size={17} /><span class="truncate">{project?.name ?? 'Open project'}</span><ChevronDown size={14} />
-            <select aria-label="Project" value={project?.path ?? '-'} onchange={e => {
-              void openProject(e.currentTarget.value)
-              e.currentTarget.value = project?.path ?? '-'
-            }}>
-              {#if !project}<option value="-" disabled>Choose a project</option>{/if}
-              {#each workspace.projects as item (item.path)}
-                <option value={item.path}>{item.path}</option>
-              {/each}
-              <option value="">Open another project…</option>
-            </select>
-          </label>
-          {#if active}
-            <span class="truncate title" title={active.title}>{active.title}</span>
-            <button class="icon" title={revealLabel} aria-label={revealLabel}
-              onclick={() => project && reveal(project.path)}><FolderOpen size={18} /></button>
-            <button class="icon" title="Close session" aria-label="Close session"
-              onclick={() => active && confirmClose(active)}><X size={17} /></button>
-          {/if}
+      {#if active}
+        <div class="session-bar">
+          <span class="truncate title" title={active.title}>{active.title}</span>
+          <button class="icon" title={revealLabel} aria-label={revealLabel}
+            onclick={() => active && reveal(active.project.path)}><FolderOpen size={18} /></button>
+          <button class="icon" title="Close session" aria-label="Close session"
+            onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
       {/if}
 
@@ -335,13 +322,13 @@
             {#if active}
               {#key active.id}<Conversation thread={active} />{/key}
             {/if}
-            {#key active?.id ?? draft.agent}
-              <Composer bind:this={composer} thread={active} {project}
+            {#key current.id}
+              <Composer bind:this={composer} thread={active} {project} projects={workspace.projects}
                 settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
                 launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
                 onterminal={workspace.claudeTerminal ? openTerminal : undefined}
                 onsetup={() => show('Settings', current.agent)}
-                {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
+                {modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
                 oncancel={() => active && api.cancel(active.id)} />
             {/key}
           {/if}
@@ -486,24 +473,9 @@
     flex: 1;
     --content: min(690px, 100% - 40px);
   }
-  .project-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
-  .project-bar { height: 62px; padding-inline: 18px; gap: 12px; }
-  .picker {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 32px;
-    max-width: 40%;
-    padding-inline: 9px;
-    border-radius: 7px;
-    font-weight: 450;
-    letter-spacing: -.01em;
-  }
-  .picker:hover { background: var(--hover); }
-  .picker:focus-within { outline: 2px solid var(--accent); }
-  .picker select { position: absolute; inset: 0; width: 100%; opacity: 0; }
-  .title { color: var(--muted); border-left: 1px solid var(--edge); padding-left: 20px; margin-right: auto; }
+  .session-bar, .error { display: flex; align-items: center; flex-shrink: 0; }
+  .session-bar { height: 62px; padding-inline: 18px; gap: 12px; }
+  .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
   .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -530,6 +502,6 @@
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
   .actions button:last-child { color: #ffb8b8; }
   @media (max-height: 720px) {
-    .project-bar { height: 50px; }
+    .session-bar { height: 50px; }
   }
 </style>

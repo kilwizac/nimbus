@@ -4,14 +4,16 @@
   import { agentIds, chatAvailable, type AgentId, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
+  import ProjectPicker from './ProjectPicker.svelte'
   import blueHour from './blue-hour.png'
 
   let {
-    thread, project, launcher, agent, settings, configuring, configure, onagent, value = $bindable(),
+    thread, project, projects, launcher, agent, settings, configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     thread?: Thread
     project?: Project
+    projects: Project[]
     launcher: LauncherInfo
     agent: AgentId
     settings?: Settings
@@ -20,7 +22,7 @@
     onagent: (agent: AgentId) => void
     value: string
     modifiedEnter: boolean
-    onproject: () => void
+    onproject: (path?: string) => void
     onsend: () => void
     oncancel: () => void
     onnew: () => void
@@ -158,7 +160,9 @@
             </button>
           {/each}
         </div>
+        <ProjectPicker {project} {projects} {onproject} inThread={!!thread} onfocusin={() => picker = undefined} />
         {#if available && (!settings || settings.thought_level)}
+          <div class="divider"></div>
           <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
             disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
             onclick={() => toggle('thought_level')}>
@@ -223,7 +227,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding-block: max(0px, 50dvh - 412px) 24px;
+    padding-block: max(24px, 50dvh - 350px) 24px;
   }
   .sky {
     flex-shrink: 1;
@@ -303,6 +307,8 @@
     background: #32353b;
     border: 1px solid #42454b;
   }
+  .agents .truncate { max-width: 186px; }
+  .divider { flex: none; width: 1px; height: 16px; margin-left: -6px; background: #454952; }
   .effort { flex: none; max-width: 130px; height: 32px; gap: 6px; border-radius: 8px; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
