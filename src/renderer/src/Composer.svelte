@@ -1,18 +1,23 @@
 <script lang="ts">
-  import { ArrowRight, Paperclip, Square } from '@lucide/svelte'
-  import { agentIds, type AgentId, type Project } from '../../shared/bridge'
+  import { tick } from 'svelte'
+  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Square } from '@lucide/svelte'
+  import { agentIds, type AgentId, type Configuration, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import blueHour from './blue-hour.png'
 
   let {
-    thread, project, available, agent = $bindable(), value = $bindable(),
+    thread, project, available, agent, settings, configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew
   }: {
     thread?: Thread
     project?: Project
     available: Record<AgentId, boolean>
     agent: AgentId
+    settings?: Settings
+    configuring: boolean
+    configure: (change?: Configuration['change']) => Promise<void>
+    onagent: (agent: AgentId) => void
     value: string
     modifiedEnter: boolean
     onproject: () => void
@@ -23,9 +28,55 @@
 
   let input = $state<HTMLTextAreaElement>()
   let error = $state('')
-  let canSend = $derived(!thread?.busy && !!value.trim() && available[agent])
+  let picker = $state<Setting>()
+  let box = $state<HTMLDivElement>()
+  let providers = $derived((thread ? [agent] : agentIds).map(id => ({
+    id, active: agent === id, name: agents[id].name
+  })))
+  let choices = $derived(picker && settings?.[picker])
+  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available[agent])
 
-  export function focus() { input?.focus() }
+  export function focus() {
+    picker = undefined
+    input?.focus()
+  }
+
+  function selected(key: Setting) {
+    const option = settings?.[key]
+    return option?.options.find(item => item.value === option.current)?.name ?? option?.current
+  }
+
+  async function toggle(key: Setting) {
+    error = ''
+    if (picker === key) {
+      picker = undefined
+      return
+    }
+    if (!project) return onproject()
+    picker = key
+    try {
+      if (!settings) await configure()
+      await tick()
+      if (picker === key) {
+        box?.scrollIntoView({ block: 'nearest' })
+        box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+      }
+    } catch (e) {
+      picker = undefined
+      error = errorText(e)
+    }
+  }
+
+  async function choose(setting: Setting, value: string) {
+    try {
+      if (value !== settings?.[setting]?.current) await configure({ setting, value })
+      focus()
+    } catch (e) {
+      error = errorText(e)
+    } finally {
+      picker = undefined
+    }
+  }
 
   function handleKey(event: KeyboardEvent) {
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
@@ -50,6 +101,16 @@
   }
 </script>
 
+<svelte:window
+  onpointerdown={event => { if (!box?.contains(event.target as Node)) picker = undefined }}
+  onkeydown={event => {
+    if (picker && event.key === 'Escape') {
+      picker = undefined
+      focus()
+    }
+  }}
+/>
+
 <section class={{ welcome: !thread }} aria-label="Prompt">
   {#if !thread}
     <img src={blueHour} class="sky" width="792" height="250" alt="" draggable="false" />
@@ -59,11 +120,12 @@
   {#if thread?.closed}
     <div class="closed">Session ended <button onclick={onnew}>New session</button></div>
   {:else}
-    <div class="composer">
+    <div class="composer" bind:this={box}>
       <textarea
         bind:this={input}
         bind:value
         onkeydown={handleKey}
+        onfocus={() => picker = undefined}
         rows="2"
         maxlength="100000"
         placeholder={thread ? 'Send a follow-up…' : 'Describe a task…'}
@@ -74,8 +136,32 @@
         <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
           <Paperclip size={18} />
         </button>
-        {#if thread}
-          <div class="context"><AgentIcon agent={thread.agent} />{agents[thread.agent].name}</div>
+        <div class="agents" role="group" aria-label="Choose an agent">
+          {#each providers as { id, active, name } (id)}
+            <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
+              aria-expanded={active ? picker === 'model' : undefined}
+              title={active ? 'Choose ' + name + ' model' : name}
+              disabled={active && (thread?.busy || configuring || !available[id])}
+              onclick={() => {
+                if (active) void toggle('model')
+                else onagent(id)
+              }}>
+              <AgentIcon agent={id} />
+              {#if active}
+                <span class="truncate">{selected('model') ?? name}</span>
+                <ChevronDown size={14} />
+              {/if}
+            </button>
+          {/each}
+        </div>
+        {#if available[agent] && (!settings || settings.thought_level)}
+          <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
+            disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
+            onclick={() => toggle('thought_level')}>
+            <ChartNoAxesColumn size={16} />
+            <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
+            <ChevronDown size={14} />
+          </button>
         {/if}
         {#if thread?.busy}
           <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
@@ -87,18 +173,24 @@
           </button>
         {/if}
       </div>
+      {#if picker}
+        <div class="options" role="group" aria-label={picker === 'model' ? 'Available models' : 'Effort levels'}>
+          {#if configuring}
+            <p role="status">Loading {agents[agent].name} settings…</p>
+          {:else if choices?.options.length}
+            {#each choices.options as item (item.value)}
+              <button aria-pressed={item.value === choices.current}
+                onclick={() => picker && choose(picker, item.value)}>
+                {item.name}
+                {#if item.value === choices.current}<Check size={17} />{/if}
+              </button>
+            {/each}
+          {:else}
+            <p role="status">{agents[agent].name} doesn’t offer {picker === 'model' ? 'model selection' : 'effort levels'} for this session.</p>
+          {/if}
+        </div>
+      {/if}
     </div>
-
-    {#if !thread}
-      <div class="agents" role="group" aria-label="Choose an agent">
-        {#each agentIds as id (id)}
-          <button aria-pressed={agent === id} onclick={() => { agent = id; focus() }}>
-            <AgentIcon agent={id} />
-            {agents[id].name}
-          </button>
-        {/each}
-      </div>
-    {/if}
     {#if !available[agent]}
       <p class="error" role="status">{agents[agent].name} is unavailable. Check Agents for setup instructions.</p>
     {:else if error}
@@ -136,9 +228,9 @@
   }
   .composer {
     padding: 18px 16px 14px 20px;
-    background: var(--surface);
+    background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
     border: 1px solid var(--edge);
-    border-radius: 22px;
+    border-radius: 24px;
     box-shadow: 0 2px 5px #00000029;
     transition: border-color 150ms;
   }
@@ -161,14 +253,13 @@
     line-height: 24px;
     color: var(--text);
   }
-  .welcome textarea { min-height: 58px; }
+  .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
-  .toolbar, .context, .closed, .agents { display: flex; align-items: center; }
-  .toolbar { margin-top: 8px; gap: 16px; }
+  .toolbar, .closed, .agents { display: flex; align-items: center; }
+  .toolbar { margin-top: 8px; gap: 14px; }
   .toolbar .icon { color: #cdd2d9; margin-left: -4px; }
-  .context { gap: 8px; border-left: 1px solid var(--edge); padding-left: 16px; font-size: 13px; }
   .send {
-    margin-left: auto;
+    flex: none;
     border-radius: 50%;
     width: 36px;
     height: 36px;
@@ -179,28 +270,57 @@
   .send :global(svg) { stroke-width: 2.1; }
   .send:hover:enabled { background: var(--accent); }
   .send:disabled { cursor: default; }
-  .agents { flex: none; margin-top: 26px; gap: 12px; justify-content: center; flex-wrap: wrap; }
-  .agents button {
-    border-radius: 20px;
-    height: 38px;
-    padding-inline: 17.5px;
-    gap: 9px;
-    color: #ced2d8;
-    letter-spacing: -.01em;
+  .agents {
+    min-width: 0;
+    margin-right: auto;
+    padding: 3px;
+    gap: 1px;
+    background: #17191c;
+    border: 1px solid #36393e;
+    border-radius: 22px;
   }
-  .agents button:hover { background: var(--hover); color: var(--text); }
+  .agents button { flex: none; height: 32px; padding-inline: 9px; border-radius: 20px; gap: 7px; }
   .agents [aria-pressed="true"] {
+    flex: initial;
+    min-width: 0;
+    padding-inline: 12px;
     font-weight: 500;
-    background: var(--selected);
-    color: var(--text);
-    border: 1px solid var(--edge);
+    background: #32353b;
+    border: 1px solid #42454b;
   }
+  .effort { flex: none; max-width: 130px; height: 32px; gap: 6px; border-radius: 8px; }
+  .toolbar button:disabled { cursor: default; }
+  .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
+  .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
+  .agents button:hover:enabled, .effort:hover:enabled, .options button:hover { background: #ffffff14; }
+  .options {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #ffffff20;
+    max-height: min(25dvh, 209px);
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+    overflow-y: auto;
+  }
+  .options button {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 12px;
+    justify-content: space-between;
+    border-radius: 10px;
+    text-align: left;
+  }
+  .options button + button { margin-top: 4px; }
+  .options [aria-pressed="true"] { background: #373e43; font-weight: 500; }
+  .options :global(svg) { color: #a4e2dc; }
+  .options p { color: var(--muted); padding: 8px 12px; }
   .error { font-size: 13px; color: #ffb8a5; padding-top: 12px; }
   .closed { gap: 12px; justify-content: center; color: var(--muted); }
   .closed button { color: var(--accent); }
   @media (max-height: 720px) {
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
-    .agents { margin-top: 16px; }
+    .welcome textarea { min-height: 48px; }
+    .options { max-height: 129px; }
     section { margin-bottom: 18px; }
   }
 </style>

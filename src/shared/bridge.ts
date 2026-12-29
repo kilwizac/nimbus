@@ -12,14 +12,29 @@ export interface Workspace {
   platform: string
 }
 
-export interface Prompt {
+export interface SessionKey {
   id: string
   agent: AgentId
   project: string
+}
+
+export interface Choice {
+  current: string
+  options: { value: string; name: string }[]
+}
+
+export type Setting = 'model' | 'thought_level'
+export type Settings = Partial<Record<Setting, Choice>>
+export interface Configuration extends SessionKey {
+  change?: { setting: Setting; value: string }
+}
+
+export interface Prompt extends SessionKey {
   text: string
 }
 
 export type SessionUpdate =
+  | { type: 'settings'; settings: Settings }
   | { type: 'closed' }
   | { type: 'text'; text: string }
   | { type: 'tool'; id: string; title?: string; status?: string }
@@ -31,6 +46,7 @@ export interface Nimbus {
   openProject(): Promise<Project | null>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
+  configure(request: Configuration): Promise<Settings>
   prompt(request: Prompt): Promise<void>
   cancel(id: string): Promise<void>
   closeSession(id: string): Promise<void>

@@ -4,8 +4,8 @@
     BookOpen, Bug, Check, ChevronDown, Folder, FolderOpen, FolderPlus,
     GitPullRequest, Keyboard, LoaderCircle, Plus, X
   } from '@lucide/svelte'
-  import { agentIds, type AgentId, type Workspace } from '../../shared/bridge'
-  import { agents, append, errorText, type Thread } from './workspace'
+  import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
+  import { agents, append, errorText, type Draft, type Thread } from './workspace'
   import nimbus from './nimbus.svg'
   import AgentIcon from './AgentIcon.svelte'
   import Composer from './Composer.svelte'
@@ -34,7 +34,7 @@
   let threads = $state<Thread[]>([])
   let active = $state<Thread>()
   let closing = $state<Thread>()
-  let draft = $state<{ draft: string; agent: AgentId }>({ draft: '', agent: initialAgent })
+  let draft = $state<Draft>({ id: crypto.randomUUID(), draft: '', agent: initialAgent })
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
@@ -61,6 +61,8 @@
     return api.onUpdate((id, update) => {
       const thread = threads.find(item => item.id === id)
       if (thread) append(thread, update)
+      else if (draft.id === id && update.type === 'closed') resetDraft(draft.agent)
+      else if (draft.id === id && update.type === 'settings') draft.settings = update.settings
     })
   })
 
@@ -69,11 +71,35 @@
     query = ''
   }
 
+  function resetDraft(agent: AgentId, text = draft.draft) {
+    // Opening a picker can start an ACP session before the first prompt.
+    if (draft.settings || draft.configuring) void api.closeSession(draft.id)
+    draft = { id: crypto.randomUUID(), draft: text, agent }
+  }
+
+  function switchAgent(agent: AgentId) {
+    resetDraft(agent)
+    tick().then(() => composer?.focus())
+  }
+
+  async function configure(change?: Configuration['change']) {
+    if (!project || current.configuring || active?.busy) return
+    const target = current
+    target.configuring = true
+    try {
+      target.settings = await api.configure({
+        id: target.id, agent: target.agent, project: project.path, change
+      })
+    } finally {
+      target.configuring = false
+    }
+  }
+
   function newSession(nextPath = path) {
     active = undefined
     panel = undefined
     path = nextPath
-    draft = { draft: '', agent: defaultAgent }
+    resetDraft(defaultAgent, '')
     tick().then(() => composer?.focus())
   }
 
@@ -95,7 +121,10 @@
       }
       panel = undefined
       if (active) newSession(nextPath)
-      else path = nextPath
+      else if (nextPath !== path) {
+        resetDraft(draft.agent)
+        path = nextPath
+      }
     } catch (e) {
       panel = undefined
       error = errorText(e)
@@ -115,15 +144,16 @@
 
   async function send() {
     const text = current.draft.trim()
-    if (!text || active?.busy || active?.closed) return
+    if (!text || current.configuring || active?.busy || active?.closed) return
     if (!project) return openProject()
     if (!active) {
       threads.unshift({
-        id: crypto.randomUUID(), project, agent: current.agent,
+        id: draft.id, project, agent: draft.agent, settings: draft.settings,
         title: text.split('\n')[0].slice(0, 90), messages: [], busy: false, closed: false, draft: ''
       })
       active = threads[0]
-      draft.draft = ''
+      tick().then(() => composer?.focus())
+      draft = { id: crypto.randomUUID(), draft: '', agent: defaultAgent }
     }
     const thread = active
     thread.draft = ''
@@ -215,10 +245,13 @@
           {#if active}
             {#key active.id}<Conversation thread={active} />{/key}
           {/if}
-          <Composer bind:this={composer} thread={active} {project}
-            available={workspace.available} bind:agent={current.agent} bind:value={current.draft}
-            {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
-            oncancel={() => active && api.cancel(active.id)} />
+          {#key active?.id ?? draft.agent}
+            <Composer bind:this={composer} thread={active} {project}
+              settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
+              available={workspace.available} agent={current.agent} bind:value={current.draft}
+              {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
+              oncancel={() => active && api.cancel(active.id)} />
+          {/key}
         </div>
       {/if}
     </main>
@@ -302,7 +335,7 @@
       <label class="preference">Default agent
         <select bind:value={defaultAgent} onchange={e => {
           localStorage.setItem('default-agent', e.currentTarget.value)
-          if (!active) draft.agent = e.currentTarget.value as AgentId
+          if (!active) resetDraft(e.currentTarget.value as AgentId)
         }}>
           {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
         </select>

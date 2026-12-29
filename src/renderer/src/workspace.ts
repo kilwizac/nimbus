@@ -1,4 +1,4 @@
-import type { AgentId, Project, SessionUpdate } from '../../shared/bridge'
+import type { AgentId, Project, Settings, SessionUpdate } from '../../shared/bridge'
 
 export const agents = {
   codex: { name: 'Codex', adapter: '@agentclientprotocol/codex-acp', login: 'codex login' },
@@ -14,20 +14,27 @@ interface Message {
   status?: string
 }
 
-export interface Thread {
+export interface Draft {
   id: string
   agent: AgentId
+  draft: string
+  settings?: Settings
+  configuring?: boolean
+}
+
+export interface Thread extends Draft {
   project: Project
   title: string
   messages: Message[]
   busy: boolean
   closed: boolean
-  draft: string
 }
 
 export function append(thread: Thread, update: SessionUpdate | { type: 'user'; text: string }) {
   const last = thread.messages.at(-1)
-  if (update.type === 'closed') {
+  if (update.type === 'settings') {
+    thread.settings = update.settings
+  } else if (update.type === 'closed') {
     thread.closed = true
   } else if (update.type === 'text' && last?.type === 'text') {
     last.text += update.text

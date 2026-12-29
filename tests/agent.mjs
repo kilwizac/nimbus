@@ -2,6 +2,16 @@
 import { createInterface } from 'node:readline'
 
 const sessionId = 'fixture'
+const configOptions = [
+  {
+    type: 'select', id: 'model-id', name: 'Model', category: 'model', currentValue: 'pro',
+    options: [{ name: 'Gemini 3 Pro', value: 'pro' }, { name: 'Gemini 3 Flash', value: 'flash' }]
+  },
+  {
+    type: 'select', id: 'effort', name: 'Effort', category: 'thought_level', currentValue: 'high',
+    options: [{ name: 'High', value: 'high' }, { name: 'Low', value: 'low' }]
+  }
+]
 let turn = 0
 let pending
 function send(message) {
@@ -20,7 +30,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
   } else if (method === 'session/new') {
     if (params.cwd !== process.cwd()) throw new Error('Unexpected working directory')
-    send({ id, result: { sessionId } })
+    send({ id, result: { sessionId, configOptions } })
+  } else if (method === 'session/set_config_option') {
+    const option = configOptions.find(item => item.id === params.configId)
+    if (!option.options.some(item => item.value === params.value)) throw new Error('Invalid option')
+    option.currentValue = params.value
+    send({ id, result: { configOptions } })
   } else if (method === 'session/prompt') {
     turn++
     const prompt = params.prompt[0].text
@@ -43,6 +58,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       update({ sessionUpdate: 'tool_call_update', toolCallId: String(id), status: 'completed' })
       text('Turn ' + turn)
       text(' received ' + prompt)
+      text(' using ' + configOptions.map(item => item.currentValue).join('/'))
       send({ id, result: { stopReason: 'end_turn' } })
     }
   } else if (id === 'permission') {

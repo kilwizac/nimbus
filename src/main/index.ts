@@ -2,15 +2,17 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
-import { agentIds, type Project, type Workspace } from '../shared/bridge'
+import { agentIds, type SessionKey, type Project, type Workspace } from '../shared/bridge'
 import { getLaunch } from './agents'
 import { Session } from './session'
 import icon from '../../resources/nimbus.png?asset'
 
-const promptSchema = z.object({
+const sessionSchema = z.object({
   id: z.uuid(),
   agent: z.enum(agentIds),
-  project: z.string(),
+  project: z.string()
+})
+const promptSchema = sessionSchema.extend({
   text: z.string().trim().min(1).max(100_000)
 })
 
@@ -98,8 +100,7 @@ function setupBridge(window: BrowserWindow) {
     })
   })
 
-  handle('session:prompt', async (value: unknown) => {
-    const { id, agent, project, text } = promptSchema.parse(value)
+  function getSession({ id, agent, project }: SessionKey) {
     projectPath(project)
     let session = sessions.get(id)
     if (!session) {
@@ -111,7 +112,19 @@ function setupBridge(window: BrowserWindow) {
       sessions.set(id, session)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
-    await session.prompt(text)
+    return session
+  }
+
+  const configuration = sessionSchema.extend({
+    change: z.object({ setting: z.enum(['model', 'thought_level']), value: z.string() }).optional()
+  })
+  handle('session:configure', async (value: unknown) => {
+    const request = configuration.parse(value)
+    return getSession(request).configure(request.change)
+  })
+  handle('session:prompt', async (value: unknown) => {
+    const request = promptSchema.parse(value)
+    await getSession(request).prompt(request.text)
   })
   handle('session:cancel', (id: unknown) => sessions.get(z.uuid().parse(id))?.cancel())
   handle('session:close', (id: unknown) => {
@@ -144,10 +157,12 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#111216',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: 49 },
-    trafficLightPosition: { x: 16, y: 17 },
+    // Native controls align with the zoomed 50px header, excluding its bottom border.
+    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: 44 },
+    trafficLightPosition: { x: 14, y: 15 },
     show: false,
     webPreferences: {
+      zoomFactor: 0.9,
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,

@@ -2,10 +2,10 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
 import {
   client, methods, ndJsonStream, PROTOCOL_VERSION, RequestError,
-  type ClientConnection, type RequestPermissionRequest, type RequestPermissionResponse,
+  type SessionConfigOption, type ClientConnection, type RequestPermissionRequest, type RequestPermissionResponse,
   type SessionUpdate as AcpUpdate
 } from '@agentclientprotocol/sdk'
-import type { AgentId, SessionUpdate } from '../shared/bridge'
+import type { AgentId, Configuration, Settings, SessionUpdate } from '../shared/bridge'
 import type { Launch } from './agents'
 
 type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
@@ -15,6 +15,8 @@ export class Session {
   private connection?: ClientConnection
   private sessionId?: string
   private stopping?: NodeJS.Timeout
+  private settings: Settings = {}
+  private configIds = new Map<string, string>()
   private busy = false
   private closed = false
 
@@ -26,9 +28,28 @@ export class Session {
     private readonly permission: PermissionHandler
   ) {}
 
+  private readSettings(config: SessionConfigOption[]) {
+    this.settings = {}
+    this.configIds.clear()
+    for (const option of config) {
+      const key = option.category ?? option.id
+      if (option.type !== 'select' || (key !== 'model' && key !== 'thought_level')) continue
+      const choices = option.options.flatMap(item => 'options' in item ? item.options : [item])
+      this.settings[key] = {
+        current: option.currentValue,
+        options: choices.map(({ value, name }) => ({ value, name }))
+      }
+      this.configIds.set(key, option.id)
+    }
+    this.emit({ type: 'settings', settings: this.settings })
+  }
+
   private update(update: AcpUpdate) {
     if (this.closed) return
     switch (update.sessionUpdate) {
+      case 'config_option_update':
+        this.readSettings(update.configOptions)
+        break
       case 'agent_message_chunk':
         if (update.content.type === 'text') this.emit({ type: 'text', text: update.content.text })
         break
@@ -86,6 +107,36 @@ export class Session {
       cwd: this.project, mcpServers: []
     }, options)
     this.sessionId = session.sessionId
+    this.readSettings(session.configOptions ?? [])
+  }
+
+  async configure(change?: Configuration['change']) {
+    if (this.busy || this.closed) throw new Error('Session unavailable.')
+    this.busy = true
+    try {
+      if (!this.connection) await this.start()
+      if (this.closed || !this.sessionId || !this.connection) throw new Error('Session closed.')
+      if (change) {
+        const { setting, value } = change
+        const configId = this.configIds.get(setting)
+        if (!configId || !this.settings[setting]?.options.some(option => option.value === value)) {
+          throw new Error('That option is unavailable for this session.')
+        }
+        const result = await this.connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: this.sessionId, configId, value
+        }, { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true })
+        this.readSettings(result.configOptions)
+      }
+      return this.settings
+    } catch (error) {
+      if (!this.sessionId || this.connection?.signal.aborted) this.close()
+      if (error instanceof RequestError && error.code === -32000) {
+        throw new Error('Sign in with “' + this.launch.login + '” in a terminal and try again.')
+      }
+      throw error
+    } finally {
+      this.busy = false
+    }
   }
 
   async prompt(text: string) {

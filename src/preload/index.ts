@@ -6,6 +6,7 @@ const nimbus: Nimbus = {
   openProject: () => ipcRenderer.invoke('project:open'),
   revealProject: (path) => ipcRenderer.invoke('project:reveal', path),
   pickFiles: (project) => ipcRenderer.invoke('project:files', project),
+  configure: request => ipcRenderer.invoke('session:configure', request),
   prompt: (request) => ipcRenderer.invoke('session:prompt', request),
   cancel: (id) => ipcRenderer.invoke('session:cancel', id),
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
