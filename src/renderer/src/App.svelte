@@ -665,7 +665,8 @@
         }
       }
       threads.unshift(term)
-      select(term)
+      const created = threads[0]
+      select(created)
       return
     }
 
@@ -722,8 +723,9 @@
             agent: targetAgent
           }, { agent: targetAgent, sessionId: newThreadId })
           threads.unshift(forked)
+          const created = threads[0]
           if (options.archiveSource && canArchive(source)) archiveThreads([source])
-          select(forked)
+          select(created)
           if (options.sendNow && goalText) await send()
           return
         }
@@ -793,8 +795,9 @@
 
     pendingHandoffContexts.set(newThreadId, context)
     threads.unshift(handedOff)
+    const created = threads[0]
     if (options.archiveSource && canArchive(source)) archiveThreads([source])
-    select(handedOff)
+    select(created)
     if (options.sendNow && goalText) await send()
   }
 
