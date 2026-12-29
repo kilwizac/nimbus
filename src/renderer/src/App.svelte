@@ -13,6 +13,7 @@
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
+  import ProjectPicker from './ProjectPicker.svelte'
   import ReviewCard from './ReviewCard.svelte'
   import Sidebar from './Sidebar.svelte'
 
@@ -292,6 +293,9 @@
       <img src={nimbus} width="26" height="26" alt="" />Nimbus
       <PanelLeft size={17} />
     </button>
+    {#if workspace}
+      <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
+    {/if}
   </header>
 
   <div class="workspace">
@@ -343,7 +347,7 @@
               </div>
             {/if}
             {#key current.id}
-              <Composer bind:this={composer} thread={active} {project} projects={workspace.projects}
+              <Composer bind:this={composer} thread={active} {project}
                 settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
                 launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
                 onterminal={workspace.claudeTerminal ? openTerminal : undefined}
@@ -468,6 +472,7 @@
   header {
     display: flex;
     align-items: center;
+    gap: 14px;
     height: 50px;
     flex: none;
     padding-left: 21px;
@@ -507,21 +512,24 @@
   .keyboard { margin-block: 6px; }
   .keyboard :global(svg:last-child) { margin-left: auto; color: var(--muted); }
   .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
-  small { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .shortcut:last-child, .threads:last-child { margin-bottom: 0; }
+  small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
   kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
   kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
-  input, .item { width: 100%; }
+  input { width: 100%; }
   input::placeholder { color: var(--muted); }
-  .results { margin-block: 14px; }
+  .results { margin-top: 14px; }
   .row { display: flex; align-items: center; gap: 3px; }
-  .item { min-width: 0; padding: 10px; border-radius: 8px; gap: 10px; }
+  /* Hover fills extend past the text so icons line up with the dialog title. */
+  .item { width: calc(100% + 20px); min-width: 0; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
+  .row .item { margin-right: 0; }
   .item:hover { background: var(--hover); }
   .item[aria-current="true"] { background: var(--selected); }
   .item small { max-width: 36%; }
   .starters, .project { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
-  .threads { margin: 0 0 8px 18px; border-left: 1px solid var(--line); padding-left: 10px; }
-  .threads small, .starters small { display: block; padding: 6px 10px; }
+  .threads { margin: 0 0 8px 8px; border-left: 1px solid var(--line); padding-left: 18px; }
+  .threads > small, .starters small { display: block; padding: 6px 0; }
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
   .actions button:last-child { color: #ffb8b8; }
   @media (max-height: 720px) {

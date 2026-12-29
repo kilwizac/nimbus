@@ -38,7 +38,7 @@ This integration is for local use. [OpenAI excludes commercial and hosted servic
 
 ## Start a session
 
-1. Choose **Projects → Open project** or press **Ctrl+O**. Check the folder above the clouds before sending a prompt.
+1. Choose **Projects → Open project** or press **Ctrl+O**. Check the folder in the title bar before sending a prompt.
 2. Pick an agent in the composer. For a Claude subscription, select **Claude Agent → Open terminal** or open **Settings → Agents → Claude Agent** and choose **Open terminal**. Review the folder before confirming trust.
 3. In chat, send with **Enter** and interrupt with **Esc**. The paperclip inserts project-relative file names as text. In the terminal, interact directly with Claude Code.
 4. Press **Ctrl+N** to start another session. **Recent sessions** lists chats and terminals. **Ctrl+K** searches chat messages only. **Ctrl+B** toggles the sidebar.

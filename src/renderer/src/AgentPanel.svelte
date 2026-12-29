@@ -203,7 +203,7 @@
   .heading, .controls, small, .terminal { display: flex; align-items: center; gap: 8px; }
   .heading { justify-content: space-between; margin-bottom: 6px; }
   h3 { margin: 0; font-size: 14px; font-weight: 550; }
-  section { margin: 2px -8px; border-radius: 10px; }
+  section { margin: 2px -10px; border-radius: 10px; }
   section:has([aria-expanded="true"]) { background: #14161b; }
   .summary {
     width: 100%;
@@ -222,7 +222,7 @@
   small { gap: 5px; }
   .source small { justify-content: end; }
   .source :global(svg.verified) { color: #95d5b9; }
-  .details { padding: 0 14px 14px 39px; }
+  .details { padding: 0 10px 14px 39px; }
   code { font-size: 12px; user-select: text; }
   .details > code { display: block; margin-top: 4px; }
   .controls { margin-top: 10px; flex-wrap: wrap; }
@@ -232,7 +232,7 @@
   button:not(.summary):hover:enabled { background: var(--selected); }
   button:disabled { cursor: default; opacity: .6; }
   .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
-  .check, .guide { color: var(--accent); gap: 6px; margin-right: -8px; }
+  .check, .guide { color: var(--accent); gap: 6px; margin-right: -10px; }
   .guide { margin-left: auto; gap: 2px; }
   .warning, [role="alert"] { color: #ffc097; }
   p.warning { margin-bottom: 6px; }

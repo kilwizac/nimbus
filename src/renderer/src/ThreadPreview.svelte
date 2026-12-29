@@ -81,7 +81,7 @@
     background: #1d2027;
     color: #c3c8cf;
   }
-  kbd { padding: 3px 6px; color: var(--text); background: #272a31; border: 1px solid #454952; border-radius: 6px; }
+  kbd { padding: 0 6px; font-weight: 550; line-height: 20px; color: var(--text); background: #272a31; border: 1px solid #454952; border-radius: 6px; }
   @media (max-height: 720px) {
     p { height: 42px; -webkit-line-clamp: 2; line-clamp: 2; }
     .preview { margin: 8px 0; padding-top: 8px; }

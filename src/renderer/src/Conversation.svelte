@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { Check, ChevronDown, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
   import AgentIcon from './AgentIcon.svelte'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
@@ -42,7 +42,7 @@
         </div>
       {:else if message.type === 'thought'}
         <details bind:open={message.expanded}>
-          <summary>Reasoning</summary>
+          <summary>Reasoning<ChevronDown size={15} /></summary>
           {#if message.expanded}<Markdown text={message.text} />{/if}
         </details>
       {:else if message.plan}
@@ -72,7 +72,7 @@
         {/snippet}
         {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null}
           <details bind:open={message.expanded}>
-            <summary>{@render toolSummary()}</summary>
+            <summary>{@render toolSummary()}<ChevronDown size={15} /></summary>
             {#if message.expanded}
               <div class="output"><ToolDetails {tool} /></div>
             {/if}
@@ -83,7 +83,7 @@
       {:else}
         <div class={['notice', { failure: message.type === 'error' }]}>
           {#if message.type === 'error'}<CircleAlert size={15} />{/if}
-          {message.text}
+          <span>{message.text}</span>
         </div>
       {/if}
     {/each}
@@ -94,19 +94,21 @@
 </div>
 
 <style>
-  .log { min-height: 0; flex: 1; overflow-y: auto; user-select: text; overflow-anchor: none; }
+  .log { min-height: 0; flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; user-select: text; overflow-anchor: none; }
   .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
   .user { justify-self: end; max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
   .author, .notice { display: flex; align-items: center; gap: 10px; }
-  .author { font-weight: 550; margin-bottom: 12px; }
-  .notice { color: var(--muted); font-size: 13px; }
+  .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; }
+  .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
   .failure { color: #ffacac; }
-  small { margin-left: auto; white-space: nowrap; }
+  small { margin-left: auto; font-size: 12px; white-space: nowrap; }
   details, section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-  summary .notice { display: inline-flex; vertical-align: middle; width: calc(100% - 20px); }
+  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: 13px; line-height: 18px; }
+  summary .notice { flex: 1; min-width: 0; }
+  summary > :global(svg) { margin-left: auto; }
+  details[open] > summary > :global(svg) { transform: rotate(180deg); }
   details[open] summary, strong { margin-bottom: 10px; }
   strong { display: block; }
   .output { overflow: auto; max-height: 50dvh; }

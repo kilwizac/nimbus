@@ -88,9 +88,10 @@
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   legend { font-weight: 550; padding: 0; }
   legend span, p, small, .clear { font-size: 12px; color: var(--muted); }
+  legend span { margin-left: 6px; }
   p, small { display: block; white-space: pre-wrap; margin-top: 3px; }
   p[role="alert"] { color: #ffafa9; }
-  label { display: flex; align-items: start; gap: 9px; padding: 6px; border-radius: 6px; cursor: pointer; }
+  label { display: flex; align-items: start; gap: 9px; margin-left: -6px; padding: 6px; border-radius: 6px; cursor: pointer; }
   label:hover { background: var(--hover); }
   input { margin: 3px 0 0; accent-color: var(--accent); flex-shrink: 0; }
   textarea, input[type="number"] {

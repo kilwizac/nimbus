@@ -33,6 +33,28 @@ test('the build loads the bundled renderer even with a leftover dev server URL',
   }
 })
 
+test('the interface scale ignores a zoom level saved in the profile', async ({}, info) => {
+  const args = ['.', '--user-data-dir=' + info.outputPath('profile')]
+  const zoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
+  let app = await _electron.launch({ args })
+  let expected: number
+  try {
+    await expect((await app.firstWindow()).getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
+    expected = await zoom()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.5))
+    expect(await zoom()).toBeCloseTo(1.5)
+  } finally {
+    await app.close()
+  }
+  app = await _electron.launch({ args })
+  try {
+    await expect((await app.firstWindow()).getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
+    expect(await zoom()).toBeCloseTo(expected)
+  } finally {
+    await app.close()
+  }
+})
+
 test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {
@@ -118,7 +140,7 @@ test('the composer switches projects without moving an existing thread or losing
     }, [folder, other])
     await page.reload()
     const prompt = page.getByRole('region', { name: 'Prompt' })
-    const picker = prompt.getByRole('combobox', { name: 'Project' })
+    const picker = page.getByRole('combobox', { name: 'Project' })
     const message = prompt.getByRole('textbox')
     await message.fill('Keep this first prompt')
     await picker.click()
@@ -153,6 +175,70 @@ test('the composer switches projects without moving an existing thread or losing
     await expect(picker).toHaveValue(other)
     await expect(message).toHaveValue('Unsent follow-up')
     await stop.click()
+  } finally {
+    await app.close()
+  }
+})
+
+test('the composer toolbar fits long settings and lines up with the conversation', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'a project with a long but realistic name', path: 'project' }], platform: process.platform, claudeTerminal: true,
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
+      }))
+      const only = (name: string) => ({ current: name, options: [{ value: name, name }] })
+      ipcMain.removeHandler('session:configure')
+      ipcMain.handle('session:configure', () => ({
+        model: only('A model with a very long display name'), thought_level: only('Extra high'),
+        mode: only('Full access without asking first')
+      }))
+      ipcMain.removeHandler('session:prompt')
+      ipcMain.handle('session:prompt', ({ sender }, { id }: Prompt) => {
+        sender.send('session:update', id, { type: 'text', text: 'A long reply.\n\n'.repeat(40) })
+      })
+    })
+    await page.reload()
+    const prompt = page.getByRole('region', { name: 'Prompt' })
+    const send = prompt.getByRole('button', { name: 'Send' })
+    const truncated = () => page.locator('header .truncate, .toolbar .truncate').evaluateAll(labels =>
+      labels.filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent))
+    const inset = async () => {
+      const [box, button] = await Promise.all([prompt.locator('.composer').boundingBox(), send.boundingBox()])
+      return Math.round(box!.x + box!.width - button!.x - button!.width)
+    }
+    const project = page.getByRole('combobox', { name: 'Project' })
+    const before = await inset()
+    const place = await project.boundingBox()
+    // The widest default labels fit in full.
+    await prompt.getByRole('button', { name: 'Claude Agent' }).click()
+    expect(await truncated()).toEqual([])
+    expect(await inset()).toBe(before)
+    // Opening any composer list leaves the project where it is.
+    for (const [name, list] of [
+      [/^Claude Agent model/, 'Available models'], ['Permission mode', 'Permission modes'], ['Reasoning effort', 'Effort levels']
+    ] as const) {
+      await prompt.getByRole('button', { name }).click()
+      await expect(prompt.getByRole('group', { name: list })).toBeVisible()
+      expect(await project.boundingBox()).toEqual(place)
+    }
+    expect(await inset()).toBe(before)
+    expect(await truncated()).toEqual(['A model with a very long display name', 'Full access without asking first'])
+
+    await prompt.getByRole('textbox').fill('Hello')
+    await prompt.getByRole('textbox').press('Enter')
+    const log = page.getByRole('log')
+    await expect(log).toContainText('A long reply.')
+    expect(await log.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
+    const [messages, composer] = await Promise.all([
+      log.locator('.messages').boundingBox(), prompt.locator('.composer').boundingBox()
+    ])
+    expect(Math.abs(messages!.x - composer!.x)).toBeLessThan(1)
+    expect(await project.boundingBox()).toEqual(place)
   } finally {
     await app.close()
   }

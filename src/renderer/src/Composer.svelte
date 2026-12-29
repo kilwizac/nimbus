@@ -4,18 +4,16 @@
   import { agentIds, chatAvailable, type AgentId, type Command, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
-  import ProjectPicker from './ProjectPicker.svelte'
   import blueHour from './blue-hour.png'
 
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
   let {
-    thread, project, projects, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
+    thread, project, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     thread?: Thread
     project?: Project
-    projects: Project[]
     launcher: LauncherInfo
     agent: AgentId
     settings?: Settings
@@ -242,7 +240,6 @@
             </button>
           {/each}
         </div>
-        <ProjectPicker {project} {projects} {onproject} inThread={!!thread} onfocusin={() => picker = undefined} />
         {#if available && (!settings || settings.thought_level)}
           <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
             disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
@@ -251,6 +248,7 @@
             <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
             <ChevronDown size={14} />
           </button>
+          <span class="rule"></span>
         {/if}
         {#if available}
           <button class="mode" title={settings ? 'Permission mode · ' + mode : 'Check permission mode'}
@@ -362,7 +360,7 @@
     resize: none;
     width: 100%;
     field-sizing: content;
-    min-height: 38px;
+    min-height: 48px;
     max-height: min(26dvh, 220px);
     padding: 0;
     background: none;
@@ -377,10 +375,19 @@
   .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
-  .toolbar { margin-top: 8px; gap: 10px; }
-  .toolbar .icon { color: #cdd2d9; margin-left: -4px; }
+  .toolbar { margin-top: 8px; }
+  .toolbar .icon { color: #cdd2d9; margin: 0 10px 0 -4px; }
+  /* A tight toolbar shrinks in stages: the divider, model, then mode.
+     Even a sliver taken from a label would add an ellipsis. */
+  .rule {
+    flex: 0 1e12 15px;
+    min-width: 1px;
+    height: 16px;
+    background: linear-gradient(#454952, #454952) center / 1px 100% no-repeat;
+  }
   .send {
     flex: none;
+    margin-left: 8px;
     border-radius: 50%;
     width: 36px;
     height: 36px;
@@ -392,6 +399,7 @@
   .send:hover:enabled { background: var(--accent); }
   .send:disabled { cursor: default; }
   .agents {
+    flex-shrink: 1e6;
     min-width: 112px;
     margin-right: auto;
     padding: 3px;
@@ -400,26 +408,27 @@
     border: 1px solid #36393e;
     border-radius: 22px;
   }
-  .welcome .agents { min-width: 200px; }
-  .agents button { flex: none; height: 32px; padding-inline: 7px; border-radius: 20px; gap: 6px; }
+  .welcome .agents { min-width: 176px; }
+  .agents + button { margin-left: 6px; }
+  .agents button { flex: none; height: 32px; padding-inline: 9px; border-radius: 20px; gap: 7px; }
   .agents [aria-pressed="true"] {
-    flex: auto;
+    flex: 0 1 auto;
     min-width: 0;
-    padding-inline: 10px;
+    padding-inline: 12px;
     font-weight: 500;
     background: #32353b;
     border: 1px solid #42454b;
   }
   .agents .truncate { max-width: 186px; }
-  .effort, .mode { height: 32px; gap: 6px; border-radius: 8px; }
-  .effort { min-width: 92px; max-width: 118px; }
-  .mode { flex: none; max-width: 172px; }
+  .effort, .mode { height: 32px; padding-inline: 8px; gap: 6px; border-radius: 8px; }
+  .effort { flex: none; max-width: 134px; }
+  .mode { min-width: 100px; max-width: 220px; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
   .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
   .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled, .options button:hover { background: #ffffff14; }
   .options {
-    margin-top: 14px;
+    margin: 14px 0 0 -4px;
     padding-top: 12px;
     border-top: 1px solid #ffffff20;
     max-height: min(25dvh, 209px);
@@ -458,6 +467,7 @@
   .terminal button:hover { text-decoration: underline; }
   @media (max-height: 720px) {
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
+    textarea { min-height: 38px; }
     .welcome textarea { min-height: 48px; }
     .options { max-height: 129px; }
     section { margin-bottom: 18px; }

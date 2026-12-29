@@ -2,12 +2,11 @@
   import { Check, ChevronDown, Folder, FolderPlus } from '@lucide/svelte'
   import type { Project } from '../../shared/bridge'
 
-  let { project, projects, inThread, onproject, onfocusin }: {
+  let { project, projects, inThread, onproject }: {
     project?: Project
     projects: Project[]
     inThread: boolean
     onproject: (path?: string) => void
-    onfocusin: () => void
   } = $props()
 
   function choose(select: HTMLSelectElement) {
@@ -20,7 +19,7 @@
 
 <select aria-label="Project" title={project?.path ?? 'Open project'}
   aria-describedby={inThread ? 'project-switch-notice' : undefined}
-  value={project?.path ?? '-'} {onfocusin} onchange={event => choose(event.currentTarget)}
+  value={project?.path ?? '-'} onchange={event => choose(event.currentTarget)}
   onkeydown={event => {
     // Dismissing the menu must not also stop a running thread.
     if (event.key === 'Escape' && event.currentTarget.matches(':open')) event.stopPropagation()
@@ -52,8 +51,8 @@
   select, select::picker(select) { appearance: base-select; }
   select::picker-icon, option::checkmark { display: none; }
   select {
-    min-width: 88px;
-    max-width: 180px;
+    min-width: 80px;
+    max-width: min(420px, 45%);
     height: 32px;
     padding: 0 8px;
     background: none;
@@ -61,20 +60,20 @@
     border-radius: 8px;
     font-weight: 450;
     letter-spacing: -.01em;
+    -webkit-app-region: no-drag;
   }
   select:hover { background: var(--hover); }
   select:open { background: #32353b; }
   button { min-width: 0; gap: 6px; }
-  button .truncate { max-width: 122px; }
   button :global(svg:first-child), option :global(svg) { color: #c3c8cf; }
   button :global(svg:last-child) { color: var(--muted); }
   select:open button :global(svg:last-child) { transform: rotate(180deg); }
   select::picker(select) {
-    position-area: top span-left;
-    justify-self: end;
-    align-self: end;
-    margin: 0 0 8px;
-    width: 264px;
+    position-area: bottom span-right;
+    justify-self: start;
+    align-self: start;
+    margin: 8px 0 0;
+    width: max(264px, anchor-size(width) + 32px);
     max-height: min(320px, 100% - 16px);
     overflow-y: auto;
     overscroll-behavior: contain;

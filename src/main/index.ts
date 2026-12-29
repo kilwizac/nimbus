@@ -219,6 +219,9 @@ function setupBridge(window: BrowserWindow) {
   })
 }
 
+// Scales the whole interface. Sizes in the renderer match the designs at 100%.
+const zoom = 0.8
+
 function createWindow() {
   const window = new BrowserWindow({
     title: 'Nimbus',
@@ -230,17 +233,19 @@ function createWindow() {
     backgroundColor: '#111216',
     titleBarStyle: 'hidden',
     // Native controls align with the zoomed 50px header, excluding its bottom border.
-    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: 44 },
-    trafficLightPosition: { x: 14, y: 15 },
+    titleBarOverlay: { color: '#111216', symbolColor: '#c3c8cf', height: Math.round(50 * zoom) - 1 },
+    trafficLightPosition: { x: 14, y: 13 },
     show: false,
     webPreferences: {
-      zoomFactor: 0.9,
+      zoomFactor: zoom,
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
     }
   })
+  // Chromium remembers zoom per host in the profile, which would override the default above.
+  window.webContents.on('did-navigate', () => window.webContents.setZoomFactor(zoom))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.on('will-redirect', event => event.preventDefault())

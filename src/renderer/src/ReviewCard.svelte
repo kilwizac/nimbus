@@ -81,7 +81,7 @@
   header { color: var(--muted); font-size: 13px; }
   header :global(svg) { color: #f6c676; }
   strong { font-weight: 550; white-space: nowrap; color: var(--text); }
-  small { white-space: nowrap; margin-left: auto; color: #f6c676; }
+  small { white-space: nowrap; margin-left: auto; font-size: 12px; color: #f6c676; }
   .body, footer { overflow-y: auto; overscroll-behavior: contain; }
   .body { padding: 0 16px 14px; }
   h2 { font-size: 15px; font-weight: 550; line-height: 1.5; margin-bottom: 10px; white-space: pre-wrap; }
@@ -96,7 +96,7 @@
     text-align: left;
     user-select: none;
   }
-  button small { display: block; margin-top: 2px; }
+  button small { display: block; margin: 2px 0 0; }
   button:hover { background: #ffffff12; }
   .allow { border-color: #4a5c87; background: #293653; color: #c7d6ff; }
   .allow:hover { background: #394d76; }
