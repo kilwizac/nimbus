@@ -17,7 +17,7 @@
   <a href="https://github.com/kilwizac/nimbus/issues/new/choose">Report a bug</a>
 </p>
 
-![The Nimbus home screen, with blue and gold clouds above a message box that asks “What shall we build?”](docs/workspace.png)
+![The Nimbus home screen, with blue and gold clouds above the words “What shall we build?” and a message box with Codex selected](docs/workspace.png)
 
 Open a project, pick an agent and tell it what you need. Start another while the first one works. Nimbus shows you who's busy, who's finished and who's waiting for you.
 
@@ -28,9 +28,9 @@ Open a project, pick an agent and tell it what you need. Start another while the
 
 ### Review changes before they happen
 
-When an agent asks for permission, Nimbus shows you the request first. Read the edit, then allow it or turn it down.
+When an agent asks for permission, Nimbus shows you the request first. Read the edit, then allow it or turn it down. If you're not sure, ask another agent for a second opinion.
 
-![Codex asking to edit a file in Nimbus, with the changed lines highlighted and buttons to deny or allow](docs/review.png)
+![Codex asking to edit a file in Nimbus, with the changed lines highlighted and buttons to deny it, allow it or get a second opinion](docs/review.png)
 
 ### Keep several agents going
 
@@ -38,15 +38,22 @@ Each conversation gets its own spot in the sidebar. A blue dot means the agent i
 
 ![The Nimbus thread list with three conversations and a preview of the one where Codex is waiting for a response](docs/threads.png)
 
+### Hand work to another agent
+
+Choose **Hand off session** from the session menu (**⋯**) to continue with a different agent. You decide what carries over, including the goal, key decisions and file changes.
+
+### See what's left of your plan
+
+Bars in the sidebar show how much of your Codex and Antigravity limits remain. Hover over them to see when each limit resets. Claude limits are off until you turn them on in **Settings**.
+
 ### Use the accounts you already have
 
-Nimbus runs each agent on your computer and leaves sign-in to the agent itself.
+Nimbus runs the agents installed on your computer and leaves sign-in to each one. The message box only shows the agents you have, so you can start with one and add others later.
 
 | Agent | How to connect |
 | --- | --- |
-| **Codex** | Sign in with ChatGPT |
-| **Claude, with a subscription** | Install Claude Code, then run it in the built-in terminal |
-| **Claude, in chat** | Use an Anthropic API key or a supported cloud provider, billed separately from a subscription |
+| **Codex** | Install the Codex CLI, then sign in with ChatGPT |
+| **Claude** | Install Claude Code, then sign in with your Claude subscription. You can also use an Anthropic API key or a supported cloud provider, billed separately |
 | **Antigravity (Gemini)** | Install the Antigravity CLI, then sign in with Google |
 
 [Connect your agents](docs/agents.md) walks you through each one, including billing and provider rules.
@@ -66,7 +73,7 @@ The first launch takes a little longer while it downloads Electron. You can look
 
 Once Nimbus opens:
 
-1. **Connect an agent.** Open **Settings**, expand the agent you want and follow the steps.
+1. **Connect an agent.** Install Codex, Claude Code or Antigravity if you haven't yet. Then open **Settings → Agents**, choose **Check CLIs**, expand your agent and sign in.
 2. **Open a project.** Press **Ctrl+O** and choose a folder.
 3. **Say what you'd like to build.** Pick your agent, describe the task and press **Enter**.
 
