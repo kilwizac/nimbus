@@ -1,16 +1,19 @@
 <script lang="ts">
   import { Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
+  import type { MeteredAgent } from '../../shared/bridge'
   import type { Thread, ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
+  import UsageButton from './UsageButton.svelte'
 
-  let { modifier, running, threads, active, navigation, floating, onselect, onnew, ondialog }: {
+  let { modifier, running, threads, active, navigation, floating, models, onselect, onnew, ondialog }: {
     modifier: string
     running: number
     threads: Thread[]
     active?: Thread
     navigation?: ThreadNavigation
     floating: boolean
+    models: Partial<Record<MeteredAgent, string>>
     onselect: (thread: Thread) => void
     onnew: () => void
     ondialog: (name: 'Search' | 'Projects' | 'Recent sessions' | 'Settings') => void
@@ -100,7 +103,8 @@
     </div>
   {/if}
 
-  <button aria-label="Settings" class="settings" title="Settings ({modifier}+,)" onclick={() => ondialog('Settings')}>
+  <UsageButton {models} />
+  <button aria-label="Settings" title="Settings ({modifier}+,)" onclick={() => ondialog('Settings')}>
     <Settings size={18} />
   </button>
 </nav>
@@ -131,7 +135,6 @@
   button:hover { color: var(--text); background: var(--hover); }
   .new { background: #272a31; color: var(--text); }
   .new:hover { background: var(--edge); }
-  .settings { margin-top: auto; }
   .threads {
     display: flex;
     flex-direction: column;

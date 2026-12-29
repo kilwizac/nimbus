@@ -17,6 +17,25 @@ export type LauncherIssue = 'invalid-override' | 'missing-node' | 'missing-adapt
 export type LauncherInfo =
   | { source: 'installed' | 'bundled'; validation?: CliValidation }
   | { source: null; reason: LauncherIssue }
+// Agents whose CLI reports plan limits to other apps.
+export const meteredAgents = ['codex', 'antigravity'] as const
+export type MeteredAgent = (typeof meteredAgents)[number]
+export interface LimitWindow {
+  label: string
+  // Percentage from 0 to 100.
+  left: number
+  resetsAt?: number
+}
+// Models that share limits.
+export interface LimitPool {
+  name?: string
+  models: string[]
+  windows: LimitWindow[]
+}
+export type Limits =
+  | { state: 'ready'; pools: LimitPool[]; credits?: number }
+  | { state: 'setup' | 'outdated' | 'unsupported' | 'failed' }
+
 export interface AgentSetup {
   launchers: Record<AgentId, LauncherInfo>
   claudeTerminal: boolean
@@ -138,6 +157,8 @@ export interface Nimbus {
   cancelCliCheck(): Promise<void>
   account(agent: AgentId, action: AccountAction): Promise<AccountState>
   cancelAccount(agent: AgentId): Promise<void>
+  limits(agent: MeteredAgent): Promise<Limits>
+  onLimits(callback: (agent: MeteredAgent, limits: Limits) => void): () => void
   agentDocs(agent: AgentId | 'claude-terminal'): Promise<void>
   openLink(link: Link): Promise<void>
   setScale(scale: Scale): Promise<void>

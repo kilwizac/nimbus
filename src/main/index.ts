@@ -1,12 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { agentIds, agents, links, scales, type AgentId, type SessionKey, type Project, type Workspace } from '../shared/bridge'
+import {
+  agentIds, agents, links, meteredAgents, scales,
+  type AgentId, type Limits, type MeteredAgent, type SessionKey, type Project, type Workspace
+} from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
 import { applyScale, getScale, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
+import { readLimits } from './usage'
 import icon from '../../resources/nimbus.png?asset'
 
 const sessionSchema = z.object({
@@ -28,6 +32,8 @@ function setupBridge(window: BrowserWindow) {
   const terminals = new Map<string, ClaudeTerminal>()
   const projects = new Map<string, Project>()
   const accounts = new Map<AgentId, AbortController>()
+  const limitReads = new Map<MeteredAgent, { result: Promise<Limits>; cancel: AbortController }>()
+  const limitsReadAt = new Map<MeteredAgent, number>()
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
   let cliCheck: AbortController | undefined
@@ -70,6 +76,28 @@ function setupBridge(window: BrowserWindow) {
     applyScale(window)
   })
 
+  // One read per agent at a time. Never opens a project, starts a conversation or sends a prompt.
+  function getLimits(agent: MeteredAgent) {
+    const running = limitReads.get(agent)
+    if (running) return running.result
+    const launch = getLaunch(agent)
+    if (!launch) return Promise.resolve<Limits>({ state: 'failed' })
+    const cancel = new AbortController()
+    limitsReadAt.set(agent, Date.now())
+    const result = readLimits(agent, launch, app.getPath('userData'), cancel.signal).finally(() => {
+      if (limitReads.get(agent)?.cancel === cancel) limitReads.delete(agent)
+    })
+    limitReads.set(agent, { result, cancel })
+    return result
+  }
+  async function updateLimits(id: AgentId, minAge = 0) {
+    const agent = meteredAgents.find(item => item === id)
+    if (!agent || window.isDestroyed() || Date.now() - (limitsReadAt.get(agent) ?? 0) < minAge) return
+    const limits = await getLimits(agent)
+    if (!window.isDestroyed()) window.webContents.send('agent:limits-update', agent, limits)
+  }
+  handle('agent:limits', (value: unknown) => getLimits(z.enum(meteredAgents).parse(value)))
+
   const agentSchema = z.enum(agentIds)
   handle('agent:check-clis', async () => {
     if (cliCheck && !cliCheck.signal.aborted) throw new Error('Already checking CLIs.')
@@ -94,7 +122,10 @@ function setupBridge(window: BrowserWindow) {
     accounts.set(agent, controller)
     try {
       // Account setup never opens a project, starts a conversation or sends a prompt.
-      return await runAccountAction(agent, action, launch, app.getPath('userData'), controller.signal)
+      const state = await runAccountAction(agent, action, launch, app.getPath('userData'), controller.signal)
+      // The new account has its own limits.
+      if (action === 'login' && state === 'signed-in') void updateLimits(agent)
+      return state
     } finally {
       if (accounts.get(agent) === controller) accounts.delete(agent)
     }
@@ -176,7 +207,11 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('session:prompt', async (value: unknown) => {
     const request = promptSchema.parse(value)
-    return getSession(request).prompt(request.text)
+    try {
+      return await getSession(request).prompt(request.text)
+    } finally {
+      void updateLimits(request.agent, 30_000)
+    }
   })
   const answer = z.union([
     z.strictObject({ optionId: z.string() }),
@@ -218,6 +253,9 @@ function setupBridge(window: BrowserWindow) {
     cliCheck?.abort()
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
+    for (const { cancel } of limitReads.values()) cancel.abort()
+    limitReads.clear()
+    limitsReadAt.clear()
     for (const alert of alerts.values()) alert.close()
     alerts.clear()
     for (const terminal of terminals.values()) terminal.close()

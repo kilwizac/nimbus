@@ -59,6 +59,20 @@ Google [ended consumer Gemini CLI access](https://developers.google.com/gemini-c
 
 Section 6 of [Google's terms](https://antigravity.google/terms/) permits ACP interfaces around the unmodified runtime. Keep credentials inside it. Do not proxy raw model requests, modify or bypass the runtime, or pool or resell access. Check your [plan and organization rules](https://antigravity.google/docs/plans/).
 
+## Plan limits
+
+Nimbus shows the limits that each provider's own tools report. It uses your existing CLI sign-in, runs outside your project, and sends no prompt. Only percentages, reset times, credit balances and model names reach the interface.
+
+| Agent | Source |
+| --- | --- |
+| Codex | `quota/status` from the Codex ACP adapter, which asks OpenAI's local app server for your [rate limits](https://learn.chatgpt.com/docs/app-server) |
+| Antigravity | [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/), in version 1.5.22 or newer. Nimbus checks `agy login --status` first, so a check never starts a sign-in |
+| Claude | Nothing. Type `/usage` in the Claude Code terminal |
+
+Anthropic requires prior approval to offer Claude.ai [rate limits](https://code.claude.com/docs/en/agent-sdk/overview#get-started) in third-party products, and its docs don't say whether displaying them counts. Nimbus leaves them to the CLI. Don't add a background `claude` call to read them without Anthropic's written approval.
+
+Some accounts have no limits to show, such as API-key logins and accounts whose organization hides them.
+
 ## Launcher troubleshooting
 
 **Installed CLI** and **Bundled CLI** show where Nimbus found the launcher. **Check CLIs** checks whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.

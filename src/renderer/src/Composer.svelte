@@ -3,13 +3,14 @@
   import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Shield, Square, Terminal } from '@lucide/svelte'
   import { agentIds, chatAvailable, claudeSubscriptionHelp, type AgentId, type Command, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
+  import type { Notice } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import blueHour from './blue-hour.png'
 
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
   let {
-    id, thread, project, launcher, agent, settings, commands = [], configuring, configure, onagent, value = $bindable(),
+    id, thread, project, launcher, agent, notice, settings, commands = [], configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     id: string
@@ -17,6 +18,7 @@
     project?: Project
     launcher: LauncherInfo
     agent: AgentId
+    notice?: Notice
     settings?: Settings
     commands?: Command[]
     configuring: boolean
@@ -321,6 +323,13 @@
         </div>
       {/if}
     </div>
+    {#if notice}
+      <div class={['limit', { reached: notice.reached }]} role="status">
+        <strong>{notice.message}</strong>
+        <span>{notice.detail}</span>
+        <button popovertarget="usage">View usage</button>
+      </div>
+    {/if}
     {#if agent === 'claude' && (!thread || subscribed) && (onterminal || available)}
       <div class={['terminal', { subscribed }]} role={error && subscribed ? 'status' : undefined}>
         <span>{error && subscribed ? error : 'Use your subscription in Claude Code'}</span>
@@ -526,6 +535,13 @@
   .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
   .welcome .error { order: 0; padding: 12px 0 0; }
   .error button { color: var(--accent); display: inline; }
+  .limit { order: -1; display: flex; align-items: baseline; gap: 12px; padding: 0 20px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .welcome .limit { order: 0; width: var(--content); padding: 14px 20px 0; }
+  .limit strong { font-weight: 400; color: #ffb8a5; }
+  .limit.reached strong { color: #ffb8b8; }
+  .limit span { flex: 1; }
+  .limit button { flex: none; color: var(--accent); }
+  .limit button:hover { text-decoration: underline; }
   .closed { gap: 12px; justify-content: center; color: var(--muted); }
   .closed button { color: var(--accent); }
   .terminal {

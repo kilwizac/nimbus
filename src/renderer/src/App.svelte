@@ -4,7 +4,7 @@
     BookOpen, Bug, Check, Folder, FolderOpen, FolderPlus,
     GitPullRequest, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
-  import { type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
+  import { type AgentId, type Configuration, type MeteredAgent, type Workspace } from '../../shared/bridge'
   import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
@@ -16,6 +16,8 @@
   import ReviewCard from './ReviewCard.svelte'
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
+  import { applyLimits, limitNotice, selectedModel, watchLimits } from './usage.svelte'
+  import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
   type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session'
@@ -48,16 +50,31 @@
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
+  let usageOpen = $state(false)
+  // The model each agent would use next: the open session's, or the newest one that has started.
+  let models = $derived({ codex: modelFor('codex'), antigravity: modelFor('antigravity') })
+  let notice = $derived(current.agent === 'claude' ? undefined
+    : limitNotice(current.agent, selectedModel(current.settings), !active))
+
+  function modelFor(agent: MeteredAgent) {
+    if (current.agent === agent && current.settings) return selectedModel(current.settings)
+    return selectedModel(threads.find(thread => thread.agent === agent && thread.settings)?.settings)
+  }
 
   onMount(() => {
+    let stopLimits: (() => void) | undefined
+    let unmounted = false
     api.workspace().then(data => {
       workspace = data
       path = data.projects[0]?.path ?? ''
+      // Pass the reactive copy, which follows later CLI checks.
+      if (!unmounted) stopLimits = watchLimits(workspace)
     }).catch(e => error = errorText(e))
     const stopOpening = api.onOpenSession(id => {
       const thread = threads.find(item => item.id === id)
       if (thread) select(thread)
     })
+    const stopLimitUpdates = api.onLimits(applyLimits)
     const stopUpdates = api.onUpdate((id, update) => {
       const thread = threads.find(item => item.id === id)
       if (thread) {
@@ -68,8 +85,11 @@
       else if (draft.id === id) append(draft, update)
     })
     return () => {
+      unmounted = true
       stopOpening()
       stopUpdates()
+      stopLimitUpdates()
+      stopLimits?.()
     }
   })
 
@@ -190,6 +210,12 @@
     select(threads[0])
   }
 
+  function showTerminal() {
+    const open = threads.find(thread => thread.terminal && !thread.closed)
+    if (open) select(open)
+    else void openTerminal()
+  }
+
   async function send() {
     const text = current.draft.trim()
     if (!text || current.configuring || active?.busy || active?.closed) return
@@ -276,7 +302,8 @@
     if (!workspace || event.isComposing) return
     if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
-    if (event.key === 'Escape' && !event.repeat && active?.busy) void api.cancel(active.id)
+    // Esc closes the usage panel first. It shouldn't also stop the agent.
+    if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen) void api.cancel(active.id)
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
     switch (event.key.toLowerCase()) {
       case 'n': newSession(); break
@@ -307,7 +334,7 @@
 
   <div class="workspace">
     {#if workspace && (sidebar || navigation)}
-      <Sidebar {modifier} {running} {active} {navigation} threads={rail} floating={!sidebar}
+      <Sidebar {modifier} {running} {active} {navigation} {models} threads={rail} floating={!sidebar}
         onselect={select} onnew={() => newSession()} ondialog={show} />
     {/if}
     <main>
@@ -354,7 +381,7 @@
               </div>
             {/if}
             <Composer bind:this={composer} id={current.id} thread={active} {project}
-              settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
+              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} {configure} onagent={switchAgent}
               launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
@@ -366,6 +393,11 @@
     </main>
   </div>
 </div>
+
+{#if workspace}
+  <UsagePanel {workspace} {models} {active} floating={!sidebar} onopen={open => usageOpen = open}
+    onsetup={agent => show('Settings', agent)} onterminal={showTerminal} />
+{/if}
 
 {#snippet sessionRow(thread: Thread)}
   <div class="row">

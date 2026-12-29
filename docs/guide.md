@@ -6,6 +6,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Choose what an agent can do](#choose-what-an-agent-can-do)
 - [Review requests](#review-requests)
 - [Follow an agent's work](#follow-an-agents-work)
+- [Check your usage](#check-your-usage)
 - [Switch between threads](#switch-between-threads)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Settings](#settings)
@@ -42,6 +43,16 @@ You can switch to another thread while a request is waiting.
 Expand a step in the conversation to see its output or file changes. Agents can also share plans, reasoning and notices, or ask you questions. When an agent reports context use and cost, they appear at the top of the session.
 
 If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to resume the session when you send your next message. This only works if the agent supports it. Nimbus never resends the interrupted message. If the permission mode changed, Nimbus asks you to check it before you send again.
+
+## Check your usage
+
+The two bars above the gear in the sidebar show what's left of your plan limits, with Codex on top and Antigravity below. Click them to see every limit and when it resets.
+
+Antigravity has separate limits for Gemini models and for Claude and GPT models. **In use** marks the set your current model draws from, and the bar follows it. If the limit behind your next message drops to 20% or runs out, a note appears next to the message box. You can still send, in case credits cover it.
+
+Nimbus checks when you open the panel and after a turn ends. Once an agent has reported its limits, Nimbus also checks when it starts and about every five minutes while you're using the window. These checks don't send a prompt. If one fails, you see the last reading and its time.
+
+Nimbus doesn't read Claude subscription limits. Open the terminal from the panel and type `/usage`. [Connect your agents](agents.md#plan-limits) explains why.
 
 ## Switch between threads
 
@@ -87,4 +98,4 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 ## What Nimbus keeps
 
-Nimbus remembers your settings. Closing or reloading the window stops every agent and terminal and clears your conversations from Nimbus. Agents may keep their own history, and any changes they made to your files stay.
+Nimbus remembers your settings and which agents have reported plan limits. Closing or reloading the window stops every agent and terminal and clears your conversations from Nimbus. Agents may keep their own history, and any changes they made to your files stay.

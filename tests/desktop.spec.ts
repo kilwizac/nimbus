@@ -151,7 +151,7 @@ test('the composer switches projects without moving an existing thread or losing
       ipcMain.removeHandler('workspace')
       ipcMain.handle('workspace', () => ({
         projects: [], platform: process.platform, claudeTerminal: false,
-        launchers: { codex: { source: 'installed' } }
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
       }))
       dialog.showOpenDialog = async () => {
         const path = paths.shift()

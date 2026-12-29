@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Nimbus, SessionUpdate } from '../shared/bridge'
+import type { Limits, MeteredAgent, Nimbus, SessionUpdate } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
@@ -7,6 +7,12 @@ const nimbus: Nimbus = {
   cancelCliCheck: () => ipcRenderer.invoke('agent:cancel-check'),
   account: (agent, action) => ipcRenderer.invoke('agent:account', agent, action),
   cancelAccount: agent => ipcRenderer.invoke('agent:cancel', agent),
+  limits: agent => ipcRenderer.invoke('agent:limits', agent),
+  onLimits(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, agent: MeteredAgent, limits: Limits) => callback(agent, limits)
+    ipcRenderer.on('agent:limits-update', listener)
+    return () => ipcRenderer.removeListener('agent:limits-update', listener)
+  },
   agentDocs: agent => ipcRenderer.invoke('agent:docs', agent),
   openLink: link => ipcRenderer.invoke('app:link', link),
   setScale: scale => ipcRenderer.invoke('app:scale', scale),
