@@ -1,17 +1,39 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Shield, Square, Terminal } from '@lucide/svelte'
-  import { agentIds, chatAvailable, claudeSubscriptionHelp, type AgentId, type Command, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
-  import { agents, errorText, type Thread } from './workspace'
+  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Link2, Paperclip, Shield, Square, Terminal, X } from '@lucide/svelte'
+  import {
+    agentIds,
+    chatAvailable,
+    claudeSubscriptionHelp,
+    type AgentId,
+    type Command,
+    type Configuration,
+    type ContextMode,
+    type LauncherInfo,
+    type Project,
+    type Setting,
+    type Settings
+  } from '../../shared/bridge'
+  import { agents, errorText, type AttachedThreadRef, type Thread } from './workspace'
   import type { Notice } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import blueHour from './blue-hour.png'
 
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
+  const contextModes: { id: ContextMode; label: string; hint: string }[] = [
+    { id: 'relay', label: 'Relay', hint: 'Summary + git state + negative space' },
+    { id: 'cold-read', label: 'Cold read (read-only)', hint: 'Diff + goal only · Read-only' },
+    { id: 'full', label: 'Full context', hint: 'Recent turns + git state' }
+  ]
+
+  type SlashItem = Command & { builtIn?: 'handoff' | 'thread' }
 
   let {
     id, thread, project, launcher, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
-    modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
+    modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
+    contextMode, oncontextmode, showContextBridge = false,
+    attachedThreads = [], onattach, ondetach, attachableThreads = [],
+    onhandoff, oncontinuewith, otherAvailableAgents = []
   }: {
     id: string
     thread?: Thread
@@ -33,30 +55,63 @@
     onnew: () => void
     onsetup: () => void
     onterminal?: () => void
+    contextMode?: ContextMode
+    oncontextmode?: (mode: ContextMode) => void
+    showContextBridge?: boolean
+    attachedThreads?: AttachedThreadRef[]
+    onattach?: (threadId: string) => void
+    ondetach?: (threadId: string) => void
+    attachableThreads?: { id: string; title: string; agents: AgentId[]; project: string }[]
+    onhandoff?: () => void
+    oncontinuewith?: (agent: AgentId) => void
+    otherAvailableAgents?: AgentId[]
   } = $props()
 
   let input = $state<HTMLTextAreaElement>()
   let error = $state('')
   let picker = $state<Setting>()
   let browseCommands = $state(false)
+  let browseMentions = $state(false)
+  let pickThread = $state(false)
   let box = $state<HTMLDivElement>()
-  let providers = $derived((thread ? [agent] : agentIds).map(id => ({
+  let providers = $derived(agentIds.map(id => ({
     id, active: agent === id, name: agents[id].name
   })))
   let choices = $derived(picker && settings?.[picker])
   let mode = $derived(selected('mode') ?? (settings ? 'Mode unknown' : 'Permissions'))
-  let matches = $derived.by(() => {
-    if (!browseCommands || picker || !/^\/\S*$/.test(value)) return []
-    const prefix = value.slice(1).toLowerCase()
-    return commands.filter(command => command.name.toLowerCase().startsWith(prefix))
+  let builtInCommands = $derived.by((): SlashItem[] => {
+    const items: SlashItem[] = []
+    if (thread && onhandoff) {
+      items.push({ name: 'handoff', description: 'Hand off this thread to another agent', builtIn: 'handoff' })
+    }
+    if (attachableThreads.length && onattach) {
+      items.push({ name: 'thread', description: 'Attach another thread as context', builtIn: 'thread' })
+    }
+    return items
   })
+  let matches = $derived.by((): SlashItem[] => {
+    if (!browseCommands || picker || pickThread || !/^\/\S*$/.test(value)) return []
+    const prefix = value.slice(1).toLowerCase()
+    const combined: SlashItem[] = [...builtInCommands, ...commands]
+    return combined.filter(command => command.name.toLowerCase().startsWith(prefix))
+  })
+  let mentionMatches = $derived.by(() => {
+    if (!browseMentions || picker || !/^@[a-zA-Z]*$/.test(value)) return []
+    const prefix = value.slice(1).toLowerCase()
+    return agentIds.filter(id => id.startsWith(prefix) || agents[id].name.toLowerCase().startsWith(prefix))
+  })
+  let activeContextMode = $derived(contextMode ?? 'relay')
+  let activeContextHint = $derived(contextModes.find(item => item.id === activeContextMode)?.hint ?? '')
   // A session with settings already has a running adapter, even after a rescan.
   let available = $derived(!!settings || chatAvailable(launcher))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
   let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
   // Chat can't use a Claude subscription, so offer the terminal instead of an error.
   let subscribed = $derived(error === claudeSubscriptionHelp || thread?.messages.at(-1)?.text === claudeSubscriptionHelp)
-  let showCommands = $derived(available && browseCommands && !picker && (value === '/' || matches.length > 0))
+  let showCommands = $derived(
+    (available && browseCommands && !picker && (pickThread || value === '/' || matches.length > 0))
+  )
+  let showMentions = $derived(!showCommands && browseMentions && !picker && mentionMatches.length > 0)
 
   // One composer serves every session, so switching doesn't rebuild the page.
   // Clear what belonged to the last session. Async work below checks the ID too.
@@ -64,12 +119,16 @@
     void id
     picker = undefined
     browseCommands = false
+    browseMentions = false
+    pickThread = false
     error = ''
   })
 
   export function focus() {
     picker = undefined
     browseCommands = false
+    browseMentions = false
+    pickThread = false
     input?.focus()
   }
 
@@ -85,6 +144,8 @@
   async function toggle(key: Setting) {
     error = ''
     browseCommands = false
+    browseMentions = false
+    pickThread = false
     if (picker === key) {
       picker = undefined
       return
@@ -119,6 +180,34 @@
     }
   }
 
+  function selectSlashCommand(command: SlashItem) {
+    if (command.builtIn === 'handoff') {
+      value = ''
+      focus()
+      onhandoff?.()
+      return
+    }
+    if (command.builtIn === 'thread') {
+      pickThread = true
+      tick().then(() => {
+        const first = box?.querySelector<HTMLButtonElement>('.commands button')
+        first?.focus()
+      })
+      return
+    }
+    value = '/' + command.name + ' '
+    focus()
+  }
+
+  function selectMention(target: AgentId) {
+    value = ''
+    focus()
+    if (target !== agent) {
+      onagent(target)
+      if (thread) oncontextmode?.('cold-read')
+    }
+  }
+
   function commandKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
     const button = event.currentTarget
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -149,14 +238,23 @@
     onsend()
   }
 
+  function handleInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
+    const text = event.currentTarget.value
+    pickThread = false
+    browseCommands = text.startsWith('/')
+    browseMentions = /^@[a-zA-Z]*$/.test(text)
+  }
+
   function handleKey(event: KeyboardEvent) {
     if (event.isComposing || event.shiftKey) return
-    if (showCommands && event.key === 'Escape') {
+    if ((showCommands || showMentions) && event.key === 'Escape') {
       event.stopPropagation()
       browseCommands = false
+      browseMentions = false
+      pickThread = false
       return
     }
-    if (showCommands && event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) {
+    if ((showCommands || showMentions) && event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) {
       const first = box?.querySelector<HTMLButtonElement>('.commands button')
       if (!first) return
       event.preventDefault()
@@ -191,6 +289,8 @@
     if (!box?.contains(event.target as Node)) {
       picker = undefined
       browseCommands = false
+      browseMentions = false
+      pickThread = false
     }
   }}
   onkeydown={event => {
@@ -208,14 +308,37 @@
   {/if}
 
   {#if thread?.closed}
-    <div class="closed">Session ended <button onclick={onnew}>New session</button></div>
+    <div class="closed">
+      <span>Session ended</span>
+      <button onclick={onnew}>New session</button>
+      {#if oncontinuewith && otherAvailableAgents.length}
+        {#each otherAvailableAgents as other (other)}
+          <button class="relay" onclick={() => oncontinuewith(other)}>Continue with {agents[other].name}</button>
+        {/each}
+      {/if}
+    </div>
   {:else}
     <div class="composer" bind:this={box}>
+      {#if attachedThreads.length}
+        <div class="attached" aria-label="Attached threads">
+          {#each attachedThreads as ref (ref.threadId)}
+            <span class="chip" title={ref.summary}>
+              <Link2 size={12} />
+              <span class="truncate">{ref.title}</span>
+              {#if ondetach}
+                <button type="button" aria-label={'Detach ' + ref.title} onclick={() => ondetach(ref.threadId)}>
+                  <X size={12} />
+                </button>
+              {/if}
+            </span>
+          {/each}
+        </div>
+      {/if}
       <textarea
         bind:this={input}
         bind:value
         onkeydown={handleKey}
-        oninput={event => browseCommands = event.currentTarget.value.startsWith('/')}
+        oninput={handleInput}
         onfocus={() => picker = undefined}
         rows="2"
         maxlength="100000"
@@ -224,19 +347,34 @@
         spellcheck="false"
       ></textarea>
       {#if showCommands}
-        <div class="options commands" popover="manual" {@attach show} role="group" aria-label="Slash commands">
-          {#if configuring || preloading}
+        <div class="options commands" popover="manual" {@attach show} role="group" aria-label={pickThread ? 'Attach thread' : 'Slash commands'}>
+          {#if pickThread}
+            {#each attachableThreads as item (item.id)}
+              <button aria-label={item.title} onkeydown={commandKey} onclick={() => {
+                onattach?.(item.id)
+                value = ''
+                focus()
+              }}>
+                <span class="thread-option">
+                  <span class="thread-icons">
+                    {#each item.agents as itemAgent (itemAgent)}<AgentIcon agent={itemAgent} size={13} />{/each}
+                  </span>
+                  <span class="truncate">{item.title}</span>
+                  <small>{item.project}</small>
+                </span>
+              </button>
+            {:else}
+              <p role="status">No other threads to attach.</p>
+            {/each}
+          {:else if configuring || preloading}
             <p role="status">Loading {agents[agent].name} commands…</p>
-          {:else if !settings}
+          {:else if !settings && !matches.some(c => c.builtIn)}
             <button onclick={loadCommands} onkeydown={commandKey}>Load slash commands</button>
           {:else}
             {#each matches as command, i (command.name)}
               <button aria-label={'/' + command.name} aria-describedby={command.description ? 'command-' + i : undefined}
                 title={command.description}
-                onkeydown={commandKey} onclick={() => {
-                  value = '/' + command.name + ' '
-                  focus()
-                }}>
+                onkeydown={commandKey} onclick={() => selectSlashCommand(command)}>
                 <span class="truncate">/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}
                   {#if command.description}<small id={'command-' + i}>{command.description}</small>{/if}
                 </span>
@@ -245,6 +383,18 @@
               <p role="status">{agents[agent].name} hasn’t provided any slash commands.</p>
             {/each}
           {/if}
+        </div>
+      {:else if showMentions}
+        <div class="options commands" popover="manual" {@attach show} role="group" aria-label="Mention agent">
+          {#each mentionMatches as target (target)}
+            <button aria-label={'@' + target} onkeydown={commandKey} onclick={() => selectMention(target)}>
+              <span class="thread-option">
+                <AgentIcon agent={target} size={14} />
+                <span>@{target}</span>
+                <small>{agents[target].name}{thread && target !== agent ? ' · Cold read' : ''}</small>
+              </span>
+            </button>
+          {/each}
         </div>
       {/if}
       <div class="toolbar">
@@ -256,7 +406,7 @@
             <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
               aria-expanded={active ? picker === 'model' : undefined}
               title={active ? 'Choose ' + name + ' model' : name}
-              disabled={active && (thread?.busy || configuring || !available)}
+              disabled={(active && (thread?.busy || configuring || !available)) || (!active && !!thread?.busy)}
               onclick={() => {
                 if (active) void toggle('model')
                 else onagent(id)
@@ -324,10 +474,26 @@
         </div>
       {/if}
     </div>
+    {#if thread && showContextBridge}
+      <div class="bridge" role="region" aria-label="Join context">
+        <div class="segmented" role="group" aria-label="Context mode">
+          {#each contextModes as item (item.id)}
+            <button type="button" aria-pressed={activeContextMode === item.id}
+              onclick={() => oncontextmode?.(item.id)}>
+              {item.label}
+            </button>
+          {/each}
+        </div>
+        <span class="bridge-hint truncate" title={activeContextHint}>{activeContextHint}</span>
+      </div>
+    {/if}
     {#if notice}
       <div class={['limit', { reached: notice.reached }]} role="status">
         <strong>{notice.message}</strong>
         <span>{notice.detail}</span>
+        {#if notice.reached && notice.switchTo && oncontinuewith}
+          <button onclick={() => oncontinuewith(notice.switchTo!)}>Continue with {agents[notice.switchTo].name}</button>
+        {/if}
         <button popovertarget="usage">View usage</button>
       </div>
     {/if}
@@ -386,6 +552,28 @@
   }
   .welcome .composer { flex: none; width: var(--content); }
   .composer:focus-within { border-color: #798bb6; }
+  .attached { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    height: 24px;
+    padding: 0 6px 0 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: #d6d9e0;
+    background: #ffffff0e;
+    border: 1px solid var(--edge);
+  }
+  .chip button {
+    color: var(--muted);
+    width: 16px;
+    height: 16px;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  .chip button:hover { color: var(--text); background: #ffffff18; }
   textarea {
     display: block;
     resize: none;
@@ -431,7 +619,7 @@
   .send:disabled { cursor: default; }
   .agents {
     flex-shrink: 1e6;
-    min-width: 112px;
+    min-width: 176px;
     margin-right: auto;
     padding: 3px;
     gap: 1px;
@@ -439,7 +627,6 @@
     border: 1px solid #36393e;
     border-radius: 22px;
   }
-  .welcome .agents { min-width: 176px; }
   .agents + button { margin-left: 6px; }
   .agents button {
     flex: none;
@@ -531,20 +718,56 @@
   .options small { margin-left: 8px; }
   .hint { margin-left: 6px; }
   .commands button > span { min-width: 0; }
+  .thread-option { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+  .thread-option small { margin-left: auto; flex: none; }
+  .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  /* In a thread the composer sits at the bottom, so errors go above it and it stays put. */
+  /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
+  .bridge {
+    order: -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 0 12px 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: #17191c;
+    border: 1px solid #36393e;
+    border-radius: 999px;
+  }
+  .segmented button {
+    height: 22px;
+    padding-inline: 10px;
+    border-radius: 999px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .segmented button:hover { color: var(--text); }
+  .segmented button[aria-pressed="true"] {
+    background: #32353b;
+    color: var(--text);
+  }
+  .bridge-hint { min-width: 0; flex: 1; }
   .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
   .welcome .error { order: 0; padding: 12px 0 0; }
   .error button { color: var(--accent); display: inline; }
-  .limit { order: -1; display: flex; align-items: baseline; gap: 12px; padding: 0 20px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 20px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
   .welcome .limit { order: 0; width: var(--content); padding: 14px 20px 0; }
   .limit strong { font-weight: 400; color: #ffb8a5; }
   .limit.reached strong { color: #ffb8b8; }
-  .limit span { flex: 1; }
+  .limit span { flex: 1; min-width: 120px; }
   .limit button { flex: none; color: var(--accent); }
   .limit button:hover { text-decoration: underline; }
-  .closed { gap: 12px; justify-content: center; color: var(--muted); }
+  .closed { gap: 12px; flex-wrap: wrap; justify-content: center; color: var(--muted); }
   .closed button { color: var(--accent); }
+  .closed button:hover { text-decoration: underline; }
   .terminal {
     color: var(--muted);
     display: flex;

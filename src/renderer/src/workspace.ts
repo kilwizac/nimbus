@@ -1,16 +1,78 @@
 import type { PlanUpdateContent } from '@agentclientprotocol/sdk'
-import type { AgentId, Command, Project, PromptOutcome, Settings, SessionUpdate, Tool, Usage } from '../../shared/bridge'
+import {
+  agents,
+  type AgentId,
+  type Command,
+  type ContextMode,
+  type HandoffCapsule,
+  type HandoffMode,
+  type Project,
+  type PromptOutcome,
+  type Review,
+  type SessionUpdate,
+  type Settings,
+  type Tool,
+  type Usage,
+  type WorktreeInfo
+} from '../../shared/bridge'
 
-export { agents } from '../../shared/bridge'
+export { agents }
 
-interface Message {
+export interface ParticipantSession {
+  sessionId: string
+  agent: AgentId
+  role: 'driver' | 'cold-read'
+  settings?: Settings
+  commands?: Command[]
+  usage?: Usage
+  configuring?: boolean
+  preloading?: boolean
+  busy: boolean
+  stopping?: boolean
+  closed: boolean
+  outcome?: PromptOutcome
+  lastSeenTurnIndex: number
+}
+
+export interface ThreadHandoffMeta {
+  parentThreadId: string
+  parentTitle: string
+  parentAgents: AgentId[]
+  mode: HandoffMode
+  fromMessageId?: string
+  worktree?: WorktreeInfo
+}
+
+export interface AttachedThreadRef {
+  threadId: string
+  title: string
+  agents: AgentId[]
+  summary: string
+  touchedFiles: string[]
+}
+
+export interface Message {
   id: string
-  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan'
+  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider'
   text: string
+  agent?: AgentId
+  sessionId?: string
   messageId?: string
   expanded?: boolean
   tool?: Tool
   plan?: PlanUpdateContent
+  contextMode?: ContextMode
+  contextDetail?: string
+  promoted?: boolean
+}
+
+export interface TaggedReview {
+  type: 'review'
+  id: string
+  review: Review
+  refreshed?: boolean
+  agent?: AgentId
+  sessionId?: string
 }
 
 export interface Draft {
@@ -35,7 +97,7 @@ export interface Thread extends Draft {
   project: Project
   title: string
   messages: Message[]
-  reviews?: Extract<SessionUpdate, { type: 'review' }>[]
+  reviews?: TaggedReview[]
   busy: boolean
   stopping?: boolean
   closed: boolean
@@ -43,20 +105,231 @@ export interface Thread extends Draft {
   archivedAt?: number
   outcome?: PromptOutcome
   attention?: ThreadAttention
+  sessions?: Partial<Record<AgentId, ParticipantSession>>
+  participants?: AgentId[]
+  pendingContextMode?: ContextMode
+  handoff?: ThreadHandoffMeta
+  attachedThreads?: AttachedThreadRef[]
+  terminalBanner?: string
 }
 
 export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
 
+function turnCount(thread: Thread) {
+  let count = 0
+  for (const m of thread.messages) {
+    if (m.type === 'user') count++
+  }
+  return count
+}
+
+function anySessionBusy(thread: Thread) {
+  if (thread.busy) return true
+  if (!thread.sessions) return false
+  for (const session of Object.values(thread.sessions)) {
+    if (session?.busy) return true
+  }
+  return false
+}
+
+function anySessionStopping(thread: Thread) {
+  if (thread.stopping) return true
+  if (!thread.sessions) return false
+  for (const session of Object.values(thread.sessions)) {
+    if (session?.stopping) return true
+  }
+  return false
+}
+
+function allSessionsClosed(thread: Thread) {
+  if (!thread.sessions) return thread.closed
+  const list = Object.values(thread.sessions).filter((s): s is ParticipantSession => !!s)
+  if (!list.length) return thread.closed
+  return list.every(s => s.closed)
+}
+
+export function ensureSessions(thread: Thread): Partial<Record<AgentId, ParticipantSession>> {
+  if (!thread.sessions) thread.sessions = {}
+  const existing = Object.values(thread.sessions).filter((s): s is ParticipantSession => !!s)
+  if (!thread.sessions[thread.agent]) {
+    const hasPrimaryId = existing.some(s => s.sessionId === thread.id)
+    const isInitial = existing.length === 0 && !hasPrimaryId
+    thread.sessions[thread.agent] = {
+      sessionId: hasPrimaryId ? crypto.randomUUID() : thread.id,
+      agent: thread.agent,
+      role: 'driver',
+      settings: isInitial ? thread.settings : undefined,
+      commands: isInitial ? thread.commands : undefined,
+      usage: isInitial ? thread.usage : undefined,
+      configuring: isInitial ? thread.configuring : undefined,
+      preloading: isInitial ? thread.preloading : undefined,
+      busy: isInitial ? thread.busy : false,
+      stopping: isInitial ? thread.stopping : undefined,
+      closed: isInitial ? thread.closed : false,
+      outcome: isInitial ? thread.outcome : undefined,
+      lastSeenTurnIndex: isInitial ? turnCount(thread) : 0
+    }
+  }
+  if (!thread.participants) {
+    thread.participants = Object.keys(thread.sessions) as AgentId[]
+  } else if (!thread.participants.includes(thread.agent)) {
+    thread.participants.push(thread.agent)
+  }
+  return thread.sessions
+}
+
+export function activeSession(thread: Thread): ParticipantSession {
+  const sessions = ensureSessions(thread)
+  return sessions[thread.agent]!
+}
+
+export function threadSessionIds(thread: Thread): string[] {
+  const ids = new Set<string>([thread.id])
+  if (thread.sessions) {
+    for (const session of Object.values(thread.sessions)) {
+      if (session?.sessionId) ids.add(session.sessionId)
+    }
+  }
+  return [...ids]
+}
+
+export function findThreadBySession(
+  threads: Thread[],
+  sessionId: string
+): { thread: Thread; agent: AgentId; sessionId: string } | undefined {
+  for (const thread of threads) {
+    if (thread.sessions) {
+      for (const [agent, session] of Object.entries(thread.sessions)) {
+        if (session?.sessionId === sessionId) {
+          return { thread, agent: agent as AgentId, sessionId }
+        }
+      }
+    }
+  }
+  for (const thread of threads) {
+    if (thread.id === sessionId) {
+      return { thread, agent: thread.agent, sessionId: thread.id }
+    }
+  }
+  return undefined
+}
+
+export function needsContextBridge(thread: Thread, targetAgent: AgentId): boolean {
+  if (thread.terminal) return false
+  const turns = turnCount(thread)
+  if (turns === 0) return false
+  const session = thread.sessions?.[targetAgent]
+  if (!session) return thread.agent !== targetAgent
+  return session.lastSeenTurnIndex < turns
+}
+
+export function threadParticipants(thread: Thread): AgentId[] {
+  const seen = new Set<AgentId>()
+  for (const agent of thread.participants ?? []) seen.add(agent)
+  for (const agent of Object.keys(thread.sessions ?? {}) as AgentId[]) seen.add(agent)
+  for (const message of thread.messages) {
+    if (message.type !== 'divider' && message.agent) seen.add(message.agent)
+  }
+  if (!seen.size) seen.add(thread.agent)
+  return [...seen]
+}
+
+function collectTouchedFiles(thread: Thread): string[] {
+  const files = new Set<string>()
+  for (const message of thread.messages) {
+    const tool = message.tool
+    if (!tool) continue
+    for (const loc of tool.locations ?? []) {
+      if (loc.path) files.add(loc.path)
+    }
+    for (const item of tool.content ?? []) {
+      if (item.type === 'diff' && item.path) files.add(item.path)
+    }
+    if (files.size >= 20) break
+  }
+  return [...files].slice(0, 20)
+}
+
+export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef {
+  if (thread.terminal) {
+    return {
+      threadId: thread.id,
+      title: thread.title,
+      agents: threadParticipants(thread),
+      summary: 'Claude Code terminal session.',
+      touchedFiles: []
+    }
+  }
+  const firstUser = thread.messages.find(m => m.type === 'user')?.text.trim()
+  const lastReply = thread.messages.findLast(m => m.type === 'text' && m.text.trim())?.text.trim()
+  const parts: string[] = []
+  if (firstUser) parts.push(`Goal: ${firstUser.slice(0, 180)}`)
+  if (lastReply) parts.push(`Latest: ${lastReply.slice(0, 260)}`)
+  return {
+    threadId: thread.id,
+    title: thread.title,
+    agents: threadParticipants(thread),
+    summary: parts.join('\n') || thread.title,
+    touchedFiles: collectTouchedFiles(thread)
+  }
+}
+
+export function formatCapsuleMarkdown(
+  capsule: HandoffCapsule,
+  selectedDecisions: string[],
+  selectedNegativeSpace: string[],
+  includeGit: boolean
+): string {
+  const sourceLabel = capsule.sourceAgents.map(id => agents[id].name).join(' → ')
+  const lines: string[] = [
+    `# Handoff: ${capsule.sourceTitle}`,
+    '',
+    `- **From:** ${sourceLabel || 'Previous session'} (${capsule.turnCount} turn${capsule.turnCount === 1 ? '' : 's'})`,
+    `- **Project:** ${capsule.project}`
+  ]
+  if (capsule.objective.trim()) {
+    lines.push('', '## Objective', capsule.objective.trim())
+  }
+  if (includeGit && capsule.git.isRepo) {
+    lines.push('', '## Workspace state')
+    if (capsule.git.branch) lines.push(`- **Branch:** \`${capsule.git.branch}\``)
+    if (capsule.git.changedFiles.length) {
+      lines.push(`- **Changed files (${capsule.git.changedFiles.length}):** ${capsule.git.changedFiles.join(', ')}`)
+    } else {
+      lines.push('- **Working tree:** clean')
+    }
+    if (capsule.git.diffStat.trim()) {
+      lines.push('', '```', capsule.git.diffStat.trim(), '```')
+    }
+    if (capsule.git.diffExcerpt.trim()) {
+      lines.push('', '```diff', capsule.git.diffExcerpt.trim(), '```')
+    }
+  }
+  if (selectedDecisions.length) {
+    lines.push('', '## Decisions & plan')
+    for (const item of selectedDecisions) lines.push(`- ${item}`)
+  }
+  if (selectedNegativeSpace.length) {
+    lines.push('', '## Negative space (avoid / failed)')
+    for (const item of selectedNegativeSpace) lines.push(`- ${item}`)
+  }
+  if (capsule.touchedFiles.length) {
+    lines.push('', '## Touched files')
+    for (const file of capsule.touchedFiles) lines.push(`- \`${file}\``)
+  }
+  return lines.join('\n')
+}
+
 export function threadState(thread: Thread): ThreadState {
   if (thread.reviews?.length) return 'waiting'
-  if (thread.stopping) return 'stopping'
-  if (thread.busy) return 'working'
+  if (anySessionStopping(thread)) return 'stopping'
+  if (anySessionBusy(thread)) return 'working'
   if (thread.attention === 'terminal') return 'waiting'
   if (thread.attention === 'problem') return 'problem'
   if (thread.attention === 'ready') return 'ready'
-  if (thread.closed) return 'ended'
+  if (allSessionsClosed(thread)) return 'ended'
   return 'settled'
 }
 
@@ -73,11 +346,11 @@ export function threadStatusLabel(thread: Thread) {
 }
 
 export function isRunning(thread: Thread) {
-  return thread.busy || (!!thread.terminal && !thread.closed)
+  return anySessionBusy(thread) || (!!thread.terminal && !thread.closed)
 }
 
 export function canArchive(thread: Thread) {
-  return !thread.terminal && !thread.archived && !thread.busy && !thread.reviews?.length
+  return !thread.terminal && !thread.archived && !anySessionBusy(thread) && !thread.reviews?.length
 }
 
 export function isSettledForArchive(thread: Thread) {
@@ -96,47 +369,113 @@ export function highestAttention(threads: Thread[]): AttentionSignal | undefined
   return signal
 }
 
-export function append(thread: Draft | Thread, update: SessionUpdate | { type: 'user'; text: string }) {
+export function append(
+  thread: Draft | Thread,
+  update:
+    | SessionUpdate
+    | { type: 'user'; text: string }
+    | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string },
+  meta?: { agent?: AgentId; sessionId?: string }
+) {
+  const isThread = 'messages' in thread
+  let targetSession: ParticipantSession | undefined
+  if (isThread && thread.sessions) {
+    if (meta?.sessionId) {
+      targetSession = Object.values(thread.sessions).find(s => s?.sessionId === meta.sessionId)
+    }
+    if (!targetSession && meta?.agent) {
+      targetSession = thread.sessions[meta.agent]
+    }
+    if (!targetSession && !meta?.agent && !meta?.sessionId) {
+      targetSession = thread.sessions[thread.agent]
+    }
+  }
+  const speaker = meta?.agent ?? targetSession?.agent ?? thread.agent
+  const sessionId = meta?.sessionId ?? targetSession?.sessionId ?? (isThread ? thread.id : undefined)
+  const mirrorsThread = !isThread || !targetSession || speaker === thread.agent
+
   if (update.type === 'settings') {
-    thread.settings = update.settings
+    if (targetSession) targetSession.settings = update.settings
+    if (mirrorsThread) thread.settings = update.settings
   } else if (update.type === 'commands') {
-    thread.commands = update.commands
+    if (targetSession) targetSession.commands = update.commands
+    if (mirrorsThread) thread.commands = update.commands
   } else if (update.type === 'usage') {
     // Usage reports are snapshots. A context-only update doesn't reset cost.
-    thread.usage = { ...update.usage, cost: update.usage.cost ?? thread.usage?.cost }
-  } else if (!('messages' in thread)) {
+    if (targetSession) {
+      targetSession.usage = { ...update.usage, cost: update.usage.cost ?? targetSession.usage?.cost }
+    }
+    if (mirrorsThread) {
+      thread.usage = { ...update.usage, cost: update.usage.cost ?? thread.usage?.cost }
+    }
+  } else if (!isThread) {
     if (update.type === 'status' || update.type === 'error') {
-      thread.notices = [...thread.notices ?? [], { id: crypto.randomUUID(), ...update }]
+      thread.notices = [...thread.notices ?? [], { id: crypto.randomUUID(), ...update, agent: speaker }]
     }
   } else if (update.type === 'closed') {
-    thread.closed = true
-    thread.reviews = []
+    if (targetSession) {
+      targetSession.closed = true
+      targetSession.busy = false
+      targetSession.stopping = false
+    }
+    if (thread.sessions && sessionId) {
+      thread.reviews = thread.reviews?.filter(item => item.sessionId !== sessionId)
+      thread.closed = allSessionsClosed(thread)
+    } else {
+      thread.closed = true
+      thread.reviews = []
+    }
   } else if (update.type === 'review') {
-    thread.reviews = [...thread.reviews ?? [], update]
+    const tagged: TaggedReview = {
+      ...update,
+      agent: speaker,
+      sessionId
+    }
+    thread.reviews = [...thread.reviews ?? [], tagged]
   } else if (update.type === 'dismiss') {
     thread.reviews = thread.reviews?.filter(item => item.id !== update.id)
+  } else if (update.type === 'divider') {
+    thread.messages.push({
+      id: crypto.randomUUID(),
+      type: 'divider',
+      text: update.text,
+      agent: update.agent ?? meta?.agent,
+      contextMode: update.contextMode,
+      contextDetail: update.contextDetail
+    })
   } else if (update.type === 'tool') {
     const { tool } = update
-    const existing = thread.messages.findLast(m => m.type === 'user' || m.tool?.toolCallId === tool.toolCallId)
+    const existing = thread.messages.findLast(
+      m => m.type === 'user' || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+    )
     const text = tool.title ?? tool.name ?? 'Tool call'
     if (existing?.type === 'tool') Object.assign(existing, { text, tool })
-    else thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool })
+    else thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool, agent: speaker, sessionId })
   } else if (update.type === 'plan') {
     const { plan } = update
-    const existing = thread.messages.find(m => m.plan?.planId === plan.planId)
+    const existing = thread.messages.find(
+      m => m.plan?.planId === plan.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
+    )
     const text = plan.type === 'items' ? plan.entries.map(item => item.content).join('\n') : plan.content
     if (existing) Object.assign(existing, { text, plan })
-    else thread.messages.push({ id: crypto.randomUUID(), type: 'plan', text, plan })
+    else thread.messages.push({ id: crypto.randomUUID(), type: 'plan', text, plan, agent: speaker, sessionId })
   } else if (update.type === 'removePlan') {
-    thread.messages = thread.messages.filter(m => m.plan?.planId !== update.planId)
+    thread.messages = thread.messages.filter(
+      m => !(m.plan?.planId === update.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+    )
   } else {
     const last = thread.messages.at(-1)
-    if ((update.type === 'text' || update.type === 'thought') &&
-        last?.type === update.type && last.messageId === update.messageId) {
+    if (
+      (update.type === 'text' || update.type === 'thought') &&
+      last?.type === update.type &&
+      last.messageId === update.messageId &&
+      (last.agent ?? thread.agent) === speaker &&
+      (last.sessionId ?? thread.id) === sessionId
+    ) {
       last.text += update.text
       return
     }
-    thread.messages.push({ id: crypto.randomUUID(), ...update })
+    thread.messages.push({ id: crypto.randomUUID(), ...update, agent: speaker, sessionId })
   }
 }
 
