@@ -21,7 +21,7 @@ The first launch downloads the Electron runtime. The development window starts i
 
 ## Agents
 
-Open **Agents** to check your local setup. Each agent manages its own credentials. See [Account setup, billing and provider rules](docs/agents.md) for installation instructions, minimum versions and official documentation.
+Open **Settings → Agents** and choose **Check CLIs** to refresh local installations and check chat compatibility. Expand an agent for **Check account**, sign-in options and setup help. Each agent manages its own credentials. See [Account setup, billing and provider rules](docs/agents.md) for installation instructions and minimum versions.
 
 | Agent | Local runtime | Account setup |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Open **Agents** to check your local setup. Each agent manages its own credential
 | Claude Agent · Chat | [Claude Agent ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) and Claude Agent SDK | Use a Console API key via `claude auth login --console`, `ANTHROPIC_API_KEY` or a supported cloud provider. Separate billing applies. |
 | Antigravity (Gemini) | [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) via `agy acp` | **Sign in with Google** or run `agy login` |
 
-ACP chats can use bundled versions of Codex and Claude when a local CLI is missing. The [Claude terminal](docs/agents.md#use-a-subscription-in-the-terminal) requires an installed `claude` executable. Restart Nimbus after installing a CLI or changing its environment. **Check account** checks the local setup for ACP chat without sending a model prompt.
+ACP chats can use bundled versions of Codex and Claude when a local CLI is missing. The [Claude terminal](docs/agents.md#use-a-subscription-in-the-terminal) requires an installed `claude` executable. Restart Nimbus after changing `PATH` or other environment variables. Both checks run outside your project without sending a model prompt.
 
 This integration is for local use. [OpenAI excludes commercial and hosted services from App Server authentication](https://learn.chatgpt.com/docs/app-server#auth-endpoints). Before distributing a product that runs Claude Code, review [Anthropic's commercial terms and conditions for hosting the CLI](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
 
@@ -39,7 +39,7 @@ This integration is for local use. [OpenAI excludes commercial and hosted servic
 ## Start a session
 
 1. Choose **Projects → Open project** or press **Ctrl+O**. Check the folder above the clouds before sending a prompt.
-2. Pick an agent below the composer. For a Claude subscription, select **Claude Agent → Open terminal** or choose **Open terminal** in **Agents**. Review the folder before confirming trust.
+2. Pick an agent in the composer. For a Claude subscription, select **Claude Agent → Open terminal** or open **Settings → Agents → Claude Agent** and choose **Open terminal**. Review the folder before confirming trust.
 3. In chat, send with **Enter** and interrupt with **Esc**. The paperclip inserts project-relative file names as text. In the terminal, interact directly with Claude Code.
 4. Press **Ctrl+N** to start another session. **Recent sessions** lists chats and terminals. **Ctrl+K** searches chat messages only. **Ctrl+B** toggles the sidebar.
 

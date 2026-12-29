@@ -1,21 +1,77 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { ArrowUpRight, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { ArrowUpRight, Check, ChevronDown, CircleAlert, LoaderCircle, RefreshCw, Terminal } from '@lucide/svelte'
   import {
-    agents, agentIds, type AccountAction, type AccountState, type AgentId, type Launchers
+    agents, agentIds, chatAvailable, type AccountAction, type AccountState,
+    type AgentId, type AgentSetup, type LauncherInfo
   } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
 
-  let { launchers, onterminal }: { launchers: Launchers; onterminal?: () => void } = $props()
+  let { launchers, initialAgent, onchecked, onterminal }: {
+    launchers: AgentSetup['launchers']
+    initialAgent?: AgentId
+    onchecked: (setup: AgentSetup) => void
+    onterminal?: () => void
+  } = $props()
+
+  let expanded = $derived(initialAgent)
+  let checking = $state<'checking' | 'cancelling'>()
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
-  let rows = $derived(agentIds.map(id => ({ id, agent: agents[id], state: status[id] })))
-  let docsError = $state(false)
+  let error = $state('')
 
   const labels: Record<AccountState, string> = {
     'signed-in': 'Signed in', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
     setup: 'Setup needed', unknown: 'Account unverified', 'not-required': 'No login needed',
     failed: 'Couldn’t connect'
+  }
+
+  function problem(id: AgentId, launcher: LauncherInfo) {
+    const validation = launcher.source && launcher.validation
+    const key = id === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'
+    switch (launcher.source ? validation?.issue : launcher.reason) {
+      case 'invalid-override':
+        return { label: 'Invalid path', help: `Set ${key} to an absolute executable path or remove it, then restart Nimbus.` }
+      case 'missing-node':
+        return { label: 'Node.js missing', help: 'Install Node.js on PATH and restart Nimbus to use ACP chat.' }
+      case 'missing-adapter':
+        return { label: 'Adapter missing', help: 'Reinstall Nimbus dependencies to restore the ACP adapter.' }
+      case 'adapter-failed':
+        return { label: 'Adapter failed', help: 'Node.js couldn’t load the ACP adapter. Check the Node.js version on PATH and reinstall Nimbus dependencies.' }
+      case 'missing-cli':
+        return { label: 'Not installed', help: 'Install the Antigravity CLI (agy) on PATH. Restart Nimbus if PATH changed.' }
+      case 'outdated':
+        return { label: 'Update needed', help: `Chat requires version ${validation?.minimum} or later. Update ${launcher.source === 'bundled' ? 'the adapter' : 'the CLI'} and check again.` }
+      case 'unverified':
+        return { label: 'Version unverified', help: `Check that the executable is the correct CLI, version ${validation?.minimum} or later.` }
+      case 'no-acp':
+        return { label: 'ACP unavailable', help: 'Check that “agy acp --help” works. Update Antigravity and check again.' }
+      case 'timeout':
+        return { label: 'Check timed out', help: 'The CLI took too long to respond. Try checking again.' }
+      case 'failed':
+        return { label: 'Check failed', help: 'Check the CLI installation and permissions, then try again.' }
+    }
+  }
+
+  async function checkClis() {
+    checking = 'checking'
+    error = ''
+    try {
+      const setup = await window.nimbus.checkClis()
+      if (checking === 'checking') {
+        status = {}
+        onchecked(setup)
+      }
+    } catch {
+      error = 'Couldn’t check the CLIs. Try again.'
+    } finally {
+      checking = undefined
+    }
+  }
+
+  function cancelCheck() {
+    checking = 'cancelling'
+    void window.nimbus.cancelCliCheck()
   }
 
   async function account(id: AgentId, action: AccountAction) {
@@ -25,7 +81,7 @@
       const result = await window.nimbus.account(id, action)
       if (pending[id] === action) status[id] = result
     } catch {
-      status[id] = 'failed'
+      if (pending[id] === action) status[id] = 'failed'
     } finally {
       delete pending[id]
     }
@@ -36,89 +92,153 @@
     void window.nimbus.cancelAccount(id)
   }
 
+  function guide(id: AgentId | 'claude-terminal') {
+    error = ''
+    window.nimbus.agentDocs(id).catch(() => error = 'Couldn’t open the browser. See docs/agents.md for setup links.')
+  }
+
   onDestroy(() => {
-    for (const id of agentIds) if (pending[id]) cancel(id)
+    if (checking === 'checking') cancelCheck()
+    for (const id of agentIds) if (pending[id] && pending[id] !== 'cancelling') cancel(id)
   })
 </script>
 
-<p>Check your local CLI accounts or run the commands in a terminal.</p>
-{#each rows as { id, agent, state } (id)}
-  <section aria-label={agent.name}>
-    <div class="heading">
-      <AgentIcon agent={id} size={19} />
-      <strong>{agent.name}</strong>
-      <small aria-live="polite">
-        {#if pending[id]}
-          <LoaderCircle class="spin" size={13} />
-          {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking…' : 'Cancelling…'}
-        {:else if state}
-          {id === 'claude' && state === 'setup' ? 'Chat setup needed' : labels[state]}
-        {:else if launchers[id]}
-          {launchers[id] === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
-        {:else}
-          Unavailable
-        {/if}
-      </small>
-    </div>
-    {#if !launchers[id]}
-      <p>{id === 'antigravity' ? 'Install the Antigravity CLI (agy) on PATH.' :
-        'Check Node.js, the ACP adapter and your ' + (id === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE') + ' setting.'} Restart Nimbus after changes.</p>
-    {:else if id === 'claude'}
-      <p>ACP chat uses a Console API key or cloud provider with separate billing.</p>
-    {:else if id === 'antigravity'}
-      <p>Use your Google account for Gemini through <code>agy acp</code>.</p>
-    {:else}
-      <p>Use your local Codex login. API keys incur separate charges.</p>
-    {/if}
-    <code>{agent.command}</code>
-    <div class="controls">
-      {#if pending[id]}
-        <button onclick={() => cancel(id)}>Cancel</button>
-      {:else if launchers[id]}
-        <button onclick={() => account(id, 'check')}>Check account</button>
-        {#if id !== 'claude' && state !== 'signed-in' && state !== 'not-required'}
-          <button onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : 'Google'}</button>
-        {/if}
+<div class="agents">
+  <div class="heading">
+    <h3>Agents</h3>
+    <button class="check" disabled={checking === 'cancelling' || agentIds.some(id => pending[id])}
+      onclick={checking ? cancelCheck : checkClis}
+      title={checking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
+      {#if checking}
+        <LoaderCircle class="spin" size={14} />{checking === 'checking' ? 'Cancel check' : 'Cancelling…'}
+      {:else}
+        <RefreshCw size={14} />Check CLIs
       {/if}
-      <button class="guide" aria-label="{agent.name} setup guide"
-        onclick={() => window.nimbus.agentDocs(id).catch(() => docsError = true)}>
-        Setup guide <ArrowUpRight size={14} />
+    </button>
+  </div>
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#each agentIds as id (id)}
+    {const agent = $derived(agents[id])}
+    {const launcher = $derived(launchers[id])}
+    {const validation = $derived(launcher.source && launcher.validation)}
+    {const issue = $derived(problem(id, launcher))}
+    {const state = $derived(status[id])}
+    <section aria-label={agent.name}>
+      <button class="summary" aria-expanded={expanded === id}
+        onclick={() => expanded = expanded === id ? undefined : id}>
+        <AgentIcon agent={id} size={19} />
+        <span>
+          <strong>{agent.name}</strong>
+          <small aria-live="polite">
+            {#if pending[id]}
+              <LoaderCircle class="spin" size={13} />
+              {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking account…' : 'Cancelling…'}
+            {:else if state}
+              {id === 'claude' && state === 'setup' ? 'Chat setup needed' : labels[state]}
+            {/if}
+          </small>
+        </span>
+        <span class="source" aria-live="polite">
+          {#if checking}
+            Checking…
+          {:else}
+            {#if launcher.source}
+              <small title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
+                {launcher.source === 'installed' ? 'Installed CLI' : 'Bundled CLI'}
+                {#if validation?.version} · {validation.version}{:else if validation && !issue} · ACP supported{/if}
+                {#if validation && !issue}<Check class="verified" size={15} />{/if}
+              </small>
+            {/if}
+            {#if issue}<small class="warning"><CircleAlert size={13} />{issue.label}</small>{/if}
+          {/if}
+        </span>
+        <ChevronDown size={15} />
       </button>
-    </div>
-    {#if state === 'failed' || state === 'unknown'}
-      <p role="alert">Check your CLI version and sign in from a terminal, then check again.</p>
-    {/if}
-    {#if id === 'claude'}
-      <div class="terminal">
-        {#if onterminal}
-          <p>Use your subscription in Claude Code. Check billing with <code>/status</code>.</p>
-          <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
-        {:else}
-          <p>Install Claude Code on PATH and restart Nimbus to use your subscription in a terminal.</p>
-          <button onclick={() => window.nimbus.agentDocs('claude-terminal').catch(() => docsError = true)}>
-            Install guide <ArrowUpRight size={14} />
-          </button>
-        {/if}
-      </div>
-    {/if}
-  </section>
-{/each}
-{#if docsError}<p role="alert">Couldn’t open the browser. See docs/agents.md for setup links.</p>{/if}
+      {#if expanded === id}
+        <div class="details">
+          {#if issue}<p class="warning">{issue.help}</p>{/if}
+          {#if id === 'claude'}
+            <p>ACP chat uses a Console API key or cloud provider with separate billing.</p>
+          {:else if id === 'antigravity'}
+            <p>Use your Google account for Gemini through <code>agy acp</code>.</p>
+          {:else}
+            <p>Use your local Codex login. API keys incur separate charges.</p>
+          {/if}
+          <code>{agent.command}</code>
+          <div class="controls">
+            {#if pending[id]}
+              <button disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
+            {:else if chatAvailable(launcher)}
+              <button disabled={!!checking} onclick={() => account(id, 'check')}>Check account</button>
+              {#if id !== 'claude' && state !== 'signed-in' && state !== 'not-required'}
+                <button disabled={!!checking} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : 'Google'}</button>
+              {/if}
+            {/if}
+            <button class="guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>
+              Setup guide <ArrowUpRight size={14} />
+            </button>
+          </div>
+          {#if state === 'failed' || state === 'unknown'}
+            <p role="alert">Check your CLI version and sign in from a terminal, then check again.</p>
+          {/if}
+          {#if id === 'claude'}
+            <div class="terminal">
+              {#if onterminal}
+                <p>Use your subscription in Claude Code. Check billing with <code>/status</code>.</p>
+                <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
+              {:else}
+                <p>Install Claude Code on PATH to use your subscription in a terminal.</p>
+                <button onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/each}
+</div>
 
 <style>
-  section { border-top: 1px solid var(--edge); padding-top: 13px; margin-top: 15px; }
-  .heading, .controls, small { display: flex; align-items: center; gap: 8px; }
-  .heading { margin-bottom: 5px; }
-  strong { font-weight: 550; }
-  small, .guide { margin-left: auto; }
+  .agents { margin-top: 20px; padding: 12px 0 9px; border-block: 1px solid var(--edge); }
+  .heading, .controls, small, .terminal { display: flex; align-items: center; gap: 8px; }
+  .heading { justify-content: space-between; margin-bottom: 6px; }
+  h3 { margin: 0; font-size: 14px; font-weight: 550; }
+  section { margin: 2px -8px; border-radius: 10px; }
+  section:has([aria-expanded="true"]) { background: #14161b; }
+  .summary {
+    width: 100%;
+    padding: 10px;
+    min-height: 46px;
+    border-radius: inherit;
+    gap: 10px;
+    text-align: left;
+  }
+  .summary:hover { background: var(--hover); }
+  .summary > :global(svg) { color: var(--muted); }
+  [aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
+  strong { font-weight: 500; }
+  .source { margin-left: auto; font-size: 13px; color: var(--muted); }
   small, p { color: var(--muted); font-size: 13px; line-height: 1.5; }
+  small { gap: 5px; }
+  .source small { justify-content: end; }
+  .source :global(svg.verified) { color: #95d5b9; }
+  .details { padding: 0 14px 14px 39px; }
   code { font-size: 12px; user-select: text; }
-  section > code { display: block; margin-top: 4px; }
-  .controls { margin-top: 9px; flex-wrap: wrap; }
-  .terminal { margin-top: 12px; display: flex; gap: 12px; align-items: center; }
+  .details > code { display: block; margin-top: 4px; }
+  .controls { margin-top: 10px; flex-wrap: wrap; }
+  .terminal { margin-top: 12px; gap: 12px; }
   .terminal button { color: var(--accent); flex: none; gap: 6px; }
-  button { font-size: 13px; border: 1px solid var(--edge); border-radius: 7px; padding: 6px 10px; }
-  button:hover { background: var(--selected); }
-  .guide { color: var(--accent); border: 0; gap: 2px; }
-  [role="alert"] { margin-top: 6px; color: #ffb8a5; }
+  button:not(.summary) { font-size: 13px; border-radius: 7px; padding: 6px 10px; }
+  button:not(.summary):hover:enabled { background: var(--selected); }
+  button:disabled { cursor: default; opacity: .6; }
+  .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
+  .check, .guide { color: var(--accent); gap: 6px; margin-right: -8px; }
+  .guide { margin-left: auto; gap: 2px; }
+  .warning, [role="alert"] { color: #ffc097; }
+  p.warning { margin-bottom: 6px; }
+  [role="alert"] { margin-top: 6px; }
+  @media (max-height: 720px) {
+    .agents { margin-top: 14px; padding-block: 8px 5px; }
+    .summary { padding-block: 8px; min-height: 40px; }
+  }
 </style>

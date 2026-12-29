@@ -3,7 +3,7 @@ import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import { agentIds, agents, type AgentId, type SessionKey, type Project, type Workspace } from '../shared/bridge'
-import { getLaunch } from './agents'
+import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
@@ -47,6 +47,7 @@ function setupBridge(window: BrowserWindow) {
   const terminals = new Map<string, ClaudeTerminal>()
   const projects = new Map<string, Project>()
   const accounts = new Map<AgentId, AbortController>()
+  let cliCheck: AbortController | undefined
   const trustChecks = new Map<string, Promise<boolean>>()
   function trustProject(project: string) {
     const existing = trustChecks.get(project)
@@ -88,18 +89,24 @@ function setupBridge(window: BrowserWindow) {
     })
   }
 
-  handle('workspace', (): Workspace => ({
+  handle('workspace', async (): Promise<Workspace> => ({
     projects: [...projects.values()],
-    claudeTerminal: !!getLaunch('claude-terminal'),
-    launchers: {
-      codex: getLaunch('codex')?.source ?? null,
-      claude: getLaunch('claude')?.source ?? null,
-      antigravity: getLaunch('antigravity')?.source ?? null
-    },
+    ...await getAgentSetup(),
     platform: process.platform
   }))
 
   const agentSchema = z.enum(agentIds)
+  handle('agent:check-clis', async () => {
+    if (cliCheck && !cliCheck.signal.aborted) throw new Error('Already checking CLIs.')
+    const controller = new AbortController()
+    cliCheck = controller
+    try {
+      return await getAgentSetup({ cwd: app.getPath('userData'), signal: controller.signal })
+    } finally {
+      if (cliCheck === controller) cliCheck = undefined
+    }
+  })
+  handle('agent:cancel-check', () => cliCheck?.abort())
   handle('agent:docs', (value: unknown) => shell.openExternal(value === 'claude-terminal'
     ? 'https://code.claude.com/docs/en/quickstart'
     : agents[agentSchema.parse(value)].docs))
@@ -177,7 +184,7 @@ function setupBridge(window: BrowserWindow) {
     let session = sessions.get(id)
     if (!session) {
       const launch = getLaunch(agent)
-      if (!launch) throw new Error('Agent unavailable. Check Agents for setup instructions.')
+      if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
       session = new Session(agent, project, launch, () => trustProject(project), update => {
         if (!window.isDestroyed() && sessions.has(id)) window.webContents.send('session:update', id, update)
       }, request => askPermission(window, agent + ' in ' + project, request))
@@ -208,6 +215,7 @@ function setupBridge(window: BrowserWindow) {
   })
 
   function closeSessions() {
+    cliCheck?.abort()
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
     trustChecks.clear()

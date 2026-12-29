@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
-import { getLaunch } from '../src/main/agents'
+import { getAgentSetup, getLaunch } from '../src/main/agents'
 
 // Only exercise launcher resolution. None of these placeholders can run an agent.
 function binary(dir: string, name: string) {
@@ -27,6 +27,21 @@ test('adapters use their bundled CLIs without native installations', ({}, info) 
   expect(claude.args).toEqual([expect.stringContaining('claude-agent-acp'), '--hide-claude-auth'])
   expect(getLaunch('antigravity', env)).toBeUndefined()
   expect(getLaunch('claude-terminal', env)).toBeUndefined()
+})
+
+test('initial discovery only reports launcher sources and setup issues', async ({}, info) => {
+  const bin = info.outputPath('private bin')
+  binary(bin, 'node')
+  binary(bin, 'codex')
+  const env = { PATH: bin, CODEX_PATH: 'relative', ANTHROPIC_API_KEY: 'private' }
+  expect(await getAgentSetup(undefined, env)).toEqual({
+    launchers: {
+      codex: { source: null, reason: 'invalid-override' },
+      claude: { source: 'bundled' },
+      antigravity: { source: null, reason: 'missing-cli' }
+    },
+    claudeTerminal: false
+  })
 })
 
 test('the terminal launches native Claude directly with its original authentication options', ({}, info) => {

@@ -1,18 +1,18 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Paperclip, Square, Terminal } from '@lucide/svelte'
-  import { agentIds, type AgentId, type Configuration, type Launchers, type Project, type Setting, type Settings } from '../../shared/bridge'
+  import { agentIds, chatAvailable, type AgentId, type Configuration, type LauncherInfo, type Project, type Setting, type Settings } from '../../shared/bridge'
   import { agents, errorText, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import blueHour from './blue-hour.png'
 
   let {
-    thread, project, launchers, agent, settings, configuring, configure, onagent, value = $bindable(),
+    thread, project, launcher, agent, settings, configuring, configure, onagent, value = $bindable(),
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal
   }: {
     thread?: Thread
     project?: Project
-    launchers: Launchers
+    launcher: LauncherInfo
     agent: AgentId
     settings?: Settings
     configuring: boolean
@@ -36,7 +36,9 @@
     id, active: agent === id, name: agents[id].name
   })))
   let choices = $derived(picker && settings?.[picker])
-  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && !!launchers[agent])
+  // A session with settings already has a running adapter, even after a rescan.
+  let available = $derived(!!settings || chatAvailable(launcher))
+  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
 
   export function focus() {
     picker = undefined
@@ -143,7 +145,7 @@
             <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
               aria-expanded={active ? picker === 'model' : undefined}
               title={active ? 'Choose ' + name + ' model' : name}
-              disabled={active && (thread?.busy || configuring || !launchers[id])}
+              disabled={active && (thread?.busy || configuring || !available)}
               onclick={() => {
                 if (active) void toggle('model')
                 else onagent(id)
@@ -156,7 +158,7 @@
             </button>
           {/each}
         </div>
-        {#if launchers[agent] && (!settings || settings.thought_level)}
+        {#if available && (!settings || settings.thought_level)}
           <button class="effort" title="Reasoning effort" aria-label="Reasoning effort"
             disabled={thread?.busy || configuring} aria-expanded={picker === 'thought_level'}
             onclick={() => toggle('thought_level')}>
@@ -193,7 +195,7 @@
         </div>
       {/if}
     </div>
-    {#if !thread && agent === 'claude'}
+    {#if !thread && agent === 'claude' && (onterminal || available)}
       <div class="terminal">
         <span>Use your subscription in Claude Code</span>
         {#if onterminal}
@@ -203,10 +205,11 @@
         {/if}
       </div>
     {/if}
-    {#if !launchers[agent]}
-      <p class="error" role="status">{agents[agent].name} is unavailable. <button onclick={onsetup}>Open Agents</button></p>
-    {:else if error}
-      <p class="error" role="alert">{error} <button onclick={onsetup}>Open Agents</button></p>
+    {#if error || !available}
+      <p class="error" role={error ? 'alert' : 'status'}>
+        {error || agents[agent].name + ' chat is unavailable.'}
+        <button onclick={onsetup}>Open agent settings</button>
+      </p>
     {/if}
   {/if}
 </section>

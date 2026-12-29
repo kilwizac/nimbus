@@ -17,8 +17,8 @@ function send(message) {
 if (process.argv.includes('--cli')) {
   if (process.argv.slice(-4).join(' ') !== '--cli auth status --json') throw new Error('Unexpected CLI command')
   const reply = nextReply('cli-status')
-  console.log(JSON.stringify(reply))
-  if (reply.loggedIn === false) process.exitCode = 1
+  console.log(reply.stdout ?? JSON.stringify(reply))
+  process.exitCode = reply.exitCode ?? (reply.loggedIn === false ? 1 : 0)
 } else {
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params } = JSON.parse(line)

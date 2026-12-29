@@ -2,22 +2,42 @@ export const agentIds = ['codex', 'claude', 'antigravity'] as const
 export type AgentId = (typeof agentIds)[number]
 export type AccountState = 'signed-in' | 'api-key' | 'cloud' | 'setup' | 'unknown' | 'not-required' | 'failed'
 export type AccountAction = 'check' | 'login'
-export type Launchers = Record<AgentId, 'installed' | 'bundled' | null>
+export interface CliValidation {
+  issue?: 'outdated' | 'unverified' | 'failed' | 'timeout' | 'no-acp' | 'adapter-failed'
+  version?: string
+  minimum?: string
+}
+
+export type LauncherIssue = 'invalid-override' | 'missing-node' | 'missing-adapter' | 'missing-cli'
+export type LauncherInfo =
+  | { source: 'installed' | 'bundled'; validation?: CliValidation }
+  | { source: null; reason: LauncherIssue }
+export interface AgentSetup {
+  launchers: Record<AgentId, LauncherInfo>
+  claudeTerminal: boolean
+}
+
+// An inconclusive version check should not lock a user out of a working CLI.
+export function chatAvailable(launcher: LauncherInfo) {
+  if (!launcher.source) return false
+  const issue = launcher.validation?.issue
+  return issue !== 'outdated' && issue !== 'no-acp' && issue !== 'adapter-failed'
+}
 
 export const agents = {
   codex: {
     name: 'Codex', command: 'codex login',
-    authHelp: 'Sign in to Codex in Agents or run “codex login” in a terminal.',
+    authHelp: 'Sign in to Codex in Settings → Agents or run “codex login” in a terminal.',
     docs: 'https://learn.chatgpt.com/docs/auth'
   },
   claude: {
     name: 'Claude Agent', command: 'claude auth login --console',
-    authHelp: 'Claude Agent chat requires an API key or cloud provider. For a subscription, open the Claude Code terminal from Agents.',
+    authHelp: 'Claude Agent chat requires an API key or cloud provider. For a subscription, open the Claude Code terminal from Settings → Agents.',
     docs: 'https://code.claude.com/docs/en/agent-sdk/quickstart'
   },
   antigravity: {
     name: 'Antigravity', command: 'agy login',
-    authHelp: 'Sign in to Google in Agents or run “agy login” in a terminal.',
+    authHelp: 'Sign in to Google in Settings → Agents or run “agy login” in a terminal.',
     docs: 'https://antigravity.google/docs/ide/extensions/acp/'
   }
 } satisfies Record<AgentId, { name: string; command: string; authHelp: string; docs: string }>
@@ -27,10 +47,8 @@ export interface Project {
   path: string
 }
 
-export interface Workspace {
+export interface Workspace extends AgentSetup {
   projects: Project[]
-  launchers: Launchers
-  claudeTerminal: boolean
   platform: string
 }
 
@@ -70,6 +88,8 @@ export type SessionUpdate =
 
 export interface Nimbus {
   workspace(): Promise<Workspace>
+  checkClis(): Promise<AgentSetup>
+  cancelCliCheck(): Promise<void>
   account(agent: AgentId, action: AccountAction): Promise<AccountState>
   cancelAccount(agent: AgentId): Promise<void>
   agentDocs(agent: AgentId | 'claude-terminal'): Promise<void>

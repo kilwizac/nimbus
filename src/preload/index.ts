@@ -3,6 +3,8 @@ import type { Nimbus, SessionUpdate } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
+  checkClis: () => ipcRenderer.invoke('agent:check-clis'),
+  cancelCliCheck: () => ipcRenderer.invoke('agent:cancel-check'),
   account: (agent, action) => ipcRenderer.invoke('agent:account', agent, action),
   cancelAccount: agent => ipcRenderer.invoke('agent:cancel', agent),
   agentDocs: agent => ipcRenderer.invoke('agent:docs', agent),

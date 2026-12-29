@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Blocks, Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
+  import { Clock3, CornerDownLeft, Folder, Plus, Search, Settings, Terminal } from '@lucide/svelte'
   import type { Thread, ThreadNavigation } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
@@ -13,7 +13,7 @@
     floating: boolean
     onselect: (thread: Thread) => void
     onnew: () => void
-    ondialog: (name: 'Search' | 'Projects' | 'Recent sessions' | 'Agents' | 'Settings') => void
+    ondialog: (name: 'Search' | 'Projects' | 'Recent sessions' | 'Settings') => void
   } = $props()
 
   let peek = $derived(navigation?.mode === 'peek')
@@ -99,10 +99,7 @@
     </div>
   {/if}
 
-  <button aria-label="Agents" class="agents" title="Agents" onclick={() => ondialog('Agents')}>
-    <Blocks size={18} />
-  </button>
-  <button aria-label="Settings" title="Settings ({modifier}+,)" onclick={() => ondialog('Settings')}>
+  <button aria-label="Settings" class="settings" title="Settings ({modifier}+,)" onclick={() => ondialog('Settings')}>
     <Settings size={18} />
   </button>
 </nav>
@@ -133,7 +130,7 @@
   button:hover { color: var(--text); background: var(--hover); }
   .new { background: #272a31; color: var(--text); }
   .new:hover { background: var(--edge); }
-  .agents { margin-top: auto; }
+  .settings { margin-top: auto; }
   .threads {
     display: flex;
     flex-direction: column;

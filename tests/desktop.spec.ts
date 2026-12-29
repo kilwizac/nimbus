@@ -1,6 +1,22 @@
 import { _electron, expect, test } from '@playwright/test'
 import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { join } from 'node:path'
+
+function fixtureEnv(bin: string) {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
+  }
+  env.PATH = bin
+  return env
+}
+
+function installAgy(bin: string) {
+  const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
+  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
+  else symlinkSync(process.execPath, executable)
+  return executable
+}
 
 test('the build loads the bundled renderer even with a leftover dev server URL', async ({}, info) => {
   const app = await _electron.launch({
@@ -35,16 +51,24 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
     await page.keyboard.press('Control+b')
     await expect(page.getByRole('button', { name: 'Show sidebar' })).toBeVisible()
     await page.keyboard.press('Control+b')
+    await expect(page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Agents' })).toHaveCount(0)
     await page.getByRole('button', { name: 'Settings' }).click()
     await page.getByLabel('Default agent').selectOption('antigravity')
     await page.keyboard.press('Escape')
     await page.keyboard.press('Control+n')
     await expect(page.getByRole('button', { name: 'Antigravity' })).toHaveAttribute('aria-pressed', 'true')
-    await page.getByRole('button', { name: 'Agents', exact: true }).click()
-    const agents = page.getByRole('dialog')
-    await expect(agents).toContainText('agy login')
-    await expect(agents).toContainText('claude auth login --console')
-    await expect(agents.getByRole('button', { name: /sign in with claude/i })).toHaveCount(0)
+    await page.keyboard.press('Control+,')
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await expect(settings.getByRole('region')).toHaveCount(3)
+    await expect(settings.getByLabel('Default agent')).toHaveValue('antigravity')
+    await settings.getByRole('button', { name: /^Antigravity/ }).press('Enter')
+    await expect(settings).toContainText('agy login')
+    await settings.getByRole('button', { name: /^Claude Agent/ }).press('Space')
+    await expect(settings).not.toContainText('agy login')
+    await expect(settings).toContainText('claude auth login --console')
+    await expect(settings.getByRole('button', { name: /sign in with claude/i })).toHaveCount(0)
+    await settings.getByRole('button', { name: 'Keyboard shortcuts' }).click()
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toContainText('Send message')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Recent sessions' }).click()
     await expect(page.getByRole('dialog')).toContainText('Your sessions will appear here')
@@ -64,6 +88,71 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
   }
 })
 
+test('agent settings diagnose missing dependencies and refresh CLI support without losing the draft', async ({}, info) => {
+  const bin = info.outputPath('bin')
+  const profile = info.outputPath('profile')
+  mkdirSync(bin, { recursive: true })
+  const app = await _electron.launch({
+    args: ['.', '--user-data-dir=' + profile],
+    env: { ...fixtureEnv(bin), CODEX_PATH: './private-path', CLAUDE_CODE_EXECUTABLE: process.execPath }
+  })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Keep this draft')
+    const setup = page.getByRole('button', { name: 'Open agent settings' })
+    await setup.click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const codex = settings.getByRole('region', { name: 'Codex' })
+    const claude = settings.getByRole('region', { name: 'Claude Agent' })
+    const agy = settings.getByRole('region', { name: 'Antigravity' })
+    const check = settings.getByRole('button', { name: 'Check CLIs' })
+    await expect(codex).toContainText('CODEX_PATH')
+    await expect(codex).not.toContainText('private-path')
+    await expect(codex.getByRole('button', { name: 'Check account' })).toHaveCount(0)
+    await expect(claude).toContainText('Node.js missing')
+    await claude.getByRole('button', { name: /^Claude Agent/ }).click()
+    await expect(claude.getByRole('button', { name: 'Open terminal' })).toBeInViewport({ ratio: 1 })
+    await expect(agy).toContainText('Not installed')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Antigravity', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await setup.click()
+    await expect(agy).toContainText('agy login')
+    // Install a CLI after startup. It must run in the temporary profile, with fixed arguments.
+    const executable = installAgy(bin)
+    const script = join(profile, 'acp')
+    writeFileSync(script, 'console.log("private CLI diagnostics")')
+    await check.click()
+    await expect(agy).toContainText('ACP unavailable')
+    await expect(agy).not.toContainText('private CLI diagnostics')
+    await expect(agy.getByRole('button', { name: 'Check account' })).toHaveCount(0)
+    writeFileSync(script, 'setInterval(() => {}, 1000)')
+    await check.click()
+    await settings.getByRole('button', { name: 'Cancel check' }).click()
+    await expect(check).toBeEnabled()
+    await expect(agy).toContainText('ACP unavailable')
+    writeFileSync(script, 'if (process.argv.slice(2).join(" ") === "--help") console.log("Usage: agy acp [flags]")')
+    await check.click()
+    await expect(agy).toContainText('ACP supported')
+    await expect(agy.getByRole('button', { name: 'Check account' })).toBeEnabled()
+    await expect(settings.getByRole('button', { name: 'Keyboard shortcuts' })).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(message).toHaveValue('Keep this draft')
+    await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
+    unlinkSync(executable)
+    await page.keyboard.press('Control+,')
+    await expect(agy).toContainText('ACP supported')
+    await check.click()
+    await expect(agy).toContainText('Not installed')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+  } finally {
+    await app.close()
+  }
+})
+
 test('two-way ACP over stdio with a local agent', async ({}, info) => {
   const cwd = info.outputPath('example project')
   const bin = info.outputPath('bin')
@@ -76,14 +165,8 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
   // Account operations must run independently of the chosen project.
   copyFileSync('tests/agent.mjs', join(profile, 'acp'))
   writeFileSync(join(profile, 'login'), "process.exit(process.argv[2] === '--status' ? 1 : 2)")
-  const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && key.toUpperCase() !== 'PATH') env[key] = value
-  }
-  env.PATH = [bin, dirname(process.execPath)].join(delimiter)
+  const executable = installAgy(bin)
+  const env = fixtureEnv(bin)
 
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
   try {
@@ -114,9 +197,10 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await page.getByRole('button', { name: 'Reference project files' }).click()
     await expect(page.getByRole('textbox')).toHaveValue('@"acp" ')
     await page.getByRole('button', { name: 'Antigravity' }).click()
-    await page.getByRole('button', { name: 'Agents', exact: true }).click()
+    await page.getByRole('button', { name: 'Settings' }).click()
     const provider = page.getByRole('region', { name: 'Antigravity' })
     await expect(provider).toContainText('Installed CLI')
+    await provider.getByRole('button', { name: /^Antigravity/ }).click()
     await provider.getByRole('button', { name: 'Check account' }).click()
     await expect(provider).toContainText('Setup needed')
     await provider.getByRole('button', { name: 'Sign in with Google' }).click()
@@ -156,6 +240,12 @@ test('two-way ACP over stdio with a local agent', async ({}, info) => {
     await expect(log).toContainText('Turn 1 received first prompt using flash/low')
     await expect(page.locator('img.sky')).toHaveCount(0)
     await expect(log.getByText('Checking files')).toHaveCount(1)
+    // A failed compatibility check applies to new sessions. Keep this ACP connection usable.
+    writeFileSync(join(profile, 'acp'), 'process.exit(1)')
+    await page.keyboard.press('Control+,')
+    await page.getByRole('button', { name: 'Check CLIs' }).click()
+    await expect(provider).toContainText('ACP unavailable')
+    await page.keyboard.press('Escape')
     await page.getByRole('button', { name: /Antigravity model/ }).click()
     await expect(models.getByText('Gemini 3 Flash')).toHaveAttribute('aria-pressed', 'true')
     await models.getByText('Gemini 3 Pro').click()

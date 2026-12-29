@@ -30,8 +30,9 @@
     border: 1px solid var(--edge);
     border-radius: 16px;
     padding: 19px 22px 22px;
-    width: min(460px, 90vw);
-    max-height: 80vh;
+    width: min(var(--dialog-width, 460px), 90vw);
+    max-height: var(--dialog-height, 80vh);
+    scrollbar-width: thin;
     box-shadow: 0 24px 96px #0009;
   }
   dialog::backdrop { background: #03030898; backdrop-filter: blur(3px); }

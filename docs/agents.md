@@ -4,16 +4,18 @@ Run [Nimbus locally](../README.md#run-locally) under your own OS account. Each C
 
 ## First session
 
-1. Open **Agents** to see which launcher Nimbus found. **Check account** checks ACP chat credentials outside your project. A successful check does not verify model access, remaining quota or billing. A project can have its own settings.
-2. Follow the setup below for the agent you want. After changing an environment variable or installing a CLI, quit Nimbus and restart it from a fresh terminal with those settings.
-3. Open a project and select the agent below the composer. Review the folder before trusting it. Opening the model picker can start a session even before your first prompt.
+![Nimbus Settings showing CLI check results and the expanded Claude Agent account and terminal options](agent-settings.png)
+
+1. Open **Settings → Agents** to see which launchers Nimbus found. Choose **Check CLIs** to check local chat compatibility. Expand an agent to see setup help and run **Check account** for ACP chat credentials. Both checks run outside your project. Model access, quota, billing and project settings can still vary.
+2. Follow the setup below for the agent you want. After installing or updating a CLI, choose **Check CLIs** again. If you changed `PATH` or another environment variable, restart Nimbus from a fresh terminal with those settings.
+3. Open a project and select the agent in the composer. Review the folder before trusting it. Opening the model picker can start a session even before your first prompt.
 4. Choose a model if the agent offers one, or keep its default. Review tool requests and deny anything unexpected. Project hooks and existing CLI permissions can allow commands without a prompt. Agents can read files outside the project and send code to their provider. See [Security](../SECURITY.md).
 
-If sign-in is required, finish it in **Agents** or through the CLI, then retry. Nimbus never resends a prompt automatically. If the conversation has ended, start a new session. Close existing sessions before changing accounts. Signing in through Nimbus can also change the account used in your terminal.
+If sign-in is required, finish it in **Settings → Agents** or through the CLI, then retry. Nimbus never resends a prompt automatically. If the conversation has ended, start a new session. Close existing sessions before changing accounts. Signing in through Nimbus can also change the account used in your terminal.
 
 ## Codex
 
-Use the sign-in action in **Agents** and finish in the browser, or run `codex login` with the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli). Check the active login with `codex login status`. ChatGPT usage follows your [plan and workspace limits](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan). A [Codex API-key login](https://learn.chatgpt.com/docs/auth) incurs separate API charges.
+Use the sign-in action in **Settings → Agents → Codex** and finish in the browser, or run `codex login` with the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli). Check the active login with `codex login status`. ChatGPT usage follows your [plan and workspace limits](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan). A [Codex API-key login](https://learn.chatgpt.com/docs/auth) incurs separate API charges.
 
 The [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp) starts OpenAI's local app server. Nimbus asks for [account status](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/auth-status.md) and only requests [browser authentication](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/authentication.md) when you choose **Sign in with ChatGPT**. The adapter must advertise the `chat-gpt` method. If browser login is unavailable, sign in with the CLI.
 
@@ -24,7 +26,7 @@ OpenAI [excludes commercial and hosted services from app-server authentication](
 ### Use a subscription in the terminal
 
 1. [Install Claude Code](https://code.claude.com/docs/en/quickstart). Put the native `claude` executable on `PATH` or set `CLAUDE_CODE_EXECUTABLE` to its absolute path. On Windows, use `claude.exe`. Restart Nimbus.
-2. Open your project. Select **Claude Agent → Open terminal** below the composer, or choose **Open terminal** in **Agents**. Confirm trust only after reviewing the folder.
+2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Confirm trust only after reviewing the folder.
 3. Follow [Claude Code's sign-in flow](https://code.claude.com/docs/en/authentication#log-in-to-claude-code) with your own account. Run `/status` in the terminal to confirm the active account and billing method. An API key or cloud configuration can take precedence over a subscription.
 
 Nimbus starts your unmodified `claude` in the project without arguments or injected commands. The CLI uses its normal credentials and handles prompts, permissions and all built-in sign-in methods directly. This terminal runs independently of ACP. **Check account** can still show that chat needs setup.
@@ -49,13 +51,17 @@ For chat, Nimbus uses the [adapter's subscription guard](https://github.com/agen
 
 ## Antigravity (Gemini)
 
-[Install Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) and verify `agy acp --help`. Use **Sign in with Google** in **Agents** or run `agy login`. Nimbus checks `agy login --status`. The [built-in ACP server](https://antigravity.google/docs/ide/extensions/acp/) runs as `agy acp` and reuses your [CLI sign-in](https://antigravity.google/docs/install/?tab=cli). The CLI's `oauth-personal` browser flow handles both personal and eligible enterprise accounts.
+[Install Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) and verify `agy acp --help`. Use **Sign in with Google** in **Settings → Agents → Antigravity** or run `agy login`. Nimbus checks `agy login --status`. The [built-in ACP server](https://antigravity.google/docs/ide/extensions/acp/) runs as `agy acp` and reuses your [CLI sign-in](https://antigravity.google/docs/install/?tab=cli). The CLI's `oauth-personal` browser flow handles both personal and eligible enterprise accounts.
 
 Google [ended consumer Gemini CLI access](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) on June 18, 2026. Nimbus uses Antigravity exclusively. Follow Google's [migration guide](https://antigravity.google/docs/cli/gcli-migration/) for existing setups.
 
 Section 6 of [Google's terms](https://antigravity.google/terms/) permits ACP interfaces around the unmodified runtime. Keep credentials inside it. Do not proxy raw model requests, modify or bypass the runtime, or pool or resell access. Check your [plan and organization rules](https://antigravity.google/docs/plans/).
 
 ## Launcher troubleshooting
+
+**Installed CLI** and **Bundled CLI** show where Nimbus found the launcher. **Check CLIs** checks whether Node.js can load each adapter, compares Codex and Claude Code versions with the adapters’ minimums, and checks `agy acp --help` for Antigravity. A check mark indicates that the local checks passed. Use **Check account** separately to check sign-in.
+
+If an adapter fails to load, a version is too old or the ACP command is unavailable, expand the row for instructions. Run **Check CLIs** again after the fix to enable new chats. Running sessions keep their existing processes. CLI results last until you reload or close Nimbus.
 
 Nimbus chat uses [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) over standard input and output. The two community adapters use Node.js. Their instructions and the [ACP authentication](https://agentclientprotocol.com/protocol/v1/authentication) and [security](https://agentclientprotocol.com/protocol/v1/security) guides describe technical compatibility. Each provider sets its own account rules.
 

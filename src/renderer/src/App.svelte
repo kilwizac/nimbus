@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Check, ChevronDown, Folder, FolderOpen, FolderPlus,
+    BookOpen, Bug, Check, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus,
     GitPullRequest, Keyboard, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
   import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
@@ -15,7 +15,7 @@
   import Dialog from './Dialog.svelte'
   import Sidebar from './Sidebar.svelte'
 
-  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Agents' | 'Settings' | 'Keyboard shortcuts' | 'Close session'
+  type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Keyboard shortcuts' | 'Close session'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -29,6 +29,7 @@
   let modifiedEnter = $state(localStorage.getItem('modified-enter') === 'true')
   let sidebar = $state(true)
   let panel = $state<Panel>()
+  let setupAgent = $state<AgentId>()
   let query = $state('')
   let error = $state('')
   let workspace = $state<Workspace>()
@@ -79,9 +80,10 @@
     })
   })
 
-  function show(name: Panel) {
+  function show(name: Panel, agent?: AgentId) {
     navigation = undefined
     panel = name
+    setupAgent = agent
     query = ''
   }
 
@@ -336,9 +338,9 @@
             {#key active?.id ?? draft.agent}
               <Composer bind:this={composer} thread={active} {project}
                 settings={current.settings} configuring={!!current.configuring} {configure} onagent={switchAgent}
-                launchers={workspace.launchers} agent={current.agent} bind:value={current.draft}
+                launcher={workspace.launchers[current.agent]} agent={current.agent} bind:value={current.draft}
                 onterminal={workspace.claudeTerminal ? openTerminal : undefined}
-                onsetup={() => show('Agents')}
+                onsetup={() => show('Settings', current.agent)}
                 {modifiedEnter} onproject={() => openProject()} onsend={send} onnew={() => newSession()}
                 oncancel={() => active && api.cancel(active.id)} />
             {/key}
@@ -361,7 +363,9 @@
 {/snippet}
 
 {#if panel && workspace}
-  <Dialog title={panel} onclose={() => panel = undefined}>
+  <Dialog title={panel} onclose={() => panel = undefined}
+    --dialog-width={panel === 'Settings' ? '548px' : undefined}
+    --dialog-height={panel === 'Settings' ? '90vh' : undefined}>
     {#if panel === 'Projects'}
       <button class="item" aria-label="Open project" onclick={() => openProject()}><FolderPlus size={17} />Open project<kbd>{modifier} O</kbd></button>
       {#each workspace.projects as item (item.path)}
@@ -412,25 +416,30 @@
           {/each}
         </div>
       {/if}
-    {:else if panel === 'Agents'}
-      <AgentPanel launchers={workspace.launchers} onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
     {:else if panel === 'Settings'}
-      <label class="preference">Default agent
-        <select bind:value={defaultAgent} onchange={e => {
-          localStorage.setItem('default-agent', e.currentTarget.value)
-          if (!active) resetDraft(e.currentTarget.value as AgentId)
-        }}>
-          {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
-        </select>
-      </label>
-      <label class="preference">Send message
-        <select bind:value={modifiedEnter} onchange={e => localStorage.setItem('modified-enter', String(e.currentTarget.selectedIndex === 1))}>
-          <option value={false}>Enter</option>
-          <option value={true}>{modifier} + Enter</option>
-        </select>
-      </label>
-      <button class="item" onclick={() => show('Keyboard shortcuts')}><Keyboard size={17} />Keyboard shortcuts</button>
-      <p>Projects and conversations stay open until you close the window. Each agent manages its own history.</p>
+      <div class="preferences">
+        <label>Default agent
+          <select bind:value={defaultAgent} onchange={e => {
+            localStorage.setItem('default-agent', e.currentTarget.value)
+            if (!active) resetDraft(e.currentTarget.value as AgentId)
+          }}>
+            {#each agentIds as id (id)}<option value={id}>{agents[id].name}</option>{/each}
+          </select>
+        </label>
+        <label>Send message
+          <select bind:value={modifiedEnter} onchange={e => localStorage.setItem('modified-enter', String(e.currentTarget.selectedIndex === 1))}>
+            <option value={false}>Enter</option>
+            <option value={true}>{modifier} + Enter</option>
+          </select>
+        </label>
+      </div>
+      <AgentPanel launchers={workspace.launchers} initialAgent={setupAgent}
+        onchecked={setup => workspace && Object.assign(workspace, setup)}
+        onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
+      <button class="item keyboard" onclick={() => show('Keyboard shortcuts')}>
+        <Keyboard size={17} />Keyboard shortcuts<ChevronRight size={15} />
+      </button>
+      <p>Projects and chats close with Nimbus. Agents may keep their own history.</p>
     {:else if panel === 'Keyboard shortcuts'}
       {#each shortcuts as [name, keys] (name)}
         <div class="shortcut">{name}<kbd>{keys}</kbd></div>
@@ -497,11 +506,15 @@
   .title { color: var(--muted); border-left: 1px solid var(--edge); padding-left: 20px; margin-right: auto; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
   .error { padding: 5px 20px; justify-content: space-between; color: #ffb8b8; }
-  .preference, .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
+  .preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .preferences label { display: grid; gap: 7px; font-size: 13px; color: var(--muted); }
+  .preferences select { width: 100%; font-size: 14px; color: var(--text); }
+  .keyboard { margin-block: 6px; }
+  .keyboard :global(svg:last-child) { margin-left: auto; color: var(--muted); }
+  .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
   small { margin-left: auto; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
   kbd, input, select, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 7px 10px; }
-  select { width: 155px; }
   kbd { font-size: 12px; padding: 2px 7px; margin-left: auto; color: var(--muted); }
   input, .item { width: 100%; }
   input::placeholder { color: var(--muted); }

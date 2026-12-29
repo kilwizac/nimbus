@@ -21,6 +21,26 @@ const exec = promisify(execFile)
 const apiSources = new Set(['ANTHROPIC_API_KEY', '/login managed key', 'apiKeyHelper'])
 const clouds = new Set(['bedrock', 'vertex', 'foundry', 'anthropicAws', 'anthropicGoogleCloud'])
 
+function claudeState(stdout: string, exitCode: number): AccountState {
+  try {
+    const { loggedIn, authMethod, apiProvider, apiKeySource } = JSON.parse(stdout)
+    // Exit 1 can also indicate a broken installation. Only trust a signed-out
+    // result when the CLI explicitly reports it, and never approve a failed check.
+    if (loggedIn === false) return 'setup'
+    if (exitCode !== 0 || loggedIn !== true || typeof authMethod !== 'string' || typeof apiProvider !== 'string') {
+      return 'unknown'
+    }
+    if (authMethod === 'third_party' && clouds.has(apiProvider)) return 'cloud'
+    if (apiProvider === 'firstParty') {
+      if (authMethod === 'api_key' && apiSources.has(apiKeySource)) return 'api-key'
+      if (authMethod === 'api_key_helper' && apiKeySource === 'apiKeyHelper') return 'api-key'
+    }
+    return 'setup'
+  } catch {
+    return 'unknown'
+  }
+}
+
 async function claudeBilling(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
   const cli = launch.env.CLAUDE_CODE_EXECUTABLE
   const args = cli ? [] : [...launch.args, '--cli']
@@ -28,16 +48,11 @@ async function claudeBilling(launch: Launch, cwd: string, signal: AbortSignal): 
     const { stdout } = await exec(cli ?? launch.file, [...args, 'auth', 'status', '--json'], {
       cwd, env: launch.env, signal, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
     })
-    const { loggedIn, authMethod, apiProvider, apiKeySource } = JSON.parse(stdout)
-    if (loggedIn !== true) return 'setup'
-    if (authMethod === 'third_party' && clouds.has(apiProvider)) return 'cloud'
-    if ((authMethod === 'api_key' || authMethod === 'api_key_helper') && apiSources.has(apiKeySource)) {
-      return 'api-key'
-    }
-    return 'setup'
+    return claudeState(stdout, 0)
   } catch (error) {
-    // A signed-out Claude CLI exits with 1. Never surface stdout or stderr.
-    return error instanceof Error && 'code' in error && error.code === 1 ? 'setup' : 'unknown'
+    if (error instanceof Error && 'code' in error && error.code === 1 &&
+        'stdout' in error && typeof error.stdout === 'string') return claudeState(error.stdout, 1)
+    return 'failed'
   }
 }
 
@@ -60,6 +75,7 @@ function checkAntigravity(launch: Launch, cwd: string, signal: AbortSignal) {
 export async function runAccountAction(
   agent: AgentId, action: AccountAction, launch: Launch, cwd: string, cancel: AbortSignal
 ): Promise<AccountState> {
+  if (cancel.aborted) return 'failed'
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(action === 'login' ? 180_000 : 20_000)])
   if (agent === 'claude') return action === 'login' ? 'setup' : claudeBilling(launch, cwd, signal)
   if (agent === 'antigravity' && action === 'check') return checkAntigravity(launch, cwd, signal)
@@ -82,13 +98,15 @@ export async function runAccountAction(
       const methodId = agent === 'codex' ? 'chat-gpt' : 'oauth-personal'
       if (!info.authMethods?.some(method => method.id === methodId && !('type' in method))) return 'failed'
       await connection.agent.request(methods.agent.authenticate, { methodId }, options)
+      signal.throwIfAborted()
       return 'signed-in'
     }
     if (!info.agentCapabilities?.auth?.status) return 'unknown'
     const status = await connection.agent.request(methods.agent.auth.status, {}, options)
     const state = accountState(status)
     if (state !== 'unknown') return state
-    return await Promise.race([update, delay(2000, 'unknown' as const, { signal })])
+    const wait = AbortSignal.any([signal, connection.signal])
+    return await Promise.race([update, delay(2000, 'unknown' as const, { signal: wait })])
   } catch {
     return 'failed'
   } finally {

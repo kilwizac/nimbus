@@ -64,6 +64,16 @@ test('cancels a pending browser sign-in', async () => {
   expect(await result).toBe('failed')
 })
 
+test('a cancelled account action starts no process and rejected login data stays private', async () => {
+  const agent = peer({ ...ready, authMethods: [{ id: 'chat-gpt', name: 'Browser' }] }, denied)
+  const cancel = new AbortController()
+  cancel.abort()
+  expect(await agent.run('claude', 'check', cancel)).toBe('failed')
+  expect(await agent.run('codex', 'login', cancel)).toBe('failed')
+  expect(await agent.run('codex', 'login')).toBe('failed')
+  expect(agent.calls()).toEqual(['initialize', 'authenticate chat-gpt'])
+})
+
 test('Codex account checks wait for a delayed status and return only the state', async () => {
   const agent = peer(ready, { delayed: { state: 'authenticated', accounts: [identity] } })
   expect(await agent.run('codex', 'check')).toBe('signed-in')
@@ -96,8 +106,23 @@ test('Claude leaves sign-in to the CLI and checks Console and helper keys withou
   expect(agent.calls()).toEqual(['cli-status', 'cli-status', 'cli-status'])
 })
 
+test('Claude distinguishes malformed or failed checks from an explicit signed-out result', async () => {
+  const agent = peer(
+    { stdout: 'private CLI output', exitCode: 1 },
+    { ...apiKey, loggedIn: 'true' },
+    { ...apiKey, exitCode: 1 },
+    { ...apiKey, exitCode: 2 },
+    { loggedIn: false }
+  )
+  for (const expected of ['unknown', 'unknown', 'unknown', 'failed', 'setup']) {
+    expect(await agent.run('claude', 'check')).toBe(expected)
+  }
+})
+
 for (const [source, status] of Object.entries({
   subscription, unknown, bearer: { ...apiKey, apiKeySource: 'ANTHROPIC_AUTH_TOKEN' },
+  wrongProvider: { ...apiKey, apiProvider: 'gateway' },
+  wrongHelper: { ...apiKey, authMethod: 'api_key_helper' },
   oauth: { ...firstParty, authMethod: 'oauth_token' }, signedOut: { loggedIn: false }
 })) {
   test(`Claude rejects ${source} billing before session creation`, async () => {
