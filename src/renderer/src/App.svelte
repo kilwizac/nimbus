@@ -6,7 +6,6 @@
   } from '@lucide/svelte'
   import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
   import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
-  import nimbus from './nimbus.svg'
   import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
@@ -298,7 +297,7 @@
   <header>
     <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
       title="Toggle sidebar ({modifier}+B)" aria-expanded={sidebar} onclick={toggleSidebar}>
-      <img src={nimbus} width="26" height="26" alt="" />Nimbus
+      Nimbus
       <PanelLeft size={17} />
     </button>
     {#if workspace}

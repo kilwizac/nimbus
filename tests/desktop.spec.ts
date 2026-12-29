@@ -115,6 +115,25 @@ test('desktop shell, settings and keyboard shortcuts', async ({}, info) => {
   }
 })
 
+test('shortcuts work as soon as a dialog is dismissed', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await page.getByRole('textbox').fill('Discard me')
+    await page.getByRole('button', { name: 'Settings' }).click()
+    // Press the shortcut before the next frame, when the browser would send the close event.
+    await page.evaluate(`(async () => {
+      document.querySelector('dialog').requestClose()
+      await Promise.resolve()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true }))
+    })()`)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByRole('textbox')).toHaveValue('')
+  } finally {
+    await app.close()
+  }
+})
+
 test('the composer switches projects without moving an existing thread or losing its draft', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

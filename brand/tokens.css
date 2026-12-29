@@ -1,0 +1,22 @@
+:root {
+  --nimbus-sky: #0C2154;
+  --nimbus-cobalt: #2553C4;
+  --nimbus-periwinkle: #7A95F4;
+  --nimbus-violet: #8E66C7;
+  --nimbus-rose: #DA9BB7;
+  --nimbus-amber: #FAA869;
+  --nimbus-cream: #FFE7AE;
+  --nimbus-ink: #111216;
+  --nimbus-ink-surface: #202226;
+  --nimbus-ink-border: #292C31;
+  --nimbus-ink-edge: #373A40;
+  --nimbus-ink-muted: #A6ABB3;
+  --nimbus-ink-text: #E9EBEF;
+  --nimbus-ink-display: #F0EFED;
+  --nimbus-paper: #F4F3F0;
+  --nimbus-paper-surface: #EAE8E3;
+  --nimbus-paper-border: #D5D3CC;
+  --nimbus-paper-muted: #5A5D66;
+  --nimbus-accent: #A6BCFF;
+  --nimbus-gradient: linear-gradient(108deg, #2553C4 0%, #7A95F4 24%, #8E66C7 48%, #DA9BB7 66%, #FAA869 84%, #FFE7AE 100%);
+}
