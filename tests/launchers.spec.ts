@@ -24,7 +24,7 @@ test('adapters use their bundled CLIs without native installations', ({}, info) 
   expect(isAbsolute(codex.args[0])).toBe(true)
   expect(isAbsolute(claude.args[0])).toBe(true)
   expect(codex.args).toEqual([expect.stringContaining('codex-acp')])
-  expect(claude.args).toEqual([expect.stringContaining('claude-agent-acp'), '--hide-claude-auth'])
+  expect(claude.args).toEqual([expect.stringContaining('claude-agent-acp')])
   expect(getLaunch('antigravity', env)).toBeUndefined()
   expect(getLaunch('claude-terminal', env)).toBeUndefined()
 })
@@ -148,18 +148,20 @@ test('agents do not join the Claude Code session that started Nimbus', ({}, info
   expect(getLaunch('codex', env)?.env).toEqual({ PATH: bin })
 })
 
-test('isolates provider credentials and removes Claude OAuth and automatic login overrides', ({}, info) => {
+test('isolates provider credentials across agents and preserves Claude OAuth env vars for Claude', ({}, info) => {
   const bin = info.outputPath('bin')
   binary(bin, 'node')
   binary(bin, 'agy')
   const common = { PATH: bin, HOME: info.outputPath('home'), AWS_PROFILE: 'work' }
   const codex = { CODEX_API_KEY: 'codex', OpenAI_API_KEY: 'openai', CODEX_ACCESS_TOKEN: 'token' }
-  const claude = { ANTHROPIC_API_KEY: 'api', CLAUDE_CODE_USE_BEDROCK: '1', Anthropic_Foundry_API_KEY: 'azure' }
+  const claude = {
+    ANTHROPIC_API_KEY: 'api', CLAUDE_CODE_USE_BEDROCK: '1', Anthropic_Foundry_API_KEY: 'azure',
+    Claude_Code_OAuth_Token: 'token', CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'refresh',
+    CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3', anthropic_auth_token: 'bearer'
+  }
   const google = { GEMINI_API_KEY: 'gemini', Google_API_KEY: 'google' }
   const env = Object.freeze({
     ...common, ...codex, ...claude, ...google,
-    Claude_Code_OAuth_Token: 'token', CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'refresh',
-    CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3', anthropic_auth_token: 'bearer',
     Default_Auth_Request: 'automatic login'
   })
   expect(getLaunch('codex', env)?.env).toEqual({ ...common, ...codex })

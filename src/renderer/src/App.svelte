@@ -1416,7 +1416,7 @@
           preloadAvailable()
         }}
         onaccount={(agent, state) => {
-          if (state === 'signed-in' || state === 'api-key' || state === 'cloud') {
+          if (state === 'signed-in' || state === 'subscription' || state === 'api-key' || state === 'cloud') {
             void preloadAgent(agent, path, true)
           }
         }}

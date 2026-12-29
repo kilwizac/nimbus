@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { runAccountAction } from '../src/main/accounts'
 import type { Launch } from '../src/main/agents'
 import { Session } from '../src/main/session'
-import { agents, claudeSubscriptionHelp, type AccountAction, type AgentId, type SessionUpdate } from '../src/shared/bridge'
+import { agents, type AccountAction, type AgentId, type SessionUpdate } from '../src/shared/bridge'
 
 const script = fileURLToPath(new URL('./account-agent.mjs', import.meta.url))
 const ready = { protocolVersion: 1, agentCapabilities: { auth: { status: {} } } }
@@ -17,7 +17,6 @@ const firstParty = { loggedIn: true, apiProvider: 'firstParty', email: identity.
 const apiKey = { ...firstParty, authMethod: 'api_key', apiKeySource: 'ANTHROPIC_API_KEY' }
 const cloud = { loggedIn: true, authMethod: 'third_party', apiProvider: 'bedrock' }
 const subscription = { ...firstParty, authMethod: 'claude.ai', subscriptionType: 'max' }
-const unknown = { ...firstParty, authMethod: 'unknown' }
 
 function peer(...replies: (object | 'pending')[]) {
   const cwd = test.info().outputDir
@@ -92,17 +91,42 @@ test('startup errors never expose the underlying worker log', async () => {
   })
 })
 
-test('Claude leaves sign-in to the CLI and checks Console and helper keys without ACP', async () => {
+test('Claude supports subscription login via CLI and checks subscription, API key, and cloud status', async () => {
   const agent = peer(
+    {}, subscription,
     { loggedIn: false },
+    subscription,
+    { ...firstParty, authMethod: 'oauth_token' },
+    { ...apiKey, apiKeySource: 'ANTHROPIC_API_KEY' },
     { ...apiKey, apiKeySource: '/login managed key' },
-    { ...firstParty, authMethod: 'api_key_helper', apiKeySource: 'apiKeyHelper' }
+    { ...firstParty, authMethod: 'api_key_helper', apiKeySource: 'apiKeyHelper' },
+    { ...apiKey, apiKeySource: 'ANTHROPIC_AUTH_TOKEN' },
+    cloud,
+    { loggedIn: true, authMethod: 'third_party', apiProvider: 'gateway' }
   )
-  expect(await agent.run('claude', 'login')).toBe('setup')
+  expect(await agent.run('claude', 'login')).toBe('subscription')
   expect(await agent.run('claude', 'check')).toBe('setup')
+  expect(await agent.run('claude', 'check')).toBe('subscription')
+  expect(await agent.run('claude', 'check')).toBe('subscription')
   expect(await agent.run('claude', 'check')).toBe('api-key')
   expect(await agent.run('claude', 'check')).toBe('api-key')
-  expect(agent.calls()).toEqual(['cli-status', 'cli-status', 'cli-status'])
+  expect(await agent.run('claude', 'check')).toBe('api-key')
+  expect(await agent.run('claude', 'check')).toBe('api-key')
+  expect(await agent.run('claude', 'check')).toBe('cloud')
+  expect(await agent.run('claude', 'check')).toBe('cloud')
+  expect(agent.calls()).toEqual([
+    'cli-login', 'cli-status', 'cli-status', 'cli-status', 'cli-status',
+    'cli-status', 'cli-status', 'cli-status', 'cli-status', 'cli-status', 'cli-status'
+  ])
+})
+
+test('cancels a pending Claude subscription sign-in', async () => {
+  const agent = peer('pending')
+  const cancel = new AbortController()
+  const result = agent.run('claude', 'login', cancel)
+  await expect.poll(agent.calls).toContain('cli-login')
+  cancel.abort()
+  expect(await result).toBe('failed')
 })
 
 test('Claude distinguishes malformed or failed checks from an explicit signed-out result', async () => {
@@ -111,90 +135,30 @@ test('Claude distinguishes malformed or failed checks from an explicit signed-ou
     { ...apiKey, loggedIn: 'true' },
     { ...apiKey, exitCode: 1 },
     { ...apiKey, exitCode: 2 },
-    { loggedIn: false }
+    { loggedIn: false },
+    { ...subscription, exitCode: 1 }
   )
-  for (const expected of ['unknown', 'unknown', 'unknown', 'failed', 'setup']) {
+  for (const expected of ['unknown', 'unknown', 'unknown', 'failed', 'setup', 'unknown']) {
     expect(await agent.run('claude', 'check')).toBe(expected)
   }
 })
 
-test('Claude allows retry after an inconclusive startup billing check', async () => {
-  const agent = peer(ready, { stdout: 'private CLI output' }, ready, apiKey, created, apiKey, done)
+test('Claude sessions connect and prompt directly without a billing gate', async () => {
+  const agent = peer(ready, created, done)
   await agent.session('claude', async (session, updates) => {
-    await expect(session.prompt('blocked')).rejects.toThrow(/^Could not verify Claude billing\..*try again\.$/)
-    expect(agent.calls()).toEqual(['initialize', 'cli-status'])
-    await session.prompt('retry')
+    expect(await session.prompt('hello from subscription')).toBe('completed')
     expect(updates).not.toContainEqual({ type: 'closed' })
   })
-  expect(agent.calls()).toEqual([
-    'initialize', 'cli-status', 'initialize', 'cli-status', 'session/new', 'cli-status', 'session/prompt'
-  ])
+  expect(agent.calls()).toEqual(['initialize', 'session/new', 'session/prompt'])
 })
 
-test('Claude blocks prompts on failed or unreadable billing checks and retries in the same chat', async () => {
-  const agent = peer(ready, apiKey, created, apiKey, done,
-    { ...apiKey, exitCode: 2 }, { stdout: 'private CLI output' }, apiKey, done)
-  await agent.session('claude', async (session, updates) => {
-    await session.prompt('one')
-    for (const prompt of ['CLI error', 'unreadable status']) {
-      expect(await session.prompt(prompt)).toBe('unsent')
-      expect(updates.at(-1)).toEqual({
-        type: 'error', text: 'Could not verify Claude billing. No prompt was sent. Check the Claude CLI and try again.'
-      })
-    }
-    expect(updates).not.toContainEqual({ type: 'closed' })
-    await session.prompt('retry')
-    expect(updates.filter(update => update.type === 'error')).toHaveLength(2)
-  })
-  expect(agent.calls()).toEqual([
-    'initialize', 'cli-status', 'session/new', 'cli-status', 'session/prompt',
-    'cli-status', 'cli-status', 'cli-status', 'session/prompt'
-  ])
-})
-
-test('Claude reports a subscription separately and ends the attempt before session creation', async () => {
-  const agent = peer(subscription, { ...subscription, exitCode: 1 }, ready, subscription)
-  expect(await agent.run('claude', 'check')).toBe('subscription')
-  expect(await agent.run('claude', 'check')).toBe('unknown')
+test('Claude surfaces authHelp when ACP reports authRequired', async () => {
+  const agent = peer(ready, denied)
   await agent.session('claude', async session => {
-    await expect(session.prompt('never sent')).rejects.toThrow(new Error(claudeSubscriptionHelp))
+    await expect(session.prompt('needs sign-in')).rejects.toThrow(new Error(agents.claude.authHelp + ' Then try again.'))
   })
-  expect(agent.calls()).toEqual(['cli-status', 'cli-status', 'initialize', 'cli-status'])
+  expect(agent.calls()).toEqual(['initialize', 'session/new'])
 })
-
-for (const [source, status] of Object.entries({
-  unknown, bearer: { ...apiKey, apiKeySource: 'ANTHROPIC_AUTH_TOKEN' },
-  wrongProvider: { ...apiKey, apiProvider: 'gateway' },
-  wrongHelper: { ...apiKey, authMethod: 'api_key_helper' },
-  oauth: { ...firstParty, authMethod: 'oauth_token' }, signedOut: { loggedIn: false }
-})) {
-  test(`Claude rejects ${source} billing before session creation`, async () => {
-    const agent = peer(ready, status)
-    await agent.session('claude', async session => {
-      await expect(session.prompt('never sent')).rejects.toThrow(agents.claude.authHelp)
-    })
-    expect(agent.calls()).toEqual(['initialize', 'cli-status'])
-  })
-}
-
-for (const [billing, state, changed, help] of [
-  [apiKey, 'api-key', subscription, claudeSubscriptionHelp], [cloud, 'cloud', unknown, agents.claude.authHelp]
-] as const) {
-  test(`Claude permits ${state} billing and stops if the active account changes`, async () => {
-    const agent = peer(billing, { protocolVersion: 1, agentCapabilities: {} }, billing, created, billing, done, changed)
-    expect(await agent.run('claude', 'check')).toBe(state)
-    await agent.session('claude', async (session, updates) => {
-      await session.prompt('one')
-      await session.prompt('two')
-      expect(updates).toContainEqual({ type: 'error', text: help + ' Start a new session.' })
-      expect(updates).toContainEqual({ type: 'closed' })
-      await expect(session.prompt('three')).rejects.toThrow('Session closed')
-    })
-    expect(agent.calls()).toEqual([
-      'cli-status', 'initialize', 'cli-status', 'session/new', 'cli-status', 'session/prompt', 'cli-status'
-    ])
-  })
-}
 
 test('auth errors hide private details and allow retry only before a session is established', async () => {
   const agent = peer(ready, denied, ready, created, denied)

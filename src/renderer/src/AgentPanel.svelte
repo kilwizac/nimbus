@@ -149,7 +149,7 @@
               <LoaderCircle class="spin" size={13} />
               {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking account…' : 'Cancelling…'}
             {:else if state}
-              {id === 'claude' && state === 'setup' ? 'Chat setup needed' : labels[state]}
+              {labels[state]}
             {/if}
           </small>
         </span>
@@ -169,7 +169,7 @@
         <div class="details" {@attach node => node.scrollIntoView({ block: 'nearest' })}>
           {#if issue}<p class="warning">{issue.help}</p>{/if}
           {#if id === 'claude'}
-            <p>ACP chat uses a Console API key or cloud provider with separate billing.</p>
+            <p>Use your Claude subscription through Claude Code, or configure an API key or cloud provider.</p>
           {:else if id === 'antigravity'}
             <p>Use your Google account for Gemini through <code>agy acp</code>.</p>
           {:else}
@@ -181,8 +181,8 @@
               <button disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
             {:else if chatAvailable(launcher)}
               <button disabled={checkBusy} onclick={() => account(id, 'check')}>Check account</button>
-              {#if id !== 'claude' && state !== 'signed-in' && state !== 'not-required'}
-                <button disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : 'Google'}</button>
+              {#if state !== 'signed-in' && state !== 'subscription' && state !== 'api-key' && state !== 'cloud' && state !== 'not-required'}
+                <button disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : id === 'claude' ? 'Claude' : 'Google'}</button>
               {/if}
             {/if}
             <button class="guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>
@@ -195,10 +195,10 @@
           {#if id === 'claude'}
             <div class="terminal">
               {#if onterminal}
-                <p>{state === 'subscription' ? 'You’re signed in with a Claude subscription. Use it in the terminal.' : 'Use your subscription in Claude Code.'} Check billing with <code>/status</code>.</p>
-                <button class={{ primary: state === 'subscription' }} onclick={onterminal}><Terminal size={14} />Open terminal</button>
+                <p>Open the interactive Claude Code terminal. Check billing or limits with <code>/status</code> or <code>/usage</code>.</p>
+                <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
               {:else}
-                <p>Install Claude Code on PATH to use your subscription in a terminal.</p>
+                <p>Install Claude Code on PATH to also open an interactive terminal.</p>
                 <button onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
               {/if}
             </div>
@@ -246,7 +246,6 @@
   button:not(.summary):hover:enabled { background: var(--selected); }
   button:disabled { cursor: default; opacity: .6; }
   .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
-  .terminal button.primary { color: var(--text); background: var(--selected); }
   .check, .guide { color: var(--accent); gap: 6px; margin-right: -10px; }
   .guide { margin-left: auto; gap: 2px; }
   .warning, [role="alert"] { color: #ffc097; }

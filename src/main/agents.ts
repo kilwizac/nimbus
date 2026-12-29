@@ -78,10 +78,6 @@ function agentEnvironment(agent: LauncherId, input: NodeJS.ProcessEnv) {
   for (const [key, value] of Object.entries(input)) {
     const name = key.toUpperCase()
     if (value === undefined || name === 'DEFAULT_AUTH_REQUEST' || claudeSession.has(name)) continue
-    // The interactive CLI owns all its built-in authentication methods.
-    if (agent !== 'claude-terminal' && (
-      name === 'ANTHROPIC_AUTH_TOKEN' || /^(CLAUDE_CODE|CLAUDE|ANTHROPIC)_OAUTH_/.test(name)
-    )) continue
     if (agent !== 'codex' && /^(CODEX|OPENAI|AZURE_OPENAI|CHATGPT)_/.test(name)) continue
     if (agent !== 'claude' && agent !== 'claude-terminal' && /^(ANTHROPIC|CLAUDE)_/.test(name)) continue
     if (agent !== 'antigravity' && (
@@ -145,7 +141,7 @@ function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | Laun
   const adapter = adapterPath(agent)
   if (!adapter) return 'missing-adapter'
   if (cli) childEnv[key] = cli
-  const args = agent === 'claude' ? [adapter, '--hide-claude-auth'] : [adapter]
+  const args = [adapter]
   return { file, args, env: childEnv, source: cli ? 'installed' : 'bundled' }
 }
 

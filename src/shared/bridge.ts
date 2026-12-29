@@ -60,9 +60,9 @@ export const agents = {
     docs: 'https://learn.chatgpt.com/docs/auth'
   },
   claude: {
-    name: 'Claude Agent', command: 'claude auth login --console',
-    authHelp: 'Claude Agent chat requires an API key or cloud provider. For a subscription, open the Claude Code terminal from Settings → Agents.',
-    docs: 'https://code.claude.com/docs/en/agent-sdk/quickstart'
+    name: 'Claude Agent', command: 'claude auth login',
+    authHelp: 'Sign in to Claude in Settings → Agents or run “claude auth login” in a terminal.',
+    docs: 'https://code.claude.com/docs/en/authentication'
   },
   antigravity: {
     name: 'Antigravity', command: 'agy login',
@@ -70,9 +70,6 @@ export const agents = {
     docs: 'https://antigravity.google/docs/ide/extensions/acp/'
   }
 } satisfies Record<AgentId, { name: string; command: string; authHelp: string; docs: string }>
-
-export const claudeSubscriptionHelp =
-  'You’re signed in with a Claude subscription, which works in the Claude Code terminal. Claude Agent chat needs an API key or cloud provider.'
 
 export interface Project {
   name: string

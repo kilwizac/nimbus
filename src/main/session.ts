@@ -8,7 +8,6 @@ import {
   agents, type AgentId, type Answer, type Configuration, type ForkSessionResult,
   type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Tool
 } from '../shared/bridge'
-import { BillingCheckError, requireClaudeBilling, SubscriptionError } from './accounts'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { parseForm } from './forms'
@@ -30,10 +29,9 @@ export class Session {
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
   private tools = new Map<string, Tool>()
   private reviews = new Reviews(update => this.emit(update))
-  private operation?: 'configuring' | 'connecting' | 'billing' | 'prompting'
+  private operation?: 'configuring' | 'connecting' | 'prompting'
   private startup?: Promise<void>
   private prompted = false
-  private billing?: AbortController
   private stopping = false
   private stopTimer?: NodeJS.Timeout
   private closed = false
@@ -246,7 +244,6 @@ export class Session {
       const info = await initializeChat(connection)
       const resumable = this.cacheCapabilities(info)
       if (resuming && !resumable) throw new Error('Resume unavailable.')
-      if (this.agent === 'claude') await requireClaudeBilling(this.launch, this.project, connection.signal)
       const params: NewSessionRequest = {
         cwd: this.project, mcpServers: [],
         ...(!resuming && this.systemPrompt && this._canSystemPrompt && {
@@ -273,8 +270,7 @@ export class Session {
     } catch (error) {
       this.connection = undefined
       connection.close()
-      if (error instanceof BillingCheckError || error instanceof SubscriptionError ||
-          error instanceof RequestError && error.code === RequestError.authRequired().code) {
+      if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
         throw error
       }
       const cause = agentFailure(error, connection, true)
@@ -322,7 +318,6 @@ export class Session {
         connection.close()
         return { forked: false, reason: 'This agent does not advertise session/fork support.' }
       }
-      if (this.agent === 'claude') await requireClaudeBilling(this.launch, this.project, connection.signal)
       const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
       const session = await connection.agent.request<
         { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
@@ -345,9 +340,6 @@ export class Session {
     } catch (error) {
       this.connection = undefined
       connection.close()
-      if (error instanceof BillingCheckError || error instanceof SubscriptionError) {
-        return { forked: false, reason: error.message }
-      }
       if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
         return { forked: false, reason: agents[this.agent].authHelp }
       }
@@ -368,10 +360,6 @@ export class Session {
   }
 
   private failure(error: unknown) {
-    if (error instanceof SubscriptionError) {
-      if (this.sessionId) this.close()
-      return error.message + (this.sessionId ? ' Start a new session.' : '')
-    }
     if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
       if (this.sessionId) this.close()
       return agents[this.agent].authHelp + (this.sessionId ? ' Start a new session.' : ' Then try again.')
@@ -414,11 +402,6 @@ export class Session {
       if (context?.readOnly) {
         await this.applyReadOnlyMode(this.connection, this.sessionId)
       }
-      if (this.agent === 'claude') {
-        this.operation = 'billing'
-        this.billing = new AbortController()
-        await requireClaudeBilling(this.launch, this.project, AbortSignal.any([this.connection.signal, this.billing.signal]))
-      }
       if (this.closed || this.stopping) return this.stopping ? 'stopped' : 'failed'
       this.tools.clear()
       this.prompted = true
@@ -460,7 +443,6 @@ export class Session {
             ? 'Stopped. The next message will resume this conversation.' : 'Stopped' })
         }
       }
-      this.billing = undefined
       this.stopping = false
       this.operation = undefined
     }
@@ -472,7 +454,6 @@ export class Session {
     this.reviews.cancel()
     const connection = this.connection
     if (this.operation === 'connecting') return connection?.close()
-    if (this.operation === 'billing') return this.billing?.abort()
     if (!this.sessionId || !connection) return
     const stop = () => {
       if (this.stopping && this.connection === connection) connection.close()

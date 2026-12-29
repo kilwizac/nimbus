@@ -20,7 +20,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
 
-To use a Claude subscription, select **Claude Agent → Open terminal**. This runs Claude Code inside Nimbus, and you work with it directly. See [Use a subscription in the terminal](agents.md#use-a-subscription-in-the-terminal).
+Your Claude subscription works directly in **Claude Agent** chat (sign in from **Settings → Agents** or run `claude auth login`). Select **Claude Agent → Open terminal** when you want the interactive Claude Code TUI directly. See [Claude Agent](agents.md#claude-agent).
 
 ## Choose what an agent can do
 

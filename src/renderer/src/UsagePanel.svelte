@@ -17,7 +17,7 @@
 
   let panel = $state<HTMLDivElement>()
   let loading = $derived(meteredAgents.some(id => readings[id].loading))
-  // Claude reports a cost only in chat, which needs an API key or a cloud provider.
+  // Claude reports an estimated session cost on ACP chat turns.
   let cost = $derived(active?.agent === 'claude' && !active.terminal ? active.usage?.cost : undefined)
   let updated = $derived.by(() => {
     const times = meteredAgents.flatMap(id => readings[id].issue ? [] : readings[id].readAt ?? [])
@@ -75,11 +75,11 @@
   {#each agentIds as id (id)}
     <section aria-label={id === 'claude' ? 'Claude' : agents[id].name}>
       {#if id === 'claude'}
-        <h3><AgentIcon agent="claude" />Claude<small>{cost ? 'API billing' : 'Subscription'}</small></h3>
+        <h3><AgentIcon agent="claude" />Claude<small>{cost ? 'Session cost' : 'Subscription'}</small></h3>
         <!-- Nimbus never reads Claude plan limits. The CLI shows them. -->
         <div class="note">
           {#if cost}
-            <span>No plan limits. {cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {cost.currency} spent in this session.</span>
+            <span>No plan limits. {cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 6 })} {cost.currency} estimated in this session.</span>
           {:else if workspace.claudeTerminal}
             <span>Type /usage in Claude Code.</span>
             <button onclick={() => leave(onterminal)}>Open terminal</button>

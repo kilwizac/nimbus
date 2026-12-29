@@ -11,7 +11,7 @@ function probe(agent: AgentId, body: string, signal = new AbortController().sign
   const script = agent === 'codex' ? join(cwd, 'node_modules/@openai/codex/bin/codex.js')
     : agent === 'claude' ? adapter : join(cwd, 'acp')
   const expected = agent === 'antigravity' ? ['--help']
-    : agent === 'claude' ? ['--hide-claude-auth', '--cli', '--version'] : ['--version']
+    : agent === 'claude' ? ['--cli', '--version'] : ['--version']
   mkdirSync(dirname(script), { recursive: true })
   if (agent === 'codex') writeFileSync(adapter, 'if (process.argv[2] === "--version") console.log("codex-acp 2.18.0")')
   writeFileSync(script, `
@@ -20,7 +20,7 @@ function probe(agent: AgentId, body: string, signal = new AbortController().sign
   `)
   return validateCli(agent, {
     file: process.execPath, env: { EXPECTED: JSON.stringify(expected) },
-    args: agent === 'claude' ? [adapter, '--hide-claude-auth'] : agent === 'codex' ? [adapter] : ['acp'],
+    args: agent === 'claude' ? [adapter] : agent === 'codex' ? [adapter] : ['acp'],
     source: agent === 'antigravity' ? 'installed' : 'bundled'
   }, cwd, signal)
 }

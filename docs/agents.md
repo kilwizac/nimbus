@@ -23,33 +23,35 @@ OpenAI [excludes commercial and hosted services from app-server authentication](
 
 ## Claude Agent
 
-### Use a subscription in the terminal
+### Use your Claude subscription in chat
 
-1. [Install Claude Code](https://code.claude.com/docs/en/quickstart). Put the native `claude` executable on `PATH` or set `CLAUDE_CODE_EXECUTABLE` to its absolute path. On Windows, use `claude.exe`. Nimbus also finds the executable behind npm and pnpm launchers on `PATH`. Restart Nimbus.
-2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Nimbus doesn't ask for confirmation first, so only open folders you trust.
-3. Follow [Claude Code's sign-in flow](https://code.claude.com/docs/en/authentication#log-in-to-claude-code) with your own account. Run `/status` in the terminal to confirm the active account and billing method. An API key or cloud configuration can take precedence over a subscription.
+The [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) runs Claude Code's own CLI and SDK session protocol directly, so your local Claude Pro, Max, Ultra, Team, or Enterprise subscription works in Nimbus chat without a separate API key.
 
-Nimbus starts your unmodified `claude` in the project without arguments or injected commands. The CLI uses its normal credentials and handles prompts, permissions and all built-in sign-in methods directly. This terminal runs independently of ACP. **Check account** shows **Claude subscription** when the CLI uses one. Chat stays unavailable for that account.
+1. Sign in via **Settings → Agents → Claude Agent → Sign in with Claude**, or run `claude auth login` (or `claude auth login --claudeai`) in a terminal.
+2. Nimbus uses your installed `claude` executable on `PATH` (or `CLAUDE_CODE_EXECUTABLE`) when available, and falls back to the adapter's bundled copy otherwise.
+3. Click **Check account** in **Settings → Agents → Claude Agent** to confirm **Claude subscription** is active. If you also have an `ANTHROPIC_API_KEY`, `apiKeyHelper`, or cloud provider configured, Claude Code uses its normal precedence rules (cloud provider, then API key, then subscription).
 
-Return to a running terminal through **Recent sessions**. Use **Close session** and open another terminal for a fresh start. Nimbus does not save or index terminal output. Claude Code can keep its own history.
+### Use API or cloud billing in chat
 
-[Anthropic's hosting rules](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products) allow users to sign in to the unmodified CLI with their own subscriptions. Unless separately agreed, distributors running Claude Code in a product must accept Anthropic's [Commercial Terms](https://www.anthropic.com/legal/commercial-terms), preserve every built-in sign-in method and leave billing to each user. They may not resell or intermediate usage or collect Claude.ai credentials or tokens.
+If you prefer separate API or cloud billing, configure one of these before starting Nimbus:
 
-### Use API or cloud billing in ACP chat
-
-The [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) uses Anthropic's Agent SDK. **API or cloud usage is billed separately from Claude.ai.** Anthropic requires prior approval to offer Claude.ai login or subscription limits in third-party SDK products. See [Anthropic's credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) and [SDK terms and branding](https://code.claude.com/docs/en/agent-sdk/overview#get-started).
-
-Choose one method before starting Nimbus.
-
-- [Install Claude Code](https://code.claude.com/docs/en/quickstart) and run [`claude auth login --console`](https://code.claude.com/docs/en/cli-reference). If asked, choose **Create an API key**. A keyless Console profile alone won't satisfy Nimbus's API-key check.
+- [Install Claude Code](https://code.claude.com/docs/en/quickstart) and run [`claude auth login --console`](https://code.claude.com/docs/en/cli-reference). If asked, choose **Create an API key**.
 - Supply your own [Console API key](https://platform.claude.com/docs/en/manage-claude/api-keys) through `ANTHROPIC_API_KEY` in the launch environment or configure a trusted `apiKeyHelper` in your user settings.
 - Follow the [Agent SDK cloud setup](https://code.claude.com/docs/en/agent-sdk/quickstart) for your organization's provider, such as Amazon Bedrock, Google Cloud's Agent Platform or Microsoft Foundry.
 
-Check `claude auth status --text` and **Check account** before sending a prompt. Among these options, an enabled cloud provider normally takes priority, followed by `ANTHROPIC_API_KEY` and then `apiKeyHelper`. Review [credential precedence and managed settings](https://code.claude.com/docs/en/authentication#authentication-precedence) if the wrong account is active.
+Review [credential precedence and managed settings](https://code.claude.com/docs/en/authentication#authentication-precedence) if the wrong account is active.
 
-For chat, Nimbus uses the [adapter's subscription guard](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md#auth-source-display) and checks `claude auth status --json` before starting a session and before sending each prompt. It requires a recognized API key source or cloud provider. It excludes subscription logins, setup tokens, bearer overrides and unrecognized credentials.
+### Use the interactive terminal
 
-If the CLI fails or its status is unreadable, Nimbus blocks the prompt. You can retry in the same chat. If the CLI reports that you are signed out or using unsupported credentials, an existing chat ends. Fix the account and start a new session.
+You can also open the unmodified `claude` TUI directly inside Nimbus for `/status`, `/usage`, or interactive workflows.
+
+1. [Install Claude Code](https://code.claude.com/docs/en/quickstart). Put the native `claude` executable on `PATH` or set `CLAUDE_CODE_EXECUTABLE` to its absolute path. On Windows, use `claude.exe`. Nimbus also finds the executable behind npm and pnpm launchers on `PATH`. Restart Nimbus.
+2. Open your project. Select **Claude Agent → Open terminal** in the composer, or choose **Open terminal** in **Settings → Agents → Claude Agent**. Nimbus doesn't ask for confirmation first, so only open folders you trust.
+3. Run `/status` or `/usage` in the terminal to confirm your active account, billing method, and plan limits.
+
+Return to a running terminal through **Recent sessions**. Use **Close session** and open another terminal for a fresh start. Nimbus does not save or index terminal output. Claude Code can keep its own history.
+
+Note: Run Nimbus locally under your own OS account. Provider rules for third-party distributions and commercial hosting still apply—see [Anthropic's credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) and [hosting rules](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
 
 ## Antigravity (Gemini)
 

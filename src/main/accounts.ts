@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { client, methods, RequestError, type AuthStatusResponse } from '@agentclientprotocol/sdk'
-import { claudeSubscriptionHelp, type AccountAction, type AccountState, type AgentId } from '../shared/bridge'
+import { client, methods, type AuthStatusResponse } from '@agentclientprotocol/sdk'
+import { type AccountAction, type AccountState, type AgentId } from '../shared/bridge'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'
 
@@ -19,7 +19,12 @@ function accountState(status: AuthStatusResponse): AccountState {
 // runs the session which credential it would use, including project settings.
 const exec = promisify(execFile)
 const apiSources = new Set(['ANTHROPIC_API_KEY', '/login managed key', 'apiKeyHelper'])
-const clouds = new Set(['bedrock', 'vertex', 'foundry', 'anthropicAws', 'anthropicGoogleCloud'])
+const clouds = new Set(['bedrock', 'vertex', 'foundry', 'anthropicAws', 'anthropicGoogleCloud', 'mantle'])
+
+function claudeCliCommand(launch: Launch) {
+  const cli = launch.env.CLAUDE_CODE_EXECUTABLE
+  return { file: cli ?? launch.file, args: cli ? [] : [...launch.args, '--cli'] }
+}
 
 function claudeState(stdout: string, exitCode: number): AccountState {
   try {
@@ -30,10 +35,10 @@ function claudeState(stdout: string, exitCode: number): AccountState {
     if (exitCode !== 0 || loggedIn !== true || typeof authMethod !== 'string' || typeof apiProvider !== 'string') {
       return 'unknown'
     }
-    if (authMethod === 'third_party' && clouds.has(apiProvider)) return 'cloud'
+    if ((authMethod === 'third_party' && clouds.has(apiProvider)) || apiProvider === 'gateway') return 'cloud'
     if (apiProvider === 'firstParty') {
-      if (authMethod === 'claude.ai') return 'subscription'
-      if (authMethod === 'api_key' && apiSources.has(apiKeySource)) return 'api-key'
+      if (authMethod === 'claude.ai' || authMethod === 'oauth_token') return 'subscription'
+      if (authMethod === 'api_key' && (apiSources.has(apiKeySource) || apiKeySource === 'ANTHROPIC_AUTH_TOKEN')) return 'api-key'
       if (authMethod === 'api_key_helper' && apiKeySource === 'apiKeyHelper') return 'api-key'
     }
     return 'setup'
@@ -42,11 +47,10 @@ function claudeState(stdout: string, exitCode: number): AccountState {
   }
 }
 
-async function claudeBilling(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
-  const cli = launch.env.CLAUDE_CODE_EXECUTABLE
-  const args = cli ? [] : [...launch.args, '--cli']
+async function claudeStatus(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
+  const { file, args } = claudeCliCommand(launch)
   try {
-    const { stdout } = await exec(cli ?? launch.file, [...args, 'auth', 'status', '--json'], {
+    const { stdout } = await exec(file, [...args, 'auth', 'status', '--json'], {
       cwd, env: launch.env, signal, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
     })
     return claudeState(stdout, 0)
@@ -57,26 +61,17 @@ async function claudeBilling(launch: Launch, cwd: string, signal: AbortSignal): 
   }
 }
 
-export class BillingCheckError extends Error {
-  constructor() {
-    super('Could not verify Claude billing. No prompt was sent. Check the Claude CLI and try again.')
-  }
-}
-
-// Signed in, but only the interactive CLI may use this account.
-export class SubscriptionError extends Error {
-  constructor() {
-    super(claudeSubscriptionHelp)
-  }
-}
-
-export async function requireClaudeBilling(launch: Launch, cwd: string, signal: AbortSignal) {
-  const state = await claudeBilling(launch, cwd, signal)
-  if (state === 'api-key' || state === 'cloud') return
-  if (state === 'subscription') throw new SubscriptionError()
-  if (state === 'setup') throw RequestError.authRequired()
-  // A failed check blocks this request without invalidating the current session.
-  throw new BillingCheckError()
+async function claudeLogin(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
+  const { file, args } = claudeCliCommand(launch)
+  const exitCode = await new Promise<number | null>(resolve => {
+    const child = spawn(file, [...args, 'auth', 'login', '--claudeai'], {
+      cwd, env: launch.env, signal, stdio: 'ignore', windowsHide: true
+    })
+    child.once('error', () => resolve(null))
+    child.once('close', code => resolve(code))
+  })
+  if (exitCode !== 0 || signal.aborted) return 'failed'
+  return claudeStatus(launch, cwd, signal)
 }
 
 function checkAntigravity(launch: Launch, cwd: string, signal: AbortSignal) {
@@ -95,7 +90,7 @@ export async function runAccountAction(
 ): Promise<AccountState> {
   if (cancel.aborted) return 'failed'
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(action === 'login' ? 180_000 : 20_000)])
-  if (agent === 'claude') return action === 'login' ? 'setup' : claudeBilling(launch, cwd, signal)
+  if (agent === 'claude') return action === 'login' ? claudeLogin(launch, cwd, signal) : claudeStatus(launch, cwd, signal)
   if (agent === 'antigravity' && action === 'check') return checkAntigravity(launch, cwd, signal)
 
   // Codex can answer "unknown" before its app server finishes reading the account.

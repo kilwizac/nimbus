@@ -14,7 +14,6 @@ import type {
   NegativeSpaceItem, PromptContextPayload, PromptOutcome, ReviewAuditResult, SessionUpdate,
   Tool, WorktreeDiffResult, WorktreeInfo
 } from '../shared/bridge'
-import { requireClaudeBilling } from './accounts'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { SessionSettings } from './settings'
@@ -680,9 +679,6 @@ export async function auditReview(
 
   let connection: ReturnType<typeof connect> | undefined
   try {
-    if (agent === 'claude') {
-      await requireClaudeBilling(launch, project, controller.signal)
-    }
     connection = connect(launch, project, app)
     const conn = connection
     controller.signal.addEventListener('abort', () => conn.close(), { once: true })

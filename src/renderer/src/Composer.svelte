@@ -4,7 +4,6 @@
   import {
     agentIds,
     chatAvailable,
-    claudeSubscriptionHelp,
     type AgentId,
     type Command,
     type Configuration,
@@ -106,8 +105,6 @@
   let available = $derived(!!settings || chatAvailable(launcher))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
   let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
-  // Chat can't use a Claude subscription, so offer the terminal instead of an error.
-  let subscribed = $derived(error === claudeSubscriptionHelp || thread?.messages.at(-1)?.text === claudeSubscriptionHelp)
   let showCommands = $derived(
     (available && browseCommands && !picker && (pickThread || value === '/' || matches.length > 0))
   )
@@ -497,9 +494,9 @@
         <button popovertarget="usage">View usage</button>
       </div>
     {/if}
-    {#if agent === 'claude' && (!thread || subscribed) && (onterminal || available)}
-      <div class={['terminal', { subscribed }]} role={error && subscribed ? 'status' : undefined}>
-        <span>{error && subscribed ? error : 'Use your subscription in Claude Code'}</span>
+    {#if agent === 'claude' && !thread && (onterminal || available)}
+      <div class="terminal">
+        <span>Or run Claude Code in a terminal</span>
         {#if onterminal}
           <button onclick={onterminal}><Terminal size={15} />Open terminal</button>
         {:else}
@@ -507,9 +504,9 @@
         {/if}
       </div>
     {/if}
-    {#if (error && !subscribed) || !available}
-      <p class="error" role={error && !subscribed ? 'alert' : 'status'}>
-        {(!subscribed && error) || agents[agent].name + ' chat is unavailable.'}
+    {#if error || !available}
+      <p class="error" role={error ? 'alert' : 'status'}>
+        {error || agents[agent].name + ' chat is unavailable.'}
         <button onclick={onsetup}>Open agent settings</button>
       </p>
     {/if}
@@ -778,8 +775,6 @@
   }
   .terminal button { color: var(--accent); gap: 5px; flex: none; padding: 4px 0; }
   .terminal button:hover { text-decoration: underline; }
-  .terminal.subscribed { max-width: min(100%, var(--content)); gap: 16px; }
-  .terminal.subscribed button { color: var(--text); background: var(--selected); border-radius: 7px; padding: 6px 12px; }
   @media (max-height: 720px) {
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
     textarea { min-height: 38px; }
