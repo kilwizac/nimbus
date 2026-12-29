@@ -2,10 +2,10 @@
   import { onMount, tick } from 'svelte'
   import {
     BookOpen, Bug, Check, ChevronDown, Folder, FolderOpen, FolderPlus,
-    GitPullRequest, Keyboard, LoaderCircle, Plus, X
+    GitPullRequest, Keyboard, LoaderCircle, PanelLeft, Plus, X
   } from '@lucide/svelte'
   import { agentIds, type AgentId, type Configuration, type Workspace } from '../../shared/bridge'
-  import { agents, append, errorText, type Draft, type Thread } from './workspace'
+  import { agents, append, errorText, type Draft, type Thread, type ThreadNavigation } from './workspace'
   import nimbus from './nimbus.svg'
   import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
@@ -34,6 +34,9 @@
   let workspace = $state<Workspace>()
   let path = $state('')
   let threads = $state<Thread[]>([])
+  // Recent sessions is newest first. Append new shortcuts at the bottom of the rail.
+  let rail = $derived(threads.toReversed())
+  let navigation = $state.raw<ThreadNavigation>()
   let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
@@ -41,7 +44,7 @@
   let composer = $state<Composer>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
-  let running = $derived(threads.filter(t => t.busy || (t.terminal && !t.closed)).length)
+  let running = $derived(threads.filter(t => t.busy).length)
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : workspace?.platform === 'win32' ? 'Show in Explorer' : 'Show in files')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
@@ -50,6 +53,13 @@
     ['Search sessions', modifier + ' K'],
     ['Open project', modifier + ' O'],
     ['Toggle sidebar', modifier + ' B'],
+    ['Peek at threads', 'Hold Ctrl Space'],
+    ['Preview previous / next', '↑ / ↓ while peeking'],
+    ['Cycle threads', 'Ctrl Tab'],
+    ['Cycle backward', 'Ctrl Shift Tab'],
+    ['Open highlighted thread', 'Release Ctrl while cycling'],
+    ['Cancel switching', 'Esc'],
+    ['Go to thread', modifier + ' 1–9'],
     ['Settings', modifier + ' ,'],
     ['Send message', modifiedEnter ? modifier + ' Enter' : 'Enter'],
     ['New line', 'Shift Enter'],
@@ -70,8 +80,14 @@
   })
 
   function show(name: Panel) {
+    navigation = undefined
     panel = name
     query = ''
+  }
+
+  function toggleSidebar() {
+    navigation = undefined
+    sidebar = !sidebar
   }
 
   function resetDraft(agent: AgentId, text = draft.draft) {
@@ -98,18 +114,21 @@
     }
   }
 
-  function newSession(nextPath = path) {
+  function newSession(nextPath?: string) {
+    navigation = undefined
+    // Return to a pending first prompt with its original folder and agent.
+    if (!active || !draft.draft || (nextPath && nextPath !== path)) resetDraft(defaultAgent, '')
     active = undefined
     panel = undefined
-    path = nextPath
-    resetDraft(defaultAgent, '')
+    path = nextPath ?? path
     tick().then(() => composer?.focus())
   }
 
   function select(thread: Thread) {
+    navigation = undefined
     panel = undefined
     active = thread
-    path = thread.project.path
+    if (!draft.draft) path = thread.project.path
     tick().then(() => composer?.focus())
   }
 
@@ -195,17 +214,61 @@
     closing = undefined
   }
 
+  function step(mode: ThreadNavigation['mode'], direction: number) {
+    if (!rail.length) {
+      if (mode === 'peek') navigation = { mode }
+      return
+    }
+    const from = navigation?.thread ?? active
+    const index = from ? rail.indexOf(from) : direction > 0 ? -1 : 0
+    navigation = { mode, thread: rail[(index + direction + rail.length) % rail.length] }
+  }
+
+  // Capture before the composer handles Enter or Esc reaches the active agent.
+  function threadKey(event: KeyboardEvent) {
+    if (!workspace || panel || event.isComposing || event.altKey) return
+    if (event.target instanceof Element && event.target.closest('.xterm')) return
+    const { key, ctrlKey, shiftKey } = event
+    if (navigation && key === 'Escape') {
+      navigation = undefined
+    } else if (navigation && key === 'Enter') {
+      if (navigation.thread) select(navigation.thread)
+    } else if (navigation?.mode === 'peek' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      step('peek', key === 'ArrowUp' ? -1 : 1)
+    } else if (ctrlKey && key === ' ' && !shiftKey) {
+      if (!event.repeat) step('peek', 1)
+    } else if (ctrlKey && key === 'Tab') {
+      step('cycle', shiftKey ? -1 : 1)
+    } else if ((ctrlKey || (mac && event.metaKey)) && !shiftKey && /^[1-9]$/.test(key)) {
+      const thread = rail[Number(key) - 1]
+      if (thread) select(thread)
+    } else {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  function releaseThreadKey(event: KeyboardEvent) {
+    if (!navigation) return
+    if (navigation.mode === 'peek') {
+      if (event.key === ' ' || event.key === 'Control') navigation = undefined
+    } else if (event.key === 'Control') {
+      select(navigation.thread)
+    }
+  }
+
   function keyboard(event: KeyboardEvent) {
     if (!workspace || event.isComposing) return
     if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel && !(panel === 'Projects' && event.key.toLowerCase() === 'o')) return
-    if (event.key === 'Escape' && active?.busy) void api.cancel(active.id)
+    if (event.key === 'Escape' && !event.repeat && active?.busy) void api.cancel(active.id)
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
     switch (event.key.toLowerCase()) {
       case 'n': newSession(); break
       case 'k': show('Search'); break
       case 'o': void openProject(); break
-      case 'b': sidebar = !sidebar; break
+      case 'b': toggleSidebar(); break
       case ',': show('Settings'); break
       default: return
     }
@@ -213,19 +276,22 @@
   }
 </script>
 
-<svelte:window onkeydown={keyboard} />
+<svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
+  onblur={() => navigation = undefined} />
 
 <div class={['shell', { mac }]}>
   <header>
     <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
-      title="Toggle sidebar ({modifier}+B)" onclick={() => sidebar = !sidebar}>
+      title="Toggle sidebar ({modifier}+B)" aria-expanded={sidebar} onclick={toggleSidebar}>
       <img src={nimbus} width="26" height="26" alt="" />Nimbus
+      <PanelLeft size={17} />
     </button>
   </header>
 
   <div class="workspace">
-    {#if workspace && sidebar}
-      <Sidebar {modifier} {running} inSession={!!active} onnew={() => newSession()} ondialog={show} />
+    {#if workspace && (sidebar || navigation)}
+      <Sidebar {modifier} {running} {active} {navigation} threads={rail} floating={!sidebar}
+        onselect={select} onnew={() => newSession()} ondialog={show} />
     {/if}
     <main>
       {#if workspace}
@@ -402,7 +468,8 @@
     border-radius: 5px;
   }
   .brand:hover { color: white; }
-  .workspace { display: flex; flex: 1; min-height: 0; }
+  .brand :global(svg) { margin-left: 18px; color: var(--muted); }
+  .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
     display: flex;
     flex-direction: column;

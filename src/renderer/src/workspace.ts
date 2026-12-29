@@ -27,6 +27,10 @@ export interface Thread extends Draft {
   closed: boolean
 }
 
+export type ThreadNavigation =
+  | { mode: 'peek'; thread?: Thread }
+  | { mode: 'cycle'; thread: Thread }
+
 export function append(thread: Thread, update: SessionUpdate | { type: 'user'; text: string }) {
   const last = thread.messages.at(-1)
   if (update.type === 'settings') {

@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { ArrowDown, ArrowUp, Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { agents, type Thread } from './workspace'
+  import AgentIcon from './AgentIcon.svelte'
+
+  let { thread }: { thread: Thread } = $props()
+  let reply = $derived(thread.messages.findLast(m => m.type === 'text' || m.type === 'error'))
+  let tool = $derived(thread.messages.findLast(m => m.type === 'tool' || m.type === 'user'))
+  let activity = $derived(tool?.type === 'tool' && tool.status !== 'completed' ? tool.text : 'Working…')
+</script>
+
+<div class="preview" role="status">
+  <div class="author">
+    {#if thread.terminal}
+      <Terminal size={15} /> Claude Code terminal
+    {:else}
+      <AgentIcon agent={thread.agent} size={15} /> {agents[thread.agent].name}
+    {/if}
+    <span>Preview</span>
+  </div>
+  {#if thread.terminal}
+    <p>Terminal output stays in the terminal.</p>
+  {:else}
+    <p>{reply?.text || (thread.busy ? 'Waiting for a reply…' : 'No reply yet.')}</p>
+  {/if}
+  <div class={['activity', { working: thread.busy }]}>
+    {#if thread.closed}
+      <CircleAlert size={14} /> Session ended
+    {:else if thread.terminal}
+      <Terminal size={14} /> Terminal open
+    {:else if thread.busy}
+      <LoaderCircle size={14} class="spin" /><span class="truncate">{activity}</span>
+    {:else if reply?.type === 'error'}
+      <CircleAlert size={14} /> Error
+    {:else}
+      <Check size={14} /> Idle
+    {/if}
+  </div>
+</div>
+<div class="instructions">
+  <ArrowUp size={13} /><ArrowDown size={13} /> Preview
+  <span>Release</span> <kbd>Space</kbd> to hide
+</div>
+
+<style>
+  .preview {
+    width: 278px;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 9px;
+    margin: 13px 0 16px;
+    padding-top: 14px;
+    border-top: 1px solid #32353f;
+    letter-spacing: -.01em;
+  }
+  .author, .activity, .instructions { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+  .author { font-size: 13px; font-weight: 550; height: 18px; }
+  .author span, .instructions span { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 450; }
+  p {
+    height: 63px;
+    line-height: 21px;
+    color: #c3c8cf;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow-wrap: anywhere;
+  }
+  .activity { height: 17px; color: var(--muted); }
+  .working { color: var(--accent); }
+  .instructions {
+    flex: none;
+    width: 100%;
+    height: 46px;
+    padding-inline: 17px;
+    gap: 6px;
+    border-top: 1px solid #30333b;
+    background: #1d2027;
+    color: #c3c8cf;
+  }
+  kbd { padding: 3px 6px; color: var(--text); background: #272a31; border: 1px solid #454952; border-radius: 6px; }
+  @media (max-height: 720px) {
+    p { height: 42px; -webkit-line-clamp: 2; line-clamp: 2; }
+    .preview { margin: 8px 0; padding-top: 8px; }
+  }
+</style>

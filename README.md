@@ -43,7 +43,21 @@ This integration is for local use. [OpenAI excludes commercial and hosted servic
 3. In chat, send with **Enter** and interrupt with **Esc**. The paperclip inserts project-relative file names as text. In the terminal, interact directly with Claude Code.
 4. Press **Ctrl+N** to start another session. **Recent sessions** lists chats and terminals. **Ctrl+K** searches chat messages only. **Ctrl+B** toggles the sidebar.
 
-On macOS, use **Command** in place of **Ctrl**. While the terminal has focus, it receives keyboard shortcuts directly. Use the sidebar to switch sessions. Closing or reloading the window stops adapters and terminals and clears the conversations in Nimbus. Agents may keep their own histories. Nimbus saves the default agent and send-key preferences locally.
+## Switch threads
+
+The sidebar shows open threads in creation order. Click an icon to open a thread. A blue dot means the agent is working.
+
+| Shortcut | Action |
+| --- | --- |
+| Hold **Ctrl+Space** | Peek at the thread list. Use **↑** and **↓** to preview replies. Release Space to return to your draft or press **Enter** to open the preview. |
+| **Ctrl+Tab** | Move down the list. Keep Ctrl held and tap Tab to continue. Release Ctrl to open the highlighted thread. |
+| **Ctrl+Shift+Tab** | Move up the list. |
+| **Ctrl+1** through **Ctrl+9** | Go straight to a numbered thread. Peek shows the numbers. |
+| **Esc** | Dismiss Peek or cancel a switch without interrupting the agent. |
+
+On macOS, use **Control** for Peek and cycling, and **Command** for the other shortcuts. While the terminal has focus, it receives keyboard shortcuts directly. Use the sidebar to switch sessions. Terminal output stays out of Peek.
+
+Closing or reloading the window stops adapters and terminals and clears the conversations in Nimbus. Agents may keep their own histories. Nimbus saves the default agent and send-key preferences locally.
 
 ## Development
 
