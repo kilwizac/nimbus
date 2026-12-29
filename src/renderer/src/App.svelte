@@ -16,6 +16,7 @@
   import ReviewCard from './ReviewCard.svelte'
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
+  import Wordmark from './Wordmark.svelte'
 
   type Panel = 'Projects' | 'Recent sessions' | 'Search' | 'Settings' | 'Close session'
   const starters = [
@@ -296,7 +297,7 @@
   <header>
     <button class="brand" aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
       title="Toggle sidebar ({modifier}+B)" aria-expanded={sidebar} onclick={toggleSidebar}>
-      Nimbus
+      <Wordmark width={66} />
       <PanelLeft size={17} />
     </button>
     {#if workspace}
@@ -461,10 +462,7 @@
   .mac header { padding-left: calc(92px * 100 / var(--scale, 100)); }
   .brand {
     gap: 10px;
-    font-size: 17px;
-    font-weight: 550;
-    letter-spacing: -.03em;
-    line-height: 23px;
+    height: 23px;
     border-radius: 5px;
   }
   .brand:hover { color: white; }

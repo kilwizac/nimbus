@@ -4,6 +4,7 @@
   import { agents, errorText } from './workspace'
   import { preferences, setPreference, terminalSizes } from './preferences.svelte'
   import AgentPanel from './AgentPanel.svelte'
+  import Wordmark from './Wordmark.svelte'
   import mark from '../../../brand/mark/nimbus-simplified.svg'
 
   let { workspace, modifier, setupAgent, ondefaultagent, onterminal }: {
@@ -167,7 +168,7 @@
         <div class="app">
           <img src={mark} width="44" alt="" draggable="false" />
           <div>
-            <strong>Nimbus</strong>
+            <Wordmark width={84} />
             <p>Version {workspace.version}</p>
           </div>
         </div>
@@ -235,8 +236,7 @@
   dd { margin: 0; }
   kbd { padding: 2px 7px; font-size: 12px; color: var(--muted); background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; }
   .app { display: flex; align-items: center; gap: 14px; margin: 8px 0 16px; }
-  .app p { user-select: text; }
-  strong { font-weight: 550; }
+  .app p { margin-top: 5px; user-select: text; }
   .links { display: grid; justify-items: start; gap: 4px; margin-top: 14px; }
   .links button { gap: 4px; padding: 5px 0; color: var(--accent); }
   .links button:hover { text-decoration: underline; }

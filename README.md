@@ -90,4 +90,4 @@ Want to work on Nimbus? The [contributor guide](CONTRIBUTING.md) covers the code
 
 The project license is undecided. No open-source license has been granted for Nimbus yet.
 
-Nimbus uses the [Geist](https://github.com/vercel/geist-font) and [Newsreader](https://github.com/productiontype/Newsreader) typefaces, [Lucide](https://lucide.dev/) icons and agent marks from [Lobe Icons](https://github.com/lobehub/lobe-icons). Each keeps its own license.
+Nimbus uses the [Geist](https://github.com/vercel/geist-font) and [Newsreader](https://github.com/productiontype/Newsreader) typefaces, a wordmark drawn from [Young Serif](https://github.com/noirblancrouge/YoungSerif), [Lucide](https://lucide.dev/) icons and agent marks from [Lobe Icons](https://github.com/lobehub/lobe-icons). Each keeps its own license.
