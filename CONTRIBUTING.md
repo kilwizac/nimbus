@@ -10,7 +10,17 @@ Use an example project and a synthetic prompt. Remove personal paths, private co
 
 ## Make a change
 
-Follow the [local setup instructions](README.md#run-locally). Use the pnpm version in `package.json` and keep `pnpm-lock.yaml` in sync with dependency changes.
+Follow the [local setup instructions](README.md#get-started). Use the pnpm version in `package.json` and keep `pnpm-lock.yaml` in sync with dependency changes.
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm dev` | Start Electron with Vite renderer hot reload |
+| `pnpm check` | Check the main process, preload, tests and Svelte components |
+| `pnpm build` | Type-check and build into `out/` |
+| `pnpm start` | Launch the most recent build |
+| `pnpm test` | Build and run Playwright desktop tests with a local ACP fixture |
+
+Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) using standard input and output. The interactive terminal runs the CLI directly. A typed preload bridge connects the renderer to the main process.
 
 | Path | Responsibility |
 | --- | --- |
@@ -21,6 +31,7 @@ Follow the [local setup instructions](README.md#run-locally). Use the pnpm versi
 | `src/shared/bridge.ts` | Types shared by the main process and renderer |
 | `src/preload/index.ts` | Methods exposed to the renderer as `window.nimbus` |
 | `src/renderer/src/` | Svelte components, styles and conversation state |
+| `docs/` | User guide, agent setup and screenshots |
 | `brand/` | Logo files, app icons, social images and usage rules |
 | `tests/` | Playwright desktop tests and the local ACP agent |
 

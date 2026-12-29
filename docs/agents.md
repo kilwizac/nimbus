@@ -1,6 +1,6 @@
 # Connect your agents
 
-Run [Nimbus locally](../README.md#run-locally) under your own OS account. Each CLI manages its own credentials. Never paste a password, API key, OAuth token or callback URL into a prompt or project file. Provider rules and plan eligibility can change. No setup guarantees protection from suspension.
+Run [Nimbus locally](../README.md#get-started) under your own OS account. Each CLI manages its own credentials. Never paste a password, API key, OAuth token or callback URL into a prompt or project file. Provider rules and plan eligibility can change. No setup guarantees protection from suspension.
 
 ## First session
 

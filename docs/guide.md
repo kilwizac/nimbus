@@ -1,0 +1,80 @@
+# Using Nimbus
+
+This guide covers everyday use. To connect an agent for the first time, start with [Connect your agents](agents.md).
+
+- [Start a session](#start-a-session)
+- [Choose what an agent can do](#choose-what-an-agent-can-do)
+- [Review requests](#review-requests)
+- [Follow an agent's work](#follow-an-agents-work)
+- [Switch between threads](#switch-between-threads)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [What Nimbus keeps](#what-nimbus-keeps)
+
+## Start a session
+
+1. Press **Ctrl+O** to open a project folder. **Only open folders you trust.** Opening a folder trusts it, and agents can start there without another confirmation.
+2. Check the folder name in the title bar, then pick an agent below the message box.
+3. Describe the task and press **Enter**. Press **Esc** if you want the agent to stop.
+
+The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
+
+To use a Claude subscription, select **Claude Agent → Open terminal**. This runs Claude Code inside Nimbus, and you work with it directly. See [Use a subscription in the terminal](agents.md#use-a-subscription-in-the-terminal).
+
+## Choose what an agent can do
+
+The shield in the message box shows the agent's permission mode. Opening it starts the agent, which then lists the modes it supports. Read the descriptions before choosing one.
+
+Nimbus keeps the mode the agent starts in, and some modes let it act without asking. Codex can start in **Auto review** and Claude can start in **Auto**. Check the shield before your first message.
+
+Agents run under your user account. They can access files outside the project and may send prompts or code to their provider. In the terminal, Claude Code handles its own approvals. [Security](../SECURITY.md) explains this in more detail.
+
+## Review requests
+
+![A Codex request to edit a file, showing the changed lines and the Deny, Allow and Allow for this session buttons](review.png)
+
+When an agent needs permission, a card appears above the message box. Check the folder, the changes and any commands, and scroll if the request is long. The agent supplies the choices, and some of them also cover future requests. If you aren't sure, reject the request or press **Esc** to stop.
+
+You can switch to another thread while a request is waiting.
+
+## Follow an agent's work
+
+Expand a step in the conversation to see its output or file changes. Agents can also share plans, reasoning and notices, or ask you questions. When an agent reports context use and cost, they appear at the top of the session.
+
+If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to resume the session when you send your next message. This only works if the agent supports it. Nimbus never resends the interrupted message. If the permission mode changed, Nimbus asks you to check it before you send again.
+
+## Switch between threads
+
+![The thread list open over a conversation, with a preview of another thread where Codex is waiting for a response](threads.png)
+
+Each open thread has an icon in the sidebar, in the order you created them. A blue dot means the agent is working. An amber dot means it needs you.
+
+- **Peek.** Hold **Ctrl+Space** to see every thread. Use **↑** and **↓** to preview replies. Press **Enter** to open one, or release Space to go back to what you were doing.
+- **Cycle.** Hold **Ctrl** and tap **Tab** to move down the list. Release Ctrl to open the highlighted thread.
+- **Jump.** Press **Ctrl+1** through **Ctrl+9** to open a thread by its number. Peek shows the numbers.
+
+**Recent sessions** lists every chat and terminal you have open. Search with **Ctrl+K** looks through chat messages, but not terminal output.
+
+## Keyboard shortcuts
+
+On macOS, use **Command** in place of Ctrl, except for the three marked with \*, which use **Control**.
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+N** | New session |
+| **Ctrl+O** | Open a project |
+| **Ctrl+K** | Search sessions |
+| **Ctrl+B** | Show or hide the sidebar |
+| **Ctrl+,** | Settings |
+| **Ctrl+1** to **Ctrl+9** | Open a thread by number |
+| Hold **Ctrl+Space** \* | Peek at your threads |
+| **Ctrl+Tab** \* | Next thread |
+| **Ctrl+Shift+Tab** \* | Previous thread |
+| **Enter** | Send the message |
+| **Shift+Enter** | New line |
+| **Esc** | Stop the agent, or cancel Peek or a switch |
+
+You can change the send key to **Ctrl+Enter** in **Settings**. While the terminal has focus, it receives your keystrokes, so use the sidebar to switch threads.
+
+## What Nimbus keeps
+
+Nimbus remembers your default agent and send key. Closing or reloading the window stops every agent and terminal and clears your conversations from Nimbus. Agents may keep their own history, and any changes they made to your files stay.
