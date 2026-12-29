@@ -27,8 +27,8 @@ The mark is 776 × 672 units: three 240-unit panes with 28-unit gaps. The four o
 
 | | Horizontal | Stacked |
 | --- | --- | --- |
-| Type size, relative to a 776-unit mark | 500 | 300 |
-| Mark to name | 300 to the type origin | 168 to the cap top |
+| Type size, relative to a 776-unit mark | 430 | 284 |
+| Mark to name | 280 to the edge of the N | 168 to the cap top |
 | Alignment | Capital N centred on the mark | Name centred on the mark |
 | Smallest mark width | 24 px (one colour: 32 px) | 48 px |
 
@@ -52,7 +52,8 @@ Body text needs at least 4.5:1. Cobalt works for text on Paper. Periwinkle, Rose
 
 ## Type
 
-- **Geist**, weight 550 with −0.03 em tracking, sets the name. Weight 400 sets body text.
+- **Young Serif**, with −0.025 em tracking, sets the name and nothing else.
+- **Geist** sets body text and the interface.
 - **Newsreader**, weight 400 with −0.032 em tracking, sets large headlines only.
 
 The name is already outlined in every logo file. Do not retype it.
