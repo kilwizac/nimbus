@@ -4,7 +4,7 @@ import {
   type NewSessionRequest, type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk'
 import { agents, type AgentId, type Answer, type Configuration, type SessionUpdate, type Tool } from '../shared/bridge'
-import { BillingCheckError, requireClaudeBilling } from './accounts'
+import { BillingCheckError, requireClaudeBilling, SubscriptionError } from './accounts'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { parseForm } from './forms'
@@ -190,7 +190,8 @@ export class Session {
     } catch (error) {
       this.connection = undefined
       connection.close()
-      if (error instanceof BillingCheckError || error instanceof RequestError && error.code === RequestError.authRequired().code) {
+      if (error instanceof BillingCheckError || error instanceof SubscriptionError ||
+          error instanceof RequestError && error.code === RequestError.authRequired().code) {
         throw error
       }
       const cause = agentFailure(error, connection, true)
@@ -214,6 +215,10 @@ export class Session {
   }
 
   private failure(error: unknown) {
+    if (error instanceof SubscriptionError) {
+      if (this.sessionId) this.close()
+      return error.message + (this.sessionId ? ' Start a new session.' : '')
+    }
     if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
       if (this.sessionId) this.close()
       return agents[this.agent].authHelp + (this.sessionId ? ' Start a new session.' : ' Then try again.')

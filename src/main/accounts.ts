@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { client, methods, RequestError, type AuthStatusResponse } from '@agentclientprotocol/sdk'
-import type { AccountAction, AccountState, AgentId } from '../shared/bridge'
+import { claudeSubscriptionHelp, type AccountAction, type AccountState, type AgentId } from '../shared/bridge'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'
 
@@ -32,6 +32,7 @@ function claudeState(stdout: string, exitCode: number): AccountState {
     }
     if (authMethod === 'third_party' && clouds.has(apiProvider)) return 'cloud'
     if (apiProvider === 'firstParty') {
+      if (authMethod === 'claude.ai') return 'subscription'
       if (authMethod === 'api_key' && apiSources.has(apiKeySource)) return 'api-key'
       if (authMethod === 'api_key_helper' && apiKeySource === 'apiKeyHelper') return 'api-key'
     }
@@ -62,9 +63,17 @@ export class BillingCheckError extends Error {
   }
 }
 
+// Signed in, but only the interactive CLI may use this account.
+export class SubscriptionError extends Error {
+  constructor() {
+    super(claudeSubscriptionHelp)
+  }
+}
+
 export async function requireClaudeBilling(launch: Launch, cwd: string, signal: AbortSignal) {
   const state = await claudeBilling(launch, cwd, signal)
   if (state === 'api-key' || state === 'cloud') return
+  if (state === 'subscription') throw new SubscriptionError()
   if (state === 'setup') throw RequestError.authRequired()
   // A failed check blocks this request without invalidating the current session.
   throw new BillingCheckError()

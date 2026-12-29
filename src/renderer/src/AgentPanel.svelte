@@ -22,7 +22,7 @@
   let error = $state('')
 
   const labels: Record<AccountState, string> = {
-    'signed-in': 'Signed in', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
+    'signed-in': 'Signed in', subscription: 'Claude subscription', 'api-key': 'API key configured', cloud: 'Cloud provider configured',
     setup: 'Setup needed', unknown: 'Account unverified', 'not-required': 'No login needed',
     failed: 'Couldn’t connect'
   }
@@ -181,8 +181,8 @@
           {#if id === 'claude'}
             <div class="terminal">
               {#if onterminal}
-                <p>Use your subscription in Claude Code. Check billing with <code>/status</code>.</p>
-                <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
+                <p>{state === 'subscription' ? 'You’re signed in with a Claude subscription. Use it in the terminal.' : 'Use your subscription in Claude Code.'} Check billing with <code>/status</code>.</p>
+                <button class={{ primary: state === 'subscription' }} onclick={onterminal}><Terminal size={14} />Open terminal</button>
               {:else}
                 <p>Install Claude Code on PATH to use your subscription in a terminal.</p>
                 <button onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
@@ -233,6 +233,7 @@
   button:not(.summary):hover:enabled { background: var(--selected); }
   button:disabled { cursor: default; opacity: .6; }
   .controls button:not(.guide), .terminal button { border: 1px solid var(--edge); }
+  .terminal button.primary { color: var(--text); background: var(--selected); }
   .check, .guide { color: var(--accent); gap: 6px; margin-right: -10px; }
   .guide { margin-left: auto; gap: 2px; }
   .warning, [role="alert"] { color: #ffc097; }

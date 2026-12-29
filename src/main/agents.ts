@@ -1,4 +1,4 @@
-import { constants, accessSync, statSync } from 'node:fs'
+import { constants, accessSync, closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import type { AgentId, AgentSetup, LauncherInfo, LauncherIssue } from '../shared/bridge'
@@ -23,13 +23,61 @@ function isExecutable(path: string) {
   }
 }
 
+// npm and pnpm put .cmd launchers on PATH. Never run one through a shell. Read
+// which package it starts, then use the native executable inside that package.
+const packageEntries: Record<string, string> = {
+  claude: '\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe',
+  codex: '\\node_modules\\@openai\\codex\\bin\\codex.js'
+}
+
+function isNative(path: string) {
+  if (!isExecutable(path)) return false
+  // A blocked postinstall script leaves a text placeholder at claude.exe.
+  const file = openSync(path, 'r')
+  try {
+    const header = Buffer.alloc(2)
+    readSync(file, header)
+    return header.toString('latin1') === 'MZ'
+  } finally {
+    closeSync(file)
+  }
+}
+
+function packagedCli(dir: string, name: string) {
+  const entry = packageEntries[name]
+  if (!windows || !entry) return
+  try {
+    const shim = readFileSync(join(dir, name + '.cmd'), 'utf8')
+    for (const [, target] of shim.matchAll(/"%(?:~dp0|dp0%)\\([^"%\r\n]+)"/g)) {
+      const path = join(dir, target)
+      if (!path.toLowerCase().endsWith(entry)) continue
+      if (name === 'claude') return isNative(path) ? path : undefined
+      // Codex keeps its executable in a platform package, which pnpm only links from the real path.
+      const platform = createRequire(realpathSync(path)).resolve(`@openai/codex-win32-${process.arch}/package.json`)
+      const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc'
+      const cli = join(dirname(platform), 'vendor', triple, 'bin', 'codex.exe')
+      return isNative(cli) ? cli : undefined
+    }
+  } catch {
+    // No launcher here, or its package is incomplete.
+  }
+}
+
+// A Claude Code session exports these to the commands it runs. If one started
+// Nimbus, its agents must not act as part of that session.
+const claudeSession = new Set([
+  'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS',
+  'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_ENTRYPOINT'
+])
+
 type LauncherId = AgentId | 'claude-terminal'
 
 function agentEnvironment(agent: LauncherId, input: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(input)) {
     const name = key.toUpperCase()
-    if (value === undefined || name === 'DEFAULT_AUTH_REQUEST') continue
+    if (value === undefined || name === 'DEFAULT_AUTH_REQUEST' || claudeSession.has(name)) continue
     // The interactive CLI owns all its built-in authentication methods.
     if (agent !== 'claude-terminal' && (
       name === 'ANTHROPIC_AUTH_TOKEN' || /^(CLAUDE_CODE|CLAUDE|ANTHROPIC)_OAUTH_/.test(name)
@@ -70,7 +118,13 @@ function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | Laun
   // Resolve before changing cwd. Never let a selected folder supply an executable.
   const dirs = (childEnv.PATH ?? '').split(delimiter).filter(absolute)
   childEnv.PATH = dirs.join(delimiter)
-  const find = (name: string) => dirs.map(dir => join(dir, windows ? name + '.exe' : name)).find(isExecutable)
+  const find = (name: string) => {
+    for (const dir of dirs) {
+      const path = join(dir, windows ? name + '.exe' : name)
+      const file = isExecutable(path) ? path : packagedCli(dir, name)
+      if (file) return file
+    }
+  }
 
   if (agent === 'antigravity') {
     const file = find('agy')

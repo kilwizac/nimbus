@@ -5,7 +5,7 @@ import type { Form } from './forms'
 
 export const agentIds = ['codex', 'claude', 'antigravity'] as const
 export type AgentId = (typeof agentIds)[number]
-export type AccountState = 'signed-in' | 'api-key' | 'cloud' | 'setup' | 'unknown' | 'not-required' | 'failed'
+export type AccountState = 'signed-in' | 'subscription' | 'api-key' | 'cloud' | 'setup' | 'unknown' | 'not-required' | 'failed'
 export type AccountAction = 'check' | 'login'
 export interface CliValidation {
   issue?: 'outdated' | 'unverified' | 'failed' | 'timeout' | 'no-acp' | 'adapter-failed'
@@ -46,6 +46,9 @@ export const agents = {
     docs: 'https://antigravity.google/docs/ide/extensions/acp/'
   }
 } satisfies Record<AgentId, { name: string; command: string; authHelp: string; docs: string }>
+
+export const claudeSubscriptionHelp =
+  'You’re signed in with a Claude subscription, which works in the Claude Code terminal. Claude Agent chat needs an API key or cloud provider.'
 
 export interface Project {
   name: string
