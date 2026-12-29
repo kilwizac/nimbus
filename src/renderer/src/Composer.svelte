@@ -298,7 +298,7 @@
             <p role="status">Loading {agents[agent].name} settings…</p>
           {:else if choices?.options.length}
             {#if picker === 'mode'}
-              <p>Some modes let {agents[agent].name} run tools without asking you.</p>
+              <p class="note">Some modes let {agents[agent].name} run tools without asking you.</p>
             {/if}
             {#each choices.options as item, i (item.value)}
               {const description = $derived(picker === 'mode' && item.description)}
@@ -310,7 +310,8 @@
                 {:else}
                   {item.name}
                 {/if}
-                {#if item.value === choices.current}<Check size={17} />{/if}
+                <!-- Every row keeps room for the mark, so choosing one never rewraps the text. -->
+                <Check size={16} />
               </button>
             {/each}
           {:else if picker === 'mode'}
@@ -464,9 +465,9 @@
   [aria-pressed="true"] .truncate { flex: 0 1 auto; }
   .effort, .mode { height: 32px; padding-inline: 8px; gap: 6px; border-radius: 8px; }
   .effort { flex: none; max-width: 134px; }
-  /* A fixed width keeps a new mode from moving the effort control. */
-  .mode { flex: 0 1 150px; min-width: 100px; }
-  .mode :global(svg:last-child) { margin-left: auto; }
+  /* A fixed width keeps a new mode from moving the effort control.
+     Centering splits the spare room around a short name. */
+  .mode { flex: 0 1 180px; min-width: 100px; justify-content: center; }
   .missing { opacity: .4; }
   .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
@@ -495,6 +496,9 @@
   }
   @starting-style { .options { opacity: 0; } }
   .options.end { position-area: top span-left; }
+  /* Permission modes have descriptions. The height still fits above the start page's
+     toolbar in a short window, so the list flips there instead of leaving the screen. */
+  .options.end { width: min(400px, 100% - 16px); max-height: min(440px, 100dvh - 260px); }
   .welcome .options { position-area: bottom span-right; }
   .welcome .options.end { position-area: bottom span-left; }
   .commands { position-anchor: --composer; position-area: top center; width: 100%; max-height: 260px; }
@@ -502,7 +506,8 @@
   .options button {
     width: 100%;
     min-height: 36px;
-    padding: 6px 12px;
+    padding: 6px 10px;
+    gap: 12px;
     justify-content: space-between;
     border-radius: 10px;
     text-align: left;
@@ -510,10 +515,13 @@
   }
   .options button + button { margin-top: 2px; }
   .options [aria-pressed="true"] { background: #373e43; font-weight: 500; }
-  .options :global(svg) { color: #a4e2dc; }
-  .options p { color: var(--muted); padding: 8px 12px; }
+  .options :global(svg) { color: #a4e2dc; visibility: hidden; }
+  .options [aria-pressed="true"] :global(svg) { visibility: visible; }
+  .options p { color: var(--muted); padding: 8px 10px; }
+  .options .note { margin-bottom: 6px; padding-block: 4px 10px; border-bottom: 1px solid var(--edge); font-size: 13px; line-height: 18px; }
+  .options.end button { padding-block: 8px; align-items: flex-start; }
   .options small, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
-  .options small { display: block; margin-top: 2px; }
+  .options small { display: block; margin-top: 2px; line-height: 18px; }
   /* In a thread the composer sits at the bottom, so errors go above it and it stays put. */
   .error { order: -1; font-size: 13px; color: #ffb8a5; padding-bottom: 10px; }
   .welcome .error { order: 0; padding: 12px 0 0; }

@@ -22,6 +22,13 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
         handle('project:files', () => { throw new Error('Choose files inside the current project.') })
         handle('project:reveal', () => { throw new Error('Cannot open the folder.') })
         const mode: Record<string, string> = {}
+        // Codex's modes, which make the longest list.
+        const modes = [
+          ['Read-only', 'Requires approval to edit files and access the internet.'],
+          ['Workspace access', 'Edit workspace files; ask before writing outside the workspace or accessing the network.'],
+          ['Auto review', 'Only ask for actions detected as potentially unsafe'],
+          ['Full access', 'Unrestricted access to the internet and any file on your computer']
+        ].map(([name, description]) => ({ value: name, name, description }))
         handle('session:configure', (_event, { id, agent, change }: Configuration) => {
           if (change) mode[id] = change.value
           const choice = (current: string, ...names: string[]) =>
@@ -30,7 +37,7 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
             model: choice('A longer model', 'Mini'),
             // Claude reports no effort levels here.
             ...(agent === 'codex' && { thought_level: choice('High', 'Low') }),
-            mode: { ...choice('Auto review', 'Read only'), current: mode[id] ?? 'Auto review' }
+            mode: { current: mode[id] ?? 'Auto review', options: modes }
           }
         })
         handle('session:prompt', ({ sender }, { id }: Prompt) => {
@@ -61,12 +68,21 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
         [/ model: /, 'Available models'], ['Reasoning effort', 'Effort levels'], ['Permission mode', 'Permission modes']
       ] as const) {
         await button(name).click()
-        await expect(list(label).getByRole('button')).toHaveCount(2)
+        await expect(list(label).getByRole('button')).toHaveCount(label === 'Permission modes' ? 4 : 2)
         await expect(list(label)).toBeInViewport({ ratio: 1 })
         expect(await places(start)).toEqual(before)
       }
-      await list('Permission modes').getByRole('button', { name: 'Read only' }).click()
-      await expect(button('Permission mode')).toHaveText('Read only')
+      // Every permission mode shows without scrolling, and choosing one doesn't rewrap the rest.
+      const modeList = list('Permission modes')
+      expect(await modeList.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0)
+      const rows = await places('.options button')
+      await modeList.getByRole('button', { name: 'Workspace access' }).click()
+      await expect(button('Permission mode')).toHaveText('Workspace access')
+      expect(await page.locator('#current-mode').evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+      await button('Permission mode').click()
+      await expect(modeList).toBeVisible()
+      await expect.poll(() => places('.options button')).toEqual(rows)
+      await page.keyboard.press('Escape')
       expect(await places(start)).toEqual(before)
 
       await button('Claude Agent').click()
