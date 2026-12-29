@@ -48,7 +48,7 @@
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
   let running = $derived(threads.filter(t => t.busy).length)
   let mac = $derived(workspace?.platform === 'darwin')
-  let revealLabel = $derived(mac ? 'Show in Finder' : workspace?.platform === 'win32' ? 'Show in Explorer' : 'Show in files')
+  let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
   let modifier = $derived(mac ? '⌘' : 'Ctrl')
   let shortcuts = $derived([
     ['New session', modifier + ' N'],

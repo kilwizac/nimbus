@@ -2,7 +2,7 @@
 
 Nimbus is a desktop workspace for Codex, Claude Agent and Google Antigravity (Gemini). Open a project folder, run several conversations at once and search your chats. You can also use your Claude subscription by running Claude Code in the built-in terminal.
 
-Nimbus is in early development. It runs from source. There are no installers yet.
+Nimbus is in early development. It runs from source on Windows and macOS. There are no installers yet.
 
 ![Nimbus new session with the Blue Hour clouds, prompt composer and agent picker](docs/workspace.png)
 

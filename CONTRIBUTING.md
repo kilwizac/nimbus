@@ -29,7 +29,7 @@ Run `pnpm dev` while editing the renderer. Restart it after changing the main pr
 ## Verify the change
 
 - Run `pnpm check` for a quick TypeScript and Svelte check.
-- Run `pnpm test` for the full check, production build and Electron tests. Close `pnpm dev` first because both commands write to `out/`. On headless Linux, use `xvfb-run -a pnpm test` with Xvfb and the Electron runtime libraries installed.
+- Run `pnpm test` for the full check, production build and Electron tests. Close `pnpm dev` first because both commands write to `out/`.
 - Cover changed behavior in `tests/desktop.spec.ts`. The tests use temporary profiles. Extend `tests/agent.mjs` to simulate agent responses without credentials or network calls.
 - For interface changes, check the minimum window size of 780 × 600, keyboard navigation and long prompts.
 

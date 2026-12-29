@@ -14,7 +14,7 @@ The mark is one sky seen through three equal panes: separate agent sessions, sid
 | Mark, 16–23 px wide | `mark/nimbus-micro.svg`, loaded as an image in a square slot |
 | One colour, 32 px and up | `mark/nimbus-mono-ink.svg` on light, `mark/nimbus-mono-white.svg` on dark. Inline `mark/nimbus-mono.svg` in HTML to inherit the text colour |
 | Name only | `wordmark/` |
-| App icons | `icons/macos`, `icons/windows`, `icons/linux`, `icons/web` |
+| App icons | `icons/macos`, `icons/windows`, `icons/web` |
 | Social and desktop | `social/`, `wallpaper/` |
 
 `on-dark` and `on-light` describe the background. PNG lockups use the textured artwork. SVG lockups use the simplified mark, so use the SVG when the mark is under 48 px wide.
