@@ -420,7 +420,7 @@ export function append(
     }
     if (thread.sessions && sessionId) {
       thread.reviews = thread.reviews?.filter(item => item.sessionId !== sessionId)
-      thread.closed = allSessionsClosed(thread)
+      thread.closed = mirrorsThread ? true : allSessionsClosed(thread)
     } else {
       thread.closed = true
       thread.reviews = []
@@ -465,17 +465,25 @@ export function append(
     )
   } else {
     const last = thread.messages.at(-1)
+    const coldRead = update.type === 'text' && targetSession?.role === 'cold-read'
     if (
       (update.type === 'text' || update.type === 'thought') &&
       last?.type === update.type &&
       last.messageId === update.messageId &&
       (last.agent ?? thread.agent) === speaker &&
-      (last.sessionId ?? thread.id) === sessionId
+      (last.sessionId ?? thread.id) === sessionId &&
+      (update.type !== 'text' || (last.contextMode === 'cold-read') === coldRead)
     ) {
       last.text += update.text
       return
     }
-    thread.messages.push({ id: crypto.randomUUID(), ...update, agent: speaker, sessionId })
+    thread.messages.push({
+      id: crypto.randomUUID(),
+      ...update,
+      agent: speaker,
+      sessionId,
+      ...(coldRead ? { contextMode: 'cold-read' as const } : {})
+    })
   }
 }
 
