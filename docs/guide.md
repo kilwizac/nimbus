@@ -10,6 +10,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Switch between threads](#switch-between-threads)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Settings](#settings)
+- [Updates](#updates)
 - [What Nimbus keeps](#what-nimbus-keeps)
 
 ## Start a session
@@ -95,7 +96,13 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 - **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, and turn off the confirmation for closing idle sessions. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
-- **Keyboard shortcuts** and **About.** Look up a shortcut, find your version or report a bug.
+- **Keyboard shortcuts** and **About.** Look up a shortcut, find your version, check for updates or report a bug.
+
+## Updates
+
+If you used the Windows installer, Nimbus checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and terminals and clears your conversations, so Nimbus asks first if you have any open. It never restarts by itself. If you don't restart, the update installs when you close Nimbus.
+
+**Settings → About** shows the update status and lets you check again. If you use the zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
 
 ## What Nimbus keeps
 

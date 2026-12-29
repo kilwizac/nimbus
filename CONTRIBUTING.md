@@ -27,6 +27,7 @@ Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP
 | --- | --- |
 | `src/main/index.ts` | Electron window, project selection and IPC validation |
 | `src/main/agents.ts`, `validation.ts`, `acp.ts` and `accounts.ts` | Launcher discovery, CLI validation, stdio transport, account checks and sign-in |
+| `src/main/updates.ts` | Background updates for copies installed on Windows |
 | `src/main/scale.ts` | Saved interface size, window zoom and native title bar controls |
 | `src/main/session.ts`, `settings.ts`, `reviews.ts` and `forms.ts` | ACP sessions, configuration, permission requests and questions |
 | `src/main/usage.ts` and `src/renderer/src/usage.svelte.ts` | Plan limits from each agent, and when to refresh them |
@@ -49,3 +50,13 @@ Run `pnpm dev` while editing the renderer. Restart it after changing the main pr
 - For interface changes, check the minimum window size of 780 × 600, keyboard navigation and long prompts.
 
 In the pull request, describe the problem and the user-visible change. List the tests and platforms you tried. Include a redacted screenshot when it helps explain a visual change.
+
+## Publish a release
+
+Installed copies update to the newest published release, so publishing one reaches everyone who used the installer.
+
+1. In a pull request, raise the version in `package.json`, `src/main/acp.ts` and the version check in `tests/settings.spec.ts`. Always go up. Nimbus ignores older versions.
+2. After it merges, run `pnpm package` on Windows from a clean checkout of `main`.
+3. Draft a GitHub release tagged `v` plus the version. Attach these files from `dist/` without renaming them: the installer, its `.blockmap`, the zip and `latest.yml`. Installed copies need `latest.yml` to find the update, and use the `.blockmap` to download only what changed.
+4. Attach `SHA256SUMS.txt` with the checksums of the installer and zip.
+5. Install the draft's installer and check that it opens, then publish.

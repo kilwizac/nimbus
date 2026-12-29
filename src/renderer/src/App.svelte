@@ -28,6 +28,7 @@
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
   import { applyLimits, limitNotice, selectedModel, watchLimits } from './usage.svelte'
+  import UpdateButton from './UpdateButton.svelte'
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
@@ -74,6 +75,7 @@
   const pendingHandoffContexts = new Map<string, PromptContextPayload>()
   let handoffToken = 0
   let composer = $state<Composer>()
+  let updateButton = $state<UpdateButton>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
   let running = $derived(activeThreads.filter(t => t.busy).length)
@@ -235,6 +237,9 @@
       if (thread) select(thread)
     })
     const stopLimitUpdates = api.onLimits(applyLimits)
+    const stopUpdateStatus = api.onUpdateStatus(status => {
+      if (workspace) workspace.update = status
+    })
     const stopUpdates = api.onUpdate((id, update) => {
       const matched = findThreadBySession(threads, id)
       if (matched) {
@@ -262,6 +267,7 @@
       stopOpening()
       stopUpdates()
       stopLimitUpdates()
+      stopUpdateStatus()
       stopLimits?.()
     }
   })
@@ -1185,6 +1191,11 @@
     </button>
     {#if workspace}
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
+      {#if workspace.update?.state === 'ready'}
+        <UpdateButton bind:this={updateButton} version={workspace.update.version}
+          ask={threads.length > 0 || agentIds.some(agent => !!drafts[agent].draft.trim())}
+          onrestart={() => api.installUpdate().catch(e => error = errorText(e))} onopen={open => menuOpen = open} />
+      {/if}
     {/if}
   </header>
 
@@ -1408,7 +1419,11 @@
             void preloadAgent(agent, path, true)
           }
         }}
-        onterminal={workspace.claudeTerminal ? openTerminal : undefined} />
+        onterminal={workspace.claudeTerminal ? openTerminal : undefined}
+        onrestart={() => {
+          panel = undefined
+          tick().then(() => updateButton?.restart())
+        }} />
     {:else if panel === 'Hand off' && handoffSource}
       <HandoffDialog {workspace} thread={handoffSource} capsule={handoffCapsule}
         loading={handoffLoading} error={handoffError}

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentId, AgentSetupUpdate, Limits, Nimbus, SessionUpdate } from '../shared/bridge'
+import type { AgentId, AgentSetupUpdate, Limits, Nimbus, SessionUpdate, UpdateStatus } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
@@ -22,6 +22,13 @@ const nimbus: Nimbus = {
   agentDocs: agent => ipcRenderer.invoke('agent:docs', agent),
   openLink: link => ipcRenderer.invoke('app:link', link),
   setScale: scale => ipcRenderer.invoke('app:scale', scale),
+  checkForUpdate: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateStatus(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => callback(status)
+    ipcRenderer.on('update:status', listener)
+    return () => ipcRenderer.removeListener('update:status', listener)
+  },
   notify: alert => ipcRenderer.invoke('session:notify', alert),
   dismissNotification: id => ipcRenderer.invoke('session:dismiss-notification', id),
   setBadge: count => ipcRenderer.invoke('app:badge', count),
