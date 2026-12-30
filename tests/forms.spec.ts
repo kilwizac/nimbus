@@ -50,3 +50,18 @@ test('unsupported fields or constraints reject the entire form', () => {
   expect(parseForm({ properties: { name: { type: 'string' } }, required: ['missing'] })).toBeUndefined()
   expect(parseForm({ properties: { constructor: { type: 'boolean' } } })).toBeUndefined()
 })
+
+test('optional selections can be omitted but supplied answers respect selection and character limits', () => {
+  const form = parseForm({
+    properties: {
+      checks: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'string', enum: ['a', 'b', 'c'] } },
+      checks_custom: { type: 'string', minLength: 1, maxLength: 2 }
+    }
+  })!
+  expect(validAnswers(form, {})).toBe(true)
+  expect(validAnswers(form, { checks_custom: '𠮷田' })).toBe(true)
+  expect(validAnswers(form, { checks: ['a'] })).toBe(false)
+  expect(validAnswers(form, { checks: ['a', 'b'] })).toBe(true)
+  expect(validAnswers(form, { checks: ['a', 'b', 'c'] })).toBe(false)
+  expect(validAnswers(form, { checks_custom: '𠮷田市' })).toBe(false)
+})
