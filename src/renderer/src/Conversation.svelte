@@ -78,21 +78,32 @@
     let follow = true
     let previous = 0
     let height = log.clientHeight
+    let length = log.scrollHeight
+    let scrolledAt = -Infinity
     const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
       const resized = log.clientHeight !== height
       height = log.clientHeight
+      // A row that disappears as others arrive also moves the page back, without anyone scrolling.
+      const changed = log.scrollHeight !== length
+      length = log.scrollHeight
+      const chosen = !changed || finding || performance.now() - scrolledAt < 500
       if (atEnd()) follow = true
-      else if (!resized && log.scrollTop < previous) follow = false
+      else if (!resized && chosen && log.scrollTop < previous) follow = false
       previous = log.scrollTop
+    }
+    function onscrollup(event: WheelEvent | KeyboardEvent) {
+      if ('deltaY' in event ? event.deltaY < 0 : /^(PageUp|Home|ArrowUp)$/.test(event.key)) scrolledAt = performance.now()
     }
     function onclick(event: MouseEvent) {
       // Keep the row under the pointer when it opens. Following would scroll it away.
       if (event.target instanceof Element && event.target.closest('summary')) follow = false
     }
     log.addEventListener('scroll', onscroll)
+    log.addEventListener('wheel', onscrollup, { passive: true })
+    window.addEventListener('keydown', onscrollup)
     content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
       if (follow) {
@@ -102,11 +113,14 @@
       } else if (atEnd()) {
         follow = true
       }
+      length = log.scrollHeight
     })
     observer.observe(content)
     observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
+      log.removeEventListener('wheel', onscrollup)
+      window.removeEventListener('keydown', onscrollup)
       content.removeEventListener('click', onclick)
       observer.disconnect()
     }
