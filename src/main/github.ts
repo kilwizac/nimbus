@@ -247,9 +247,13 @@ export async function readPull(cwd: string): Promise<PullStatus> {
   }
 }
 
+// A remote can also be a folder, which has no owner.
+export function ownerOf(url: string) {
+  return /^(?:[a-z][a-z+]*:\/\/[^/]+\/|[^/\\:]{2,}:)([^/]+)\/[^/]+\s*$/.exec(url)?.[1]
+}
+
 async function headOwner(cwd: string, remote: string) {
-  const { stdout } = await git(cwd, ['remote', 'get-url', '--push', remote])
-  return /[/:]([^/:]+)\/[^/]+?(?:\.git)?\s*$/.exec(stdout)?.[1]
+  return ownerOf((await git(cwd, ['remote', 'get-url', '--push', remote])).stdout)
 }
 
 export async function createPull(cwd: string, { title, body, base, draft }: Omit<NewPull, 'project'>) {

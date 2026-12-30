@@ -31,7 +31,7 @@ function setup(info: TestInfo, steps: Step[], hub: object = {}) {
   writeFileSync(join(cwd, 'a.ts'), 'export const one = 1\n')
   git('add', '.')
   git('commit', '-qm', 'Start')
-  git('remote', 'add', 'origin', remote)
+  git('remote', 'add', 'origin', remote.replaceAll('\\', '/'))
   git('push', '-qu', 'origin', 'main')
   git('remote', 'set-head', 'origin', 'main')
   const env: Record<string, string> = {}

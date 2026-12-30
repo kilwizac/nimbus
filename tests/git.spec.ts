@@ -24,7 +24,8 @@ function setup(info: TestInfo) {
   write('b.txt', 'b\n')
   git(project, 'add', '.')
   git(project, 'commit', '-qm', 'Start')
-  git(project, 'remote', 'add', 'origin', remote)
+  // With forward slashes, a path looks the most like an address.
+  git(project, 'remote', 'add', 'origin', remote.replaceAll('\\', '/'))
   git(project, 'push', '-qu', 'origin', 'main')
   git(project, 'remote', 'set-head', 'origin', 'main')
   return {
@@ -211,6 +212,16 @@ test('a pull request goes from checks and reviews to merged and cleaned up', asy
     await expect(github.findLeftovers(project)).rejects.toThrow('aren’t in a merged pull request')
   } finally {
     hub.end()
+  }
+})
+
+test('the owner of a remote comes from its address, and a folder has none', () => {
+  for (const url of [
+    'https://github.com/maya/atlas.git', 'https://github.com/maya/atlas', 'https://maya@github.com/maya/atlas.git', 'git@github.com:maya/atlas.git',
+    'github-work:maya/atlas', 'ssh://git@github.com/maya/atlas.git', 'ssh://git@ssh.github.com:443/maya/atlas.git'
+  ]) expect(github.ownerOf(url + '\n'), url).toBe('maya')
+  for (const path of ['/home/maya/atlas.git', '../maya/atlas.git', 'C:/maya/atlas.git', 'C:\\maya\\atlas.git', 'file:///srv/maya/atlas.git']) {
+    expect(github.ownerOf(path + '\n'), path).toBeUndefined()
   }
 })
 
