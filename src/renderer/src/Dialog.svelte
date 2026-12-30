@@ -36,20 +36,20 @@
     --top: clamp(5vh, 50vh - 330px, 18vh);
     margin: var(--top) auto auto;
     color: var(--text);
-    background: #1b1d22;
+    background: var(--panel);
     border: 1px solid var(--edge);
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     padding: 19px 14px 22px;
     /* Reserve the scrollbar's space so a longer list doesn't narrow the content. */
     scrollbar-gutter: stable both-edges;
     width: min(var(--dialog-width, 460px), 90vw);
     max-height: calc(95vh - var(--top));
     scrollbar-width: thin;
-    transition: opacity 120ms;
-    box-shadow: 0 24px 96px #0009;
+    transition: opacity var(--normal) var(--ease-out);
+    box-shadow: var(--shadow-dialog);
   }
   @starting-style { dialog { opacity: 0; } }
-  dialog::backdrop { background: #03030898; backdrop-filter: blur(3px); }
+  dialog::backdrop { background: #050812a6; backdrop-filter: blur(4px); }
   header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-  h2 { font-size: 17px; font-weight: 580; letter-spacing: -0.3px; }
+  h2 { font-size: var(--text-heading); font-weight: 610; letter-spacing: -.02em; }
 </style>
