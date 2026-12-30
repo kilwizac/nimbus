@@ -22,13 +22,14 @@
   let parts = $derived(partsOf(file))
   let done = $derived(parts.every(id => accepted.has(id)))
   let chosen = $state<boolean>()
+  let writing = $state<{ side: Anchor['side']; line: number; code: string }>()
   let section = $state<HTMLElement>()
   let toggle = $state<HTMLButtonElement>()
   // A long file is there when it's wanted, without filling the page.
-  let open = $derived(chosen ?? (!done && file.added + file.removed <= 500))
+  let open = $derived(chosen ?? (!!writing || (!done && file.added + file.removed <= 500)))
   // Files are drawn as they come near the window, so a change to hundreds of them opens right away.
   let visible = $state(false)
-  let height = $derived(file.hunks.reduce((sum, hunk) => sum + 28 + hunk.lines.length * 19.2, 0))
+  let height = $derived(file.hunks.reduce((sum, hunk) => sum + 34 + hunk.lines.length * 22, 0))
   let hunks = $derived(open && visible ? file.hunks.map(hunk => {
     const rows = rowsOf(hunk)
     return { hunk, rows, pairs: split ? pairsOf(rows) : [] }
@@ -105,8 +106,6 @@
     return line?.text === row.text ? line.html : undefined
   }
 
-  let writing = $state<{ side: Anchor['side']; line: number; code: string }>()
-
   function write(row: Row) {
     const side = row.type === 'removed' ? 'old' : 'new'
     if (writing?.side !== side || writing.line !== row[side]) writing = { side, line: row[side]!, code: row.text }
@@ -146,21 +145,21 @@
   {const found = $derived([...new Set(rows.flatMap(notesAt))])}
   {const here = $derived(rows.some(isWriting))}
   {#if found.length || here}
-    <tr><td colspan={columns} class="notes">
+    <tr><td colspan={columns}><div class="notes">
       {#each found as note ((note.comment ?? note.finding).id)}<LineNote {note} {thread} />{/each}
       {#if here && writing}
         {#key writing}<CommentEditor label={`Comment on ${file.path} line ${writing.line}`} action="Add comment" onsave={comment} oncancel={() => writing = undefined} />{/key}
       {/if}
-    </td></tr>
+    </div></td></tr>
   {/if}
 {/snippet}
 
-<section aria-label={file.path} bind:this={section} {@attach watch}>
+<section aria-label={file.path} data-path={file.path} bind:this={section} {@attach watch}>
   <header>
     <button type="button" class="name" aria-expanded={open} title={file.path} bind:this={toggle} onclick={() => chosen = !open}>
-      <ChevronDown size={14} />
+      <ChevronDown size={16} />
       <span class="path"><span class="folder">{file.path.slice(0, slash)}</span>{file.path.slice(slash)}</span>
-      {#if label}<small class="truncate">{label}</small>{/if}
+      {#if label}<small class="truncate" title={label}>{label}</small>{/if}
     </button>
     <span class="counts">{#if file.added || !file.removed}<ins>+{file.added}</ins>{/if} {#if file.removed}<del>−{file.removed}</del>{/if}</span>
     {#if done}
@@ -184,108 +183,113 @@
       {const kept = $derived(accepted.has(hunk.id))}
       <div class={['hunk', { kept }]} role="group" aria-label={heading(hunk)}>
         <div class="bar">
-          <span class="truncate">{heading(hunk)}</span>
-          <button type="button" class="act quiet" onclick={() => writeOnHunk(rows)}>Comment</button>
+          <span class="truncate" title={heading(hunk)}>{heading(hunk)}</span>
+          <button type="button" class="act" onclick={() => writeOnHunk(rows)}>Comment</button>
           {#if file.hunks.length > 1}
             {#if kept}
               <button type="button" class="act done" disabled={!!locked} aria-pressed="true" title={locked ?? 'Needs review again'}
                 onclick={() => setAccepted([hunk.id], false)}><Check size={13} />Accepted</button>
             {:else}
-              <button type="button" class="act quiet reject" disabled={!!locked} title={locked ?? 'Take only this part out of the file'}
+              <button type="button" class="act reject" disabled={!!locked} title={locked ?? 'Take only this part out of the file'}
                 onclick={() => onreject(hunk.id)}>Reject</button>
-              <button type="button" class="act quiet" disabled={!!locked} title={locked ?? 'Keep this part and mark it as reviewed'}
+              <button type="button" class="act" disabled={!!locked} title={locked ?? 'Keep this part and mark it as reviewed'}
                 onclick={() => setAccepted([hunk.id], true)}>Accept</button>
             {/if}
           {/if}
         </div>
-        <table class={{ split }}>
-          <tbody>
-            {#if split}
-              {#each pairs as { left, right }, i (i)}
-                <tr>{@render number(left, ['old'])}{@render code(left)}{@render number(right, ['new'])}{@render code(right)}</tr>
-                {@render notesRow(left === right ? [left] : [left, right], 4)}
-              {/each}
-            {:else}
-              {#each rows as row, i (i)}
-                <tr>{@render number(row, ['old', 'new'])}{@render code(row)}</tr>
-                {@render notesRow([row], 2)}
-              {/each}
-            {/if}
-          </tbody>
-        </table>
+        <div class="lines">
+          <table class={{ split }}>
+            <tbody>
+              {#if split}
+                {#each pairs as { left, right }, i (i)}
+                  <tr>{@render number(left, ['old'])}{@render code(left)}{@render number(right, ['new'])}{@render code(right)}</tr>
+                  {@render notesRow(left === right ? [left] : [left, right], 4)}
+                {/each}
+              {:else}
+                {#each rows as row, i (i)}
+                  <tr>{@render number(row, ['old', 'new'])}{@render code(row)}</tr>
+                  {@render notesRow([row], 2)}
+                {/each}
+              {/if}
+            </tbody>
+          </table>
+        </div>
       </div>
     {/each}
   {/if}
 </section>
 
 <style>
-  section { border: 1px solid var(--line); border-radius: 10px; background: #14161a; }
+  section { border: 1px solid var(--line); border-radius: var(--radius-lg); background: #15161a; }
   header {
     position: sticky;
     z-index: 1;
     top: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-1);
     min-height: 36px;
     padding: 0 8px 0 4px;
-    background: #191b20;
-    border-radius: 10px;
+    background: #1a1b1f;
+    border-radius: inherit;
   }
-  header:not(:last-child) { border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--line); }
-  .name { flex: 1; min-width: 0; gap: 7px; height: 34px; padding: 0 6px; border-radius: 6px; text-align: left; font-size: 13px; }
+  header:not(:last-child) { border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 1px solid var(--line); }
+  header:has(.name:focus) { background: var(--selected); }
+  .name { flex: 1; min-width: 0; gap: 8px; height: 34px; padding: 0 6px; border-radius: var(--radius-sm); text-align: left; font-weight: 500; }
   .name > :global(svg) { color: var(--muted); }
   .name[aria-expanded="false"] > :global(svg) { rotate: -90deg; }
-  .name small { flex: 0 1 auto; }
+  .name small { max-width: 40%; }
   /* Cuts a long folder from the start, so the file's name stays. */
   .path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; unicode-bidi: plaintext; }
-  .folder { color: var(--muted); }
-  small { font-size: 12px; color: var(--muted); }
-  .counts { flex: none; margin-right: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .folder, small { color: var(--muted); font-weight: 400; }
+  small { font-size: var(--text-sm); }
+  .counts { flex: none; display: flex; gap: 6px; margin-right: 6px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; font-weight: 550; }
   ins, del { text-decoration: none; }
-  ins { color: #7fd1a5; }
-  del { color: #f08d95; }
-  .act { flex: none; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted); }
-  .act:hover:enabled { color: var(--text); background: #ffffff12; }
-  .act.reject:hover:enabled { color: #ffb4ba; }
-  .act.done { color: #7fd1a5; }
-  .act:disabled { opacity: .45; cursor: default; }
-  .empty { padding: 12px 16px; font-size: 13px; color: var(--muted); }
-  .hunk { content-visibility: auto; contain-intrinsic-size: auto 240px; }
-  .hunk + .hunk { border-top: 1px solid var(--line); }
-  .bar { display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 8px 0 14px; font-size: 12px; color: #7d838d; }
+  ins, .act.done { color: var(--success); }
+  del { color: var(--danger); }
+  .act { flex: none; gap: 5px; height: 28px; padding: 0 9px; border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--muted); }
+  .act:hover:enabled { color: var(--text); background: var(--hover); }
+  .act.reject:hover:enabled { color: var(--danger); background: var(--diff-remove); }
+  .act:disabled { opacity: .5; }
+  .empty { padding: 12px 16px; font-size: var(--text-sm); color: var(--muted); }
+  .hunk { content-visibility: auto; contain-intrinsic-size: auto 240px; scroll-margin-top: 44px; }
+  .hunk:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); overflow: clip; }
+  .hunk + .hunk { border-top: 1px solid var(--edge); }
+  .bar { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 8px 0 14px; font-size: var(--text-sm); color: var(--muted); }
+  .bar .act { opacity: 0; transition: opacity var(--fast); }
+  .hunk:is(:hover, :focus-within) .bar .act, .bar .done { opacity: 1; }
   .bar .truncate { flex: 1; min-width: 0; }
-  .quiet { opacity: 0; }
-  .hunk:hover .quiet, .hunk:focus-within .quiet { opacity: 1; }
-  .hunk .quiet:disabled { opacity: 0; }
-  .hunk:hover .quiet:disabled { opacity: .45; }
-  .kept table { opacity: .5; }
-  table { width: 100%; table-layout: fixed; border-spacing: 0; font: 12px/1.6 'Cascadia Code', Consolas, monospace; font-variant-ligatures: none; tab-size: 2; }
+  .kept .bar { color: var(--success); }
+  .lines { overflow-x: auto; container-type: inline-size; }
+  table { width: 100%; border-spacing: 0; font: var(--text-sm)/22px var(--font-mono); font-variant-ligatures: none; tab-size: 2; }
   td { padding: 0; vertical-align: top; }
-  .number { width: 88px; user-select: none; }
-  .split .number { width: 48px; }
-  .number button { width: 100%; justify-content: flex-end; gap: 8px; padding-right: 10px; font-variant-numeric: tabular-nums; color: #686e78; }
-  .number span { min-width: 32px; min-height: 1.6em; text-align: right; }
-  .split .number span { min-width: 0; }
-  .number button:hover { color: var(--accent); background: #a6bcff1f; }
-  .code { position: relative; padding: 0 12px 0 18px; white-space: pre-wrap; overflow-wrap: anywhere; color: #d9dce3; user-select: text; }
-  .code::before { position: absolute; left: 4px; color: inherit; opacity: .8; user-select: none; }
+  .number { width: 1px; user-select: none; background: var(--panel); }
+  .number button { width: 100%; justify-content: flex-end; gap: 8px; padding: 0 10px 0 6px; color: var(--muted); }
+  .number span { min-width: 4ch; min-height: 22px; text-align: right; }
+  .number button:hover { color: var(--text); background: var(--selection); }
+  .code { position: relative; padding: 0 12px 0 22px; white-space: pre; user-select: text; }
+  .code::before { position: absolute; left: 6px; font-weight: bold; user-select: none; }
   .code small { user-select: none; }
-  .added { background: #21403370; }
-  .removed { background: #49293270; }
-  .code.added::before { content: '+'; color: #7fd1a5; }
-  .code.removed::before { content: '−'; color: #f08d95; }
-  .blank { background: #ffffff05; }
-  .split .code { border-right: 1px solid var(--line); }
-  .split .code:last-child { border-right: 0; }
-  .notes { font: 13px/1.5 'Geist Variable', 'Segoe UI', system-ui, sans-serif; }
+  .added { background: var(--diff-add); }
+  .removed { background: var(--diff-remove); }
+  .number.added { background: color-mix(in srgb, var(--success) 12%, var(--diff-add)); }
+  .number.removed { background: color-mix(in srgb, var(--danger) 12%, var(--diff-remove)); }
+  .number.added button { color: var(--success); }
+  .number.removed button { color: var(--danger); }
+  .code.added::before { content: '+'; color: var(--success); }
+  .code.removed::before { content: '−'; color: var(--danger); }
+  .blank { background: var(--panel); }
+  .split .number { min-width: calc(4ch + 16px); }
+  .split .code { min-width: calc(50cqi - 4ch - 16px); }
+  .split .code:not(:last-child) { border-right: 1px solid var(--edge); }
+  .notes { position: sticky; left: 0; width: 100cqi; display: flow-root; font: var(--text-sm)/1.5 var(--font-ui); }
   /* Quiet colors, so what was added and removed still stands out. */
-  .code :global(:is(.hljs-comment, .hljs-quote)) { color: #8b929d; font-style: italic; }
-  .code :global(:is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword)) { color: #c4a7f2; }
-  .code :global(:is(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-meta .hljs-string)) { color: #a5d6a7; }
-  .code :global(:is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link, .hljs-variable.constant_)) { color: #f2b98a; }
-  .code :global(:is(.hljs-title, .hljs-section, .hljs-name)) { color: #8fbcff; }
-  .code :global(:is(.hljs-type, .hljs-built_in, .hljs-title.class_, .hljs-attr, .hljs-attribute, .hljs-property)) { color: #7fcfd6; }
+  .code :global(:is(.hljs-comment, .hljs-quote)) { color: var(--muted); font-style: italic; }
+  .code :global(:is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword)) { color: #d7bbff; }
+  .code :global(:is(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-meta .hljs-string)) { color: #b3e8b9; }
+  .code :global(:is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link, .hljs-variable.constant_)) { color: var(--warning); }
+  .code :global(:is(.hljs-title, .hljs-section, .hljs-name)) { color: var(--accent); }
+  .code :global(:is(.hljs-type, .hljs-built_in, .hljs-title.class_, .hljs-attr, .hljs-attribute, .hljs-property)) { color: #95dfe7; }
   .code :global(:is(.hljs-variable, .hljs-template-variable, .hljs-selector-class, .hljs-selector-id, .hljs-meta)) { color: #e0c38c; }
-  .code :global(.hljs-subst) { color: #d9dce3; }
+  .code :global(.hljs-subst) { color: var(--text); }
 </style>

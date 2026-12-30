@@ -10,6 +10,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Choose what an agent can do](#choose-what-an-agent-can-do)
 - [Review requests](#review-requests)
 - [Follow an agent's work](#follow-an-agents-work)
+- [Hand off a session](#hand-off-a-session)
 - [Review and undo changes](#review-and-undo-changes)
 - [Apply work from a worktree](#apply-work-from-a-worktree)
 - [Commit, push and open pull requests](#commit-push-and-open-pull-requests)
@@ -29,6 +30,8 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 1. Choose **Open project** or press **Ctrl+O**. **Only open folders you trust.** Agents can start there without another confirmation. If you've already typed a message, opening the folder keeps it as a draft.
 2. Check the folder name in the title bar, then pick an agent in the message box. Only the agents you've installed appear there.
 3. Describe the task or choose a shortcut like **Explore codebase** under the empty message box. You can edit the prompt before you press **Enter** to send it. Press **Esc** in the message box to stop the agent.
+
+Point to the project name or press **Tab** until the copy button appears beside it. Choose it to copy the project's path. If the thread has its own worktree, the button beside the worktree branch copies that folder's path instead.
 
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
 
@@ -52,13 +55,17 @@ GitHub issues come through the [GitHub CLI](https://cli.github.com/), so install
 - **Issues and web pages.** Type `/link`, then enter a GitHub issue number or a link. Nimbus reads GitHub issues and pull requests through the [GitHub CLI](https://cli.github.com/) if you've installed it. Other pages must open without signing in.
 - **Another thread.** In a thread, type `/thread` to attach a summary of a different one.
 
-These commands work at the start of a message or after a space. Attachments appear above your message. Click one to see exactly what's attached, or point to it to remove it before you send. Long diffs, output and pages are cut at 100,000 characters.
+These commands work at the start of a message or after a space. In the `@` and `/` lists, **Tab** takes the first suggestion. To choose a different one, use **↓** and **↑**, then press **Enter**.
+
+Attachments appear above your message. Click one to see what's attached and choose **Copy text** for anything other than an image. Point to an attachment to remove it before you send. Long diffs, output and pages are cut at 100,000 characters.
 
 Press **↑** in an empty message box to bring back messages you've sent since you opened Nimbus. If you've started writing, move the cursor to the start first. **↓** returns to your draft.
 
 ## Send follow-ups while an agent works
 
 Keep typing while an agent works and press **Enter** to queue your message. Queued messages wait above the message box and go out in order as each turn finishes, even if you open another thread. You can edit or remove them until then.
+
+Click a queued message or focus it and press **Enter** or **Space** to read it and see the attachment names. Previewing doesn't pause delivery. **Esc** closes the preview.
 
 If you stop the agent or a turn fails, the queue pauses. Choose **Resume** to continue. Queuing another message also resumes it.
 
@@ -67,6 +74,8 @@ Codex and Claude can take a message in the middle of a turn. Press **Ctrl+Shift+
 ## Save prompts you reuse
 
 Type `/prompts` or open **Settings → Saved prompts** to add a prompt, then type `/` and its name to use it. Put anything that changes each time in double braces, such as `Review {{file}} for bugs`. **Tab** moves between the blanks.
+
+Choose **Duplicate** to adapt a prompt without changing the original. The copy appears in the `/` list after you choose **Save prompt**.
 
 ## Choose what an agent can do
 
@@ -82,15 +91,27 @@ Agents run under your user account. They can access files outside the project an
 
 When an agent needs permission, a card appears above the message box. Check the folder, the changes and any commands, and scroll if the request is long. The agent supplies the choices, and some of them also cover future requests. If you aren't sure, reject the request or press **Esc** to stop.
 
-You can switch to another thread while a request is waiting.
+For another agent's assessment, choose **Second opinion** and pick a reviewer, or **Audit with** if there's only one. The opinion doesn't grant permission. **Stop waiting** ignores the result, but the review may continue in the background.
+
+You can switch to another thread while a request is waiting. If the agent asks a series of questions, use **Back** to revise earlier answers before submitting.
 
 ## Follow an agent's work
 
 Scroll up to read earlier messages while the agent works. **Jump to latest** brings you back to the end and follows new replies again. To copy one reply as Markdown, point to it and choose **Copy reply**.
 
+Point to a code block for **Copy code**, or expand a command and point to its output for **Copy output**. You can also reach either button with **Tab**. If Nimbus cut the output short, only the part it kept is copied.
+
+Press **Ctrl+F** to find text in the conversation. **Match case** narrows the results. **Enter** and **Shift+Enter** move between matches. **Clear search** starts a new search and **Esc** closes Find.
+
 Expand a step in the conversation to see its output or file changes. Agents can also share plans, reasoning and notices, or ask you questions. When an agent reports context use and cost, they appear in the session menu (**⋯** at the top of the session). Once 75% of the context is used, the percentage also shows beside the menu.
 
 If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to resume the session when you send your next message. This only works if the agent supports it. Nimbus never resends the interrupted message. If the permission mode changed, Nimbus asks you to check it before you send again.
+
+## Hand off a session
+
+Choose **Hand off session** in the session menu. Use **Tab** to reach the agent or context choices and the arrow keys to change them. Check the next goal and open **Options** to choose which details to share. For the Claude Code terminal, Nimbus copies the brief for you to paste; it doesn't send it.
+
+To copy a file path, open **Thread overview** in the session menu and click the path or focus it and press **Enter** or **Space**.
 
 ## Review and undo changes
 
@@ -101,7 +122,7 @@ When a turn changes files, a line under the reply says how many. Choose **Review
 - **Comment.** Click a line number to write a comment. Comments wait above the message box and go to the agent with your next message, along with the lines they're on.
 - **Ask for a review.** **Review with** gives the changes to another agent, or to the same one in a new session. It works in a read-only or plan mode, and what it finds appears on the lines. Add a finding to your message to have it fixed, or dismiss it. Reviews count toward that agent's limits.
 
-When several files changed, choose the file count to jump to a file. The button beside **Refresh** shows the old and new versions side by side.
+When several files changed, choose the file count to jump to a file. The arrows beside it skip fully accepted files and leave unfinished comments open. The button beside **Refresh** shows the old and new versions side by side.
 
 Nimbus compares your files before and after each turn, so it also counts edits that you or another thread made in the same folder during it. It says so when another thread was working there. Files that Git ignores and new files over 10 MB aren't tracked, and Undo can't reverse anything else a command did, such as changes to a database.
 
@@ -109,20 +130,20 @@ Nimbus compares your files before and after each turn, so it also counts edits t
 
 When you hand off a session, open **Options** and choose **Isolate in Git worktree** to let the agent work in a separate copy of the project. **Apply to project** then brings its changes over, committed or not. Your own uncommitted work stays, and nothing is committed for you.
 
-If you both changed the same lines, Nimbus asks which version to use before it applies anything. Pick a side, keep both or edit the text.
+If you both changed the same lines, Nimbus asks which version to use before it applies anything. Pick a side, keep both or edit the text. **First unresolved** takes you to the first missing decision without changing any choices. Once you've resolved every conflict, choose **Apply to project**.
 
 **Discard worktree** deletes the copy and everything in it that you haven't applied. The thread carries on in the project, where the agent starts a new session with the recent messages. Closing the session deletes the worktree too, unless another thread still uses it. Nimbus asks first if that would lose files you haven't committed, or commits that aren't pushed or on another branch.
 
 ## Commit, push and open pull requests
 
-The title bar shows the branch you're on, how many files changed, what's left to push or pull, and how the checks on GitHub are doing. Click it or press **Ctrl+Shift+G** to open the Git panel. In a thread with its own worktree, both show that worktree.
+The title bar shows the branch you're on, how many files changed, what's left to push or pull, and how the checks on GitHub are doing. Point to the branch for the full counts in a narrow window. Click it or press **Ctrl+Shift+G** to open the Git panel. Point to the panel heading for **Copy branch name**. In a thread with its own worktree, both show that worktree.
 
 - **Commit.** Check the files you want, or leave them all unchecked to commit everything. Click a file to see its changes. **Draft** asks an agent to suggest the message, which you can edit first. You can't commit while an agent is working in the folder.
 - **Find a file.** In a long list, filter by path or choose **Show more**. Filtering only changes what you see. The next commit still includes checked files outside the filter, or all changes if nothing is checked.
 - **Push and pull.** **Pull** only moves your branch forward. If you and the remote both have new commits, merge or rebase them in a terminal or ask the agent to.
 - **Open a pull request.** **Draft** fills in the title and description from your commits and follows the repository's template if it has one. **Push and open** pushes the branch and opens it.
 - **Fix failed checks.** **Send to agent** gives the agent the end of the failed check's log. Logs are only available for GitHub Actions. For other checks, the agent gets a link.
-- **Work through a review.** Send comments to the agent, reply to them or resolve them. Replies are posted under your GitHub account.
+- **Work through a review.** Choose **Show all** for additional checks or open threads. Collapsing the list keeps your unsent replies. Send comments to the agent, reply to them or resolve them. Replies are posted under your GitHub account.
 - **Merge.** Choose how to merge, then confirm. With **Then delete the branch** checked, Nimbus also removes the branch here and on GitHub, along with its worktree, and brings your default branch up to date. It leaves everything in place if you have uncommitted files or commits that aren't in the merged pull request.
 
 Pull requests, checks and reviews need the [GitHub CLI](https://cli.github.com/) and a repository on GitHub. Committing and pushing work with any remote. While you're using the window, Nimbus runs `git fetch` about every five minutes to see what others have pushed.
@@ -130,6 +151,8 @@ Pull requests, checks and reviews need the [GitHub CLI](https://cli.github.com/)
 ## Check your usage
 
 The two bars above the gear in the sidebar show what's left of your plan limits, with Codex in blue on top and Antigravity in green below. Claude joins them in orange, in the middle, if you turn its limits on. A bar's background turns red at 20% or less. Hover over them to see every limit and when it resets, or click to keep the panel open.
+
+Point to a reset countdown or press **Tab** to focus it for the local date, time and time zone. A dash means there's no current reset time.
 
 Antigravity has separate limits for Gemini models and for Claude and GPT models. **In use** marks the set your current model draws from, and the bar follows it. If the limit behind your next message drops to 20% or runs out, a note appears next to the message box. You can still send, in case credits cover it.
 
@@ -154,9 +177,9 @@ Each open thread has an icon in the sidebar, in the order you created them. A bl
 
 These are in the session menu (**⋯**):
 
-- **Rename.** Press **F2** or double-click the title. Until you do, Nimbus names the thread after your first message, then uses the agent's own title if it sends one.
+- **Rename.** Point to the title and choose the pencil, press **F2** or double-click the title. **Enter** saves and **Esc** cancels. Until you rename it, Nimbus names the thread after your first message, then uses the agent's own title if it sends one.
 - **Pin.** Pinned threads stay at the top of the sidebar and the **Threads** list.
-- **Tag.** Add as many tags as you like. Choose one in **Threads** to filter by it, or type `#` and the tag.
+- **Tag.** Click the tags or their count beside the title to edit them. Choose one in **Threads** to filter by it, or type `#` and the tag. The match count updates as you type.
 
 With more than one project open, **Threads** groups them by project. Choose **Show as one list** to turn that off.
 
@@ -169,6 +192,8 @@ The agent forgets the replaced messages too. If it can't go back to that point, 
 ## Open a past session
 
 Open **Threads** and choose **Open a past session** to continue a conversation you started in Codex, Claude Code or another app that shares their history. You see sessions from the current folder first. If a session belongs to a folder you haven't opened in Nimbus, Nimbus asks before opening it.
+
+Type to filter, use **↑** and **↓** to select a result, then press **Enter** to open it. To include other projects, select **Show sessions from every folder**.
 
 ## Export a conversation
 
@@ -207,14 +232,15 @@ You can change the send key to **Ctrl+Enter** in **Settings → General**. While
 Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 - **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, turn off the confirmation for closing idle sessions, and remove folders you no longer want agents to start in. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
-- **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
+- **Agents.** Check your CLIs and sign in. To sign in from your own terminal, expand an agent and choose **Copy sign-in command**. Copying doesn't run the command. See [Connect your agents](agents.md).
 - **Issues.** See whether the GitHub CLI is signed in, and connect Linear or Jira to [start from their issues](#start-from-an-issue).
 - **Saved prompts.** Add, edit or delete [prompts you reuse](#save-prompts-you-reuse).
-- **Keyboard shortcuts** and **About.** Look up a shortcut, find your version, check for updates or report a bug.
+- **Keyboard shortcuts.** Search by action or key combination. **Esc** clears a search before it closes Settings.
+- **About.** Find your version, check for updates or report a bug.
 
 ## Updates
 
-If you used the Windows installer, or Nimbus is in **Applications** on your Mac, it checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and closes terminals, so Nimbus asks first if you have any threads or unsent messages. Your conversations are still there afterward. It never restarts by itself. If you don't restart, the update installs when you close Nimbus. On a Mac, that means quitting it, not just closing the window.
+If you used the Windows installer, or Nimbus is in **Applications** on your Mac, it checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and closes terminals, so Nimbus asks first if you have any threads or unsent messages. Your conversations are still there afterward. It never restarts by itself. Choose **Keep working** to install the update when you close Nimbus instead. On a Mac, that means quitting it, not just closing the window.
 
 **Settings → About** shows the update status and lets you check again. On a Mac, it also tells you if Nimbus has to be moved to **Applications** first. If you use the Windows zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
 

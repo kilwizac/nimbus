@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Archive, ArchiveRestore, History, LoaderCircle, Pin, PinOff, X } from '@lucide/svelte'
+  import { Archive, ArchiveRestore, ChevronRight, History, LoaderCircle, Pin, PinOff, SearchX, Terminal, X } from '@lucide/svelte'
   import { agents, canArchive, isSettledForArchive, threadParticipants, threadState, threadStatusLabel, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import { preferences, setPreference } from './preferences.svelte'
@@ -106,18 +106,24 @@
       title={excerpt ? title + '\n' + excerpt.before + excerpt.hit + excerpt.after : title}
       {@attach highlighted === thread ? reveal : undefined}
       onclick={() => onselect(thread)} aria-current={active === thread}>
-      {#if thread.busy && !thread.reviews?.length}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
+      {#if thread.terminal}<Terminal size={17} />{:else if state === 'working'}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
       <span class="details truncate">
         <span class="line" id="label-{thread.id}">
-          <span class="truncate">{thread.title}</span>
-          {#if thread.archived}
-            <span class="tag">Archived</span>
-          {:else if status && status !== 'Running'}
-            <span class={['tag', state]}>{status}</span>
+          <span class="headline">
+            <span class="truncate">{thread.title}</span>
+            {#if thread.archived}
+              <span class="ui-badge">Archived</span>
+            {:else if status && status !== 'Running'}
+              <span class="ui-badge" data-tone={state === 'waiting' ? 'warning' : state === 'problem' ? 'danger' : state === 'ready' ? 'success' : undefined}>{status}</span>
+            {/if}
+          </span>
+          {#if thread.tags?.length}
+            <span class="labels">
+              {#each thread.tags.slice(0, 2) as tag (tag)}<span class="label truncate" title={tag}>{tag}</span>{/each}
+              {#if thread.tags.length > 2}<span title={thread.tags.slice(2).join(', ')}>+{thread.tags.length - 2}</span>{/if}
+            </span>
           {/if}
-          {#each thread.tags?.slice(0, 2) ?? [] as tag (tag)}<span class="tag label truncate">{tag}</span>{/each}
-          {#if (thread.tags?.length ?? 0) > 2}<span class="tag label" title={thread.tags?.slice(2).join(', ')}>+{thread.tags!.length - 2}</span>{/if}
-          {#if showProject}<small class="truncate">{thread.project.name}</small>{/if}
+          {#if showProject}<small class="truncate" title={thread.project.path}>{thread.project.name}</small>{/if}
         </span>
         {#if excerpt}
           {excerpt.before}<mark>{excerpt.hit}</mark>{excerpt.after}
@@ -129,15 +135,13 @@
         onclick={() => thread.pinned = !thread.pinned}>{#if thread.pinned}<PinOff size={16} />{:else}<Pin size={16} />{/if}</button>
     {/if}
     {#if thread.archived}
-      <button class="icon" title="Unarchive session" aria-label="Unarchive session"
+      <button class="icon archive" title="Unarchive session" aria-label="Unarchive session"
         onclick={() => onunarchive(thread)}><ArchiveRestore size={16} /></button>
     {:else if canArchive(thread)}
-      <button class="icon" title="Archive session" aria-label="Archive session"
+      <button class="icon archive" title="Archive session" aria-label="Archive session"
         onclick={() => onarchive([thread])}><Archive size={16} /></button>
-    {:else}
-      <span class="slot"></span>
     {/if}
-    <button class="icon" title={thread.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
+    <button class="icon close" title={thread.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
       onclick={() => onclose(thread)}><X size={16} /></button>
   </div>
 {/snippet}
@@ -147,6 +151,7 @@
     aria-controls="thread-results" aria-activedescendant={highlighted && 'thread-' + highlighted.id}
     onfocus={() => focused = true} onblur={() => { focused = false; choice = undefined }}
     oninput={() => choice = undefined} onkeydown={navigate} />
+  <span role="status">{#if q && (matching.length || !hasOther)}{matching.length} {matching.length === 1 ? 'thread' : 'threads'}{/if}</span>
 </div>
 {#if tags.length}
   <div class="tags" role="group" aria-label="Filter by tag">
@@ -161,7 +166,14 @@
     {#each matching as { thread, excerpt } (thread.id)}
       {@render row(thread, true, excerpt)}
     {:else}
-      {#if !hasOther}<p>{threads.length ? 'No matching threads.' : 'Your threads will appear here after you send a message.'}</p>{/if}
+      {#if !hasOther}
+        <div class="ui-empty">
+          <SearchX size={22} />
+          <strong>No matching threads.</strong>
+          {threads.length ? 'Try a project name, a message or a #tag.' : 'Your threads will appear here after you send a message.'}
+          <button class="ui-button" onclick={onimport}><History size={15} />Open a past session…</button>
+        </div>
+      {/if}
     {/each}
   {:else}
     {#if pinned.length}
@@ -171,18 +183,18 @@
     {/if}
     {#if grouped}
       {#each groups as group (group.path)}
-        <h3 title={group.path}>{group.name}</h3>
+        <h3 class="truncate" title={group.path}>{group.name}</h3>
         {#each group.threads as thread (thread.id)}{@render row(thread, false)}{/each}
       {/each}
     {:else}
       {#each others as thread (thread.id)}{@render row(thread)}{/each}
     {/if}
     {#if !current.length}
-      <p>{archived.length ? 'No active threads.' : 'Your threads will appear here after you send a message.'}</p>
+      <p class="ui-empty">{archived.length ? 'No active threads.' : 'Your threads will appear here after you send a message.'}</p>
     {/if}
     <div class="actions">
       {#if settled.length}
-        <button onclick={() => onarchive(settled)}>Archive settled ({settled.length})</button>
+        <button onclick={() => onarchive(settled)}><Archive size={15} />Archive settled ({settled.length})</button>
       {/if}
       {#if projects > 1}
         <button aria-pressed={preferences.groupThreads}
@@ -192,7 +204,7 @@
     </div>
     {#if archived.length}
       <details class="archived-group" bind:this={archiveGroup} open={!current.length}>
-        <summary>Archived ({archived.length})</summary>
+        <summary><ChevronRight size={15} />Archived ({archived.length})</summary>
         {#each archived as thread (thread.id)}{@render row(thread)}{/each}
       </details>
     {/if}
@@ -200,58 +212,44 @@
 </div>
 
 <style>
-  .search { position: sticky; top: -19px; z-index: 1; margin: -10px; padding: 10px; background: #1b1d22; }
+  .search { position: sticky; top: -19px; z-index: 1; margin: -10px; padding: 10px; background: var(--panel); display: flex; align-items: center; }
+  .search span:not(:empty) { margin-left: var(--space-3); color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
   button, summary { scroll-margin-block: 60px 10px; }
-  input { width: 100%; background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
+  input { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); padding: 9px var(--space-3); }
   input::placeholder { color: var(--muted); }
-  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-  .tags button { padding: 1px 9px; font-size: 12px; line-height: 20px; color: var(--muted); background: var(--surface); border: 1px solid var(--edge); border-radius: 999px; }
-  .tags button:hover { color: var(--text); }
-  .tags [aria-pressed="true"] { color: #c7d6ff; background: #293653; border-color: #4a5c87; }
-  .results { margin-top: 14px; }
-  h3 { margin: 14px 0 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-3); }
+  .tags button { padding: 2px 10px; font-size: var(--text-sm); line-height: 20px; color: var(--muted); background: var(--surface); border: 1px solid transparent; border-radius: 999px; overflow-wrap: anywhere; }
+  .tags button:hover { color: var(--text); border-color: var(--edge-strong); }
+  .tags [aria-pressed="true"] { color: var(--text); background: var(--raised); border-color: var(--edge-strong); }
+  .results:not(:empty) { margin-top: var(--space-3); border-top: 1px solid var(--line); padding-top: var(--space-2); }
+  h3 { margin: var(--space-4) 0 var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
   h3:first-child { margin-top: 0; }
-  .row { display: flex; align-items: center; gap: 3px; }
-  /* Holds the archive button's place, so project names stay in one column. */
-  .slot { flex: 0 0 30px; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 30px); align-items: center; gap: 3px; }
+  .archive { grid-column: 3; }
+  .close { grid-column: 4; }
   /* Hover fills extend past the text so icons line up with the dialog title. */
-  .item { width: calc(100% + 20px); min-width: 0; min-height: 40px; margin-left: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
+  .item { min-height: 44px; margin-left: -10px; padding: 10px; border-radius: var(--radius-md); gap: 10px; text-align: left; }
   .item:hover { background: var(--hover); }
   .item[aria-current="true"] { background: var(--selected); }
-  .item.highlighted { background: #29354d; box-shadow: inset 0 0 0 1px var(--accent); }
-  .item.archived .line { color: var(--muted); }
-  .item small { max-width: 36%; margin-left: auto; font-size: 12px; color: var(--muted); }
-  .details { flex: 1; color: var(--muted); font-size: 12px; text-align: left; }
-  .line { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 14px; }
-  .details:has(mark) .line { margin-bottom: 3px; }
-  mark { background: #5b4a1e; color: #fff3d6; border-radius: 2px; }
-  .tag {
-    flex: none;
-    font-size: 11px;
-    line-height: 16px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    color: var(--muted);
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    white-space: nowrap;
-  }
-  .tag.waiting { color: #f6c676; border-color: #5b4929; background: #2a2318; }
-  .tag.problem { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
-  .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
-  .tag.label { max-width: 90px; color: #c7d6ff; background: #222b40; border-color: #394868; }
-  p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  .actions { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; }
-  .actions button { gap: 6px; padding: 6px 0; color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .item.highlighted { background: var(--raised); }
+  .details { flex: 1; min-width: 0; color: var(--muted); font-size: var(--text-sm); line-height: 20px; }
+  .line { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(35%); align-items: center; gap: var(--space-1) var(--space-2); }
+  .headline, .labels { display: flex; align-items: center; gap: var(--space-2); }
+  .headline { color: var(--text); font-size: var(--text-body); font-weight: 500; }
+  .ui-badge { flex: none; }
+  .line small { grid-column: 2; grid-row: 1; font-size: inherit; }
+  .labels { grid-column: 1 / -1; gap: 6px; }
+  .label { padding: 0 7px; line-height: 20px; color: var(--muted); background: var(--hover); border-radius: var(--radius-sm); }
+  .details:has(mark) .line { margin-bottom: var(--space-1); }
+  mark { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); border-radius: 2px; }
+  div.ui-empty { display: grid; justify-items: center; gap: var(--space-1); }
+  strong { margin-top: var(--space-1); color: var(--text); font-size: var(--text-body); font-weight: 550; }
+  .ui-empty button { margin-top: var(--space-3); }
+  .actions { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: var(--space-2); }
+  .actions button { gap: 6px; padding: 6px 0; color: var(--accent); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; }
   .actions button:hover { text-decoration: underline; }
-  .archived-group { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .archived-group summary {
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--muted);
-    padding: 4px 0 8px;
-    list-style: none;
-  }
-  .archived-group summary::before { content: '▸ '; }
-  .archived-group[open] summary::before { content: '▾ '; }
+  .archived-group { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+  summary { display: flex; align-items: center; gap: var(--space-1); cursor: pointer; font-size: var(--text-sm); font-weight: 550; color: var(--muted); padding: 6px 0; }
+  summary:hover { color: var(--text); }
+  details[open] summary :global(svg) { rotate: 90deg; }
 </style>

@@ -275,6 +275,92 @@ test('the composer switches projects without moving an existing thread or losing
   }
 })
 
+test('renaming from the session bar restores keyboard focus and respects blur clicks', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('history:load')
+      ipcMain.handle('history:load', () => ({ resumable: [], threads: [{
+        id: crypto.randomUUID(), title: 'Original', agent: 'codex', project: { name: 'atlas', path: 'atlas' },
+        draft: 'Unsent message', messages: []
+      }] }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => {})
+    })
+    await page.reload()
+    await page.getByRole('button', { name: /^Original · atlas/ }).click()
+    const bar = page.locator('.session-bar')
+    const rename = bar.getByRole('button', { name: 'Rename session' })
+    const name = bar.getByRole('textbox', { name: 'Session name' })
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await rename.click()
+    await expect(name).toBeFocused()
+    await name.fill('  New   name  ')
+    await name.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    await expect(name).toBeFocused()
+    await name.press('Enter')
+    await expect(bar).toContainText('New name')
+    await expect(rename).toBeFocused()
+    await rename.press('Space')
+    await name.fill('Not saved')
+    await name.press('Escape')
+    await expect(rename).toBeFocused()
+    await expect(bar).toContainText('New name')
+    await message.press('F2')
+    await name.press('Escape')
+    await expect(message).toBeFocused()
+    await bar.getByText('New name').dblclick()
+    await name.fill('Saved on blur')
+    await message.click()
+    await expect(bar).toContainText('Saved on blur')
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('Unsent message')
+  } finally {
+    await app.close()
+  }
+})
+
+test('copying project and isolated worktree paths keeps the session in place', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    const parentProject = info.outputPath('source folder', 'atlas')
+    const path = info.outputPath('worktrees', 'atlas', 'a long branch name with spaces')
+    await app.evaluate(({ BrowserWindow, ipcMain }, worktree) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('history:load')
+      ipcMain.handle('history:load', () => ({ resumable: [], threads: [{
+        id: crypto.randomUUID(), title: 'Inspect worktree', agent: 'codex', project: { name: 'atlas', path: worktree.path },
+        worktree, draft: 'Continue later', messages: []
+      }] }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => {})
+      const copied: string[] = []
+      Object.assign(globalThis, { copied })
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', (_, value: string) => {
+        if (copied.length === 2) throw new Error('Clipboard unavailable')
+        copied.push(value)
+      })
+    }, { path, parentProject, branch: 'feature/check-cache-boundaries' })
+    await page.reload()
+    await page.getByRole('button', { name: /^Inspect worktree · atlas/ }).click()
+    const project = page.getByRole('button', { name: 'Copy project path' })
+    const worktree = page.getByRole('button', { name: 'Copy worktree path' })
+    await project.click()
+    await expect(page.getByText('Project path copied')).toBeVisible()
+    await worktree.press('Enter')
+    await expect(page.getByText('Worktree path copied')).toBeVisible()
+    expect(await app.evaluate(() => (globalThis as unknown as { copied: string[] }).copied)).toEqual([parentProject, path])
+    await worktree.click()
+    await expect(page.getByRole('alert')).toContainText('Couldn’t copy worktree path')
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Continue later')
+  } finally {
+    await app.close()
+  }
+})
+
 test('the composer toolbar fits long settings and lines up with the conversation', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

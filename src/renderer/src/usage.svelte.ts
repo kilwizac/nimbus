@@ -178,13 +178,19 @@ export function agentWindows(agent: AgentId, model?: string) {
 }
 
 export function untilReset(time?: number) {
-  if (!time || time <= clock.now) return
+  if (!time || !Number.isFinite(time) || time <= clock.now) return
   const minutes = Math.ceil((time - clock.now) / minute)
   const hours = Math.floor(minutes / 60)
   const days = Math.floor(hours / 24)
   if (days) return days + 'd' + (hours % 24 ? ' ' + hours % 24 + 'h' : '')
   if (hours) return hours + 'h' + (minutes % 60 ? ' ' + minutes % 60 + 'm' : '')
   return minutes + 'm'
+}
+
+export function localReset(time: number) {
+  return new Date(time).toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+  })
 }
 
 export function clockTime(time: number) {

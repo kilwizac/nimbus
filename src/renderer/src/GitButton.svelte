@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { ArrowDown, ArrowUp, CircleCheck, CircleDot, CircleX, GitBranch } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, CircleCheck, CircleX, Clock3, FileDiff, GitBranch } from '@lucide/svelte'
   import type { Repository } from './repository.svelte'
 
   let { repository, busy, open, modifier, onclick }: {
@@ -55,24 +55,36 @@
   <button class={['git-button', { open }]} aria-label={'Git: ' + label} aria-expanded={open} title={label + ` (${modifier}+Shift+G)`} {onclick}>
     <GitBranch size={15} />
     <span class="truncate">{name}</span>
-    {#if status.files.length}<small>{status.files.length} changed</small>{/if}
-    {#if status.ahead}<small><ArrowUp size={12} />{status.ahead}</small>{/if}
-    {#if status.behind}<small><ArrowDown size={12} />{status.behind}</small>{/if}
-    {#if pull?.pull}<small>#{pull.pull.number}</small>{/if}
+    {#if status.files.length || status.ahead || status.behind || pull?.pull}
+      <span class="summary">
+        {#if status.files.length}<small><span class="compact"><FileDiff size={13} /></span>{status.files.length}<span class="full">changed</span></small>{/if}
+        {#if status.ahead}<small><ArrowUp size={12} />{status.ahead}</small>{/if}
+        {#if status.behind}<small><ArrowDown size={12} />{status.behind}</small>{/if}
+        {#if pull?.pull}<small>#{pull.pull.number}</small>{/if}
+      </span>
+    {/if}
     {#if pull?.result === 'passed'}<span class="passed"><CircleCheck size={15} /></span>
     {:else if pull?.result === 'failed'}<span class="failed"><CircleX size={15} /></span>
-    {:else if pull?.result === 'running'}<span class="running"><CircleDot size={15} /></span>{/if}
+    {:else if pull?.result === 'running'}<span class="running"><Clock3 size={15} /></span>{/if}
   </button>
 {/if}
 
 <style>
-  .git-button { flex: 0 1 auto; min-width: 60px; max-width: min(460px, 45%); height: 32px; gap: 9px; padding: 0 9px; border-radius: 8px; font-size: 13px; color: #c3c8cf; }
+  .git-button { flex: 0 1 auto; min-width: 80px; max-width: min(440px, 45%); height: 32px; gap: var(--space-2); padding: 0 10px; border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--muted); }
   .git-button:hover { background: var(--hover); }
-  .open, .open:hover { color: var(--text); background: #32353b; }
-  .git-button > :global(svg) { color: var(--muted); }
-  small { display: flex; align-items: center; gap: 2px; flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .open, .open:hover { color: var(--text); background: var(--hover); }
+  .truncate { flex: 1 2 auto; min-width: 4ch; color: var(--text); font-weight: 500; }
+  .summary { display: flex; flex-wrap: wrap; column-gap: inherit; align-content: start; height: 18px; min-width: min-content; overflow: hidden; }
+  small { display: flex; align-items: center; gap: 2px; flex: none; height: 18px; font-size: inherit; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .compact { display: none; }
+  .full { margin-left: 1px; }
   .passed, .failed, .running { display: flex; flex: none; }
-  .passed { color: #7fd1a5; }
-  .failed { color: #f08d95; }
-  .running { color: #f6c676; }
+  .passed { color: var(--success); }
+  .failed { color: var(--danger); }
+  .running { color: var(--warning); }
+  @media (max-width: 1000px) {
+    .git-button { gap: 6px; padding-inline: var(--space-2); }
+    .compact { display: flex; }
+    .full { display: none; }
+  }
 </style>

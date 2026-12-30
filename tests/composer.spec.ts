@@ -205,6 +205,42 @@ test('bundled copies are not read for limits, and an early check is not lost', a
   }
 })
 
+test('the picker distinguishes the active choice from keyboard focus and shows the applicable keys', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await open(page, app, ['codex'], false)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('session:configure')
+      ipcMain.handle('session:configure', () => ({
+        model: { current: 'second', options: [{ value: 'first', name: 'First' }, { value: 'second', name: 'Second' }] }
+      }))
+    })
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Keep this draft')
+    await page.getByRole('button', { name: /Codex model/ }).press('Enter')
+    const picker = page.getByRole('group', { name: 'Available models' })
+    const active = picker.getByRole('button', { pressed: true })
+    await expect(active).toHaveText('Second')
+    await expect(active).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(picker.getByRole('button', { name: 'First' })).toBeFocused()
+    await expect(active).toHaveText('Second')
+    await page.keyboard.press('Escape')
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('Keep this draft')
+    await message.fill('/di')
+    const keys = page.getByRole('group', { name: 'Slash commands' }).locator('kbd:visible')
+    await expect(keys).toHaveText(['↓', 'Tab', 'Esc'])
+    await message.press('ArrowDown')
+    await expect(keys).toHaveText(['↓', 'Enter', 'Esc'])
+    await page.keyboard.press('Escape')
+    await expect(message).toHaveValue('/di')
+  } finally {
+    await app.close()
+  }
+})
+
 test('composer controls share one inset, height and center line', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

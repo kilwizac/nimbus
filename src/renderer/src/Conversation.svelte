@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ArrowDown, Check, ChevronDown, CircleAlert, Copy, FileDiff, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
+  import { ArrowDown, Check, ChevronDown, CircleAlert, Copy, FileDiff, GitBranch, Lightbulb, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Attachments from './Attachments.svelte'
@@ -43,6 +43,10 @@
   export function find() {
     if (finding) findBar?.focus()
     finding = true
+  }
+
+  export function followReply() {
+    jumpToLatest?.()
   }
 
   let editing = $state<{ id: string; text: string }>()
@@ -135,7 +139,10 @@
     }
     function onclick(event: MouseEvent) {
       // Keep the row under the pointer when it opens. Following would scroll it away.
-      if (event.target instanceof Element && event.target.closest('summary')) follow = false
+      if (event.target instanceof Element && event.target.closest('summary')) {
+        follow = false
+        updateJump()
+      }
     }
     function resize() {
       // Hidden behind the changes, it has no size and is at no particular place.
@@ -194,8 +201,8 @@
               {@attach node => { node.focus(); node.setSelectionRange(node.value.length, node.value.length) }}></textarea>
             <div class="edit-actions">
               <small>Replaces this message and everything after it. File changes stay.</small>
-              <button type="button" onclick={() => editing = undefined}>Cancel</button>
-              <button type="button" class="resend" disabled={!editing.text.trim() || thread.busy} onclick={resend}>Resend</button>
+              <button type="button" class="ui-button" onclick={() => editing = undefined}>Cancel</button>
+              <button type="button" class="ui-button primary" disabled={!editing.text.trim() || thread.busy} onclick={resend}>Resend</button>
             </div>
           </div>
         {:else if message.text}
@@ -225,7 +232,7 @@
         <div class={['notice turn', { undone: turn.undone }]} role="group" aria-label="File changes">
           <FileDiff size={15} />
           <span>{turn.files} {turn.files === 1 ? 'file' : 'files'} changed {#if turn.added || !turn.removed}<ins>+{turn.added}</ins>{/if} {#if turn.removed}<del>−{turn.removed}</del>{/if}</span>
-          {#if turn.undone}<small>Undone</small>{/if}
+          {#if turn.undone}<small class="ui-badge">Undone</small>{/if}
           <!-- A discarded worktree took its files with it. -->
           {#if turn.project === thread.project.path}
             <button type="button" onclick={() => onreview(turn.id)}>Review</button>
@@ -240,7 +247,7 @@
             <AgentIcon agent={speaker} size={19} />
             <span>{agents[speaker].name}</span>
             {#if message.contextMode === 'cold-read'}
-              <span class="pill">{contextModes['cold-read'].label}</span>
+              <span class="pill ui-badge" data-tone="accent">{contextModes['cold-read'].label}</span>
               {#if onpromote && !thread.busy && !message.promoted}
                 <button class="promote" type="button" onclick={() => onpromote(speaker, message.id)}>
                   Let it make changes
@@ -268,10 +275,11 @@
         <details open={message.expanded}>
           <summary onclick={event => toggle(event, message)}>
             {#if multiAgent && message.agent}<AgentIcon agent={message.agent} size={13} />{/if}
+            <Lightbulb size={15} />
             <span>Reasoning</span>
             <ChevronDown size={15} />
           </summary>
-          {#if message.expanded}<Markdown text={message.text} />{/if}
+          {#if message.expanded}<div class="thought"><Markdown text={message.text} /></div>{/if}
         </details>
       {:else if message.plan}
         <section aria-label="Plan">
@@ -293,7 +301,7 @@
             {#each message.plan.entries as entry (entry)}
               <div class="step">
                 <span>{entry.content}</span>
-                <small>{entry.status.replaceAll('_', ' ')}</small>
+                <small data-status={entry.status}>{entry.status.replaceAll('_', ' ')}</small>
               </div>
             {/each}
           {/if}
@@ -310,7 +318,9 @@
             <span>{message.text}</span>
             {#if tool.status && tool.status !== 'completed'}
               <!-- Claude leaves a command pending while it runs. -->
-              <small>{(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}</small>
+              <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
+                {(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}
+              </small>
             {/if}
           </span>
         {/snippet}
@@ -352,7 +362,7 @@
       {/if}
     {/each}
     {#if thread.busy && !thread.reviews?.length}
-      <div class="notice">
+      <div class="notice activity">
         <LoaderCircle class="spin" size={15} />
         {#if thread.stopping}
           Stopping {agents[thread.agent].name}…
@@ -365,7 +375,7 @@
   </div>
 </div>
 {#if jumpToLatest && !hidden && !finding}
-  <button class="jump" type="button" onclick={jumpToLatest}><ArrowDown size={15} />Jump to latest</button>
+  <button class="jump ui-popover" type="button" onclick={jumpToLatest}><ArrowDown size={15} />Jump to latest</button>
 {/if}
 
 <style>
@@ -374,27 +384,34 @@
   .jump {
     position: absolute;
     position-anchor: --conversation;
-    top: calc(anchor(bottom) + 4px);
+    top: calc(anchor(bottom) + 2px);
     left: anchor(center);
     translate: -50%;
-    gap: 6px;
-    padding: 4px 12px;
-    font-size: 13px;
-    line-height: 16px;
-    background: var(--surface);
-    border: 1px solid var(--edge);
+    gap: var(--space-2);
+    padding: 5px var(--space-3);
+    font-size: var(--text-sm);
+    font-weight: 550;
+    line-height: 17px;
     border-radius: 999px;
-    box-shadow: 0 2px 8px #0005;
   }
-  .jump:hover { background: var(--selected); border-color: #50545d; }
-  .messages { width: var(--content); margin: auto; padding: 28px 0 4px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .jump :global(svg) { color: var(--accent); }
+  .jump:hover { background: var(--selected); border-color: var(--edge-strong); }
+  .messages {
+    --row-gap: clamp(16px, var(--thread-size), 20px);
+    width: var(--content);
+    margin: auto;
+    padding: var(--space-6) 0 var(--space-1);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--row-gap);
+  }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: var(--thread-size, 15px); line-height: 1.65; }
   .prompt { display: flex; align-items: center; justify-content: end; gap: 6px; }
-  .prompt .icon { opacity: 0; transition: opacity 120ms; }
+  .prompt .icon { opacity: 0; transition: opacity var(--fast); }
   .prompt:hover .icon, .prompt .icon:focus-visible { opacity: 1; }
-  .user { max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
-  .edit { padding: 12px 12px 10px 16px; background: var(--selected); border: 1px solid var(--accent); border-radius: 14px; }
+  .user { max-width: 88%; background: var(--selected); padding: .6em 1em; border-radius: var(--radius-xl); }
+  .edit { padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius-lg); }
   .edit textarea {
     display: block;
     width: 100%;
@@ -412,61 +429,47 @@
   }
   .edit-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   .edit-actions small { margin: 0 auto 0 0; white-space: normal; color: var(--muted); }
-  .edit-actions button { padding: 5px 11px; font-size: 13px; border-radius: 7px; }
-  .edit-actions button:hover:enabled { background: #ffffff14; }
-  .edit-actions .resend { font-weight: 500; color: #162138; background: #b7caff; }
-  .edit-actions .resend:hover:enabled { background: #cbd9ff; }
-  .edit-actions .resend:disabled { opacity: .45; cursor: default; }
-  .reference { background: #a6bcff1f; border-radius: 4px; }
+  .reference { background: var(--pressed); color: var(--text); border-radius: var(--radius-sm); }
   .attachments { justify-self: end; display: grid; gap: 6px; max-width: 88%; }
   .attachments > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
   .attachments > div:empty { display: none; }
-  .attachments + .prompt, .attachments + .edit { margin-top: -10px; }
-  .author, .notice { display: flex; align-items: center; gap: 10px; }
-  .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; flex-wrap: nowrap; min-width: 0; }
-  .pill {
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 18px;
-    padding: 0 7px;
-    border-radius: 999px;
-    color: #c7d6ff;
-    background: #293653;
-    border: 1px solid #4a5c87;
-    white-space: nowrap;
-  }
+  .attachments + .prompt, .attachments + .edit { margin-top: calc(var(--space-2) - var(--row-gap)); }
+  .author, .notice { display: flex; align-items: center; gap: var(--space-2); }
+  .author { font-size: var(--activity-size); font-weight: 600; line-height: 1.45; margin-bottom: var(--space-3); min-width: 0; }
+  .pill { white-space: nowrap; }
   .promote {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 450;
     color: var(--accent);
     white-space: nowrap;
     padding: 1px 6px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
-  .promote:hover { background: #ffffff0f; text-decoration: underline; }
+  .promote:hover { background: var(--hover); text-decoration: underline; }
   .copy, .branch {
     margin-left: auto;
     gap: 5px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 400;
     color: var(--muted);
     padding: 1px 7px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     white-space: nowrap;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 120ms, color 120ms, background 120ms;
+    transition: opacity var(--fast), color var(--fast), background-color var(--fast);
   }
   .copy { height: 24px; margin-block: -2px; }
   .author small + .copy, .copy + .branch { margin-left: -6px; }
-  .author small { font-weight: 400; }
+  .author small { font-weight: 450; }
+  .author small:not(.failure) { color: var(--success); }
   @container (max-width: 680px) {
     .author:has(.pill) { position: relative; gap: 6px; }
     .pill ~ small { position: absolute; right: 0; bottom: 100%; line-height: 16px; }
     .author .pill ~ .copy { margin-left: auto; }
     .pill ~ .branch span { display: none; }
   }
-  .copy:hover, .branch:hover { color: var(--text); background: #ffffff10; }
+  .copy:hover, .branch:hover { color: var(--text); background: var(--hover); }
   .response:is(:hover, :focus-within) :is(.copy, .branch),
   section:hover .branch,
   section:focus-within .branch,
@@ -476,38 +479,41 @@
     pointer-events: auto;
   }
   /* Steps read as one quiet list. Only plans and replies stand apart. */
-  .messages > :is(.tool-wrap, .notice, details) + :is(.tool-wrap, .notice, details) { margin-top: -10px; }
+  .messages > :is(.tool-wrap, .notice, details) + :is(.tool-wrap, .notice, details) { margin-top: calc(2px - var(--row-gap)); }
   .tool-wrap { position: relative; }
   .branch.overlay {
     position: absolute;
-    top: 0;
+    top: 3px;
     right: 26px;
-    background: #17191d;
+    background: var(--surface);
     border: 1px solid var(--edge);
   }
   .plan-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .plan-title { display: flex; align-items: center; gap: 8px; }
-  .notice { color: var(--muted); font-size: var(--activity-size, 13px); line-height: 1.4; }
-  .failure { color: #ffacac; }
-  .turn { gap: 10px; }
+  .notice, summary { min-height: 28px; color: var(--muted); font-size: var(--activity-size, var(--text-sm)); line-height: 1.45; }
+  .failure { color: var(--danger); }
+  .activity { color: var(--text); }
+  .turn { flex-wrap: wrap; }
   .turn ins, .turn del { text-decoration: none; font-variant-numeric: tabular-nums; }
-  .turn ins { margin-left: 4px; color: #7fd1a5; }
-  .turn del { color: #f08d95; }
+  .turn ins { margin-left: var(--space-1); color: var(--success); }
+  .turn del { color: var(--danger); }
   .undone > span { opacity: .6; text-decoration: line-through; }
   .turn small { margin: 0; }
-  .turn button { color: var(--accent); }
-  .turn button:hover:enabled { text-decoration: underline; }
+  .turn button { color: var(--accent); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-weight: 500; }
+  .turn button:hover:enabled { background: var(--hover); }
   .turn button:disabled { opacity: .45; cursor: default; }
-  .time { margin-left: -5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .latest {
     margin: 0;
-    padding: 6px 0 4px 25px;
+    padding: var(--space-1) 0 var(--space-1) var(--space-4);
+    border-left: 1px solid var(--edge);
+    margin-left: 7px;
     overflow: hidden;
     color: var(--muted);
-    font: var(--activity-size, 12px)/1.55 'Cascadia Code', Consolas, monospace;
+    font: var(--activity-size, var(--text-sm))/1.55 var(--font-mono);
     text-overflow: ellipsis;
   }
-  small { margin-left: auto; font-size: 12px; white-space: nowrap; }
+  small { margin-left: auto; font-size: var(--text-sm); white-space: nowrap; }
   .divider { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-block: 4px; }
   .divider-line {
     display: flex;
@@ -515,7 +521,7 @@
     gap: 8px;
     width: 100%;
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 16px;
   }
   .divider-line::before,
@@ -529,34 +535,39 @@
   .context-detail summary {
     justify-content: center;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--muted);
   }
-  .context-detail summary > :global(svg) { margin-left: 0; }
+  .context-detail summary > :global(svg:last-child) { margin-left: 0; }
   .context-detail[open] summary { margin-bottom: 6px; }
   .context-detail pre {
     margin: 0;
     padding: 10px 12px;
-    background: #16181c;
+    background: var(--panel);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     color: var(--muted);
-    font: var(--activity-size, 12px)/1.55 'Cascadia Code', Consolas, monospace;
+    font: var(--activity-size, var(--text-sm))/1.55 var(--font-mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 220px;
     overflow-y: auto;
   }
-  section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
-  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: var(--activity-size, 13px); line-height: 1.4; }
+  section { padding: var(--space-3) var(--space-4); background: var(--panel); border-radius: var(--radius-lg); font-size: var(--activity-size); }
+  summary { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; border-radius: var(--radius-sm); }
   summary:hover, summary:hover .notice:not(.failure) { color: var(--text); }
-  .tool-wrap summary:hover { background: var(--hover); border-radius: 4px; }
+  summary:hover { background: var(--hover); }
   summary .notice { flex: 1; min-width: 0; }
-  summary > :global(svg) { margin-left: auto; }
-  details[open] > summary > :global(svg) { transform: rotate(180deg); }
-  details[open] summary { margin-bottom: 10px; }
+  summary > :global(svg:last-child) { margin-left: auto; }
+  details[open] > summary > :global(svg:last-child) { transform: rotate(180deg); }
+  details[open] summary { margin-bottom: var(--space-2); }
+  .thought { border-left: 2px solid var(--edge); padding-left: var(--space-4); margin: var(--space-2) 0 var(--space-3) 7px; color: var(--muted); }
   strong { display: block; }
   .output { overflow: auto; max-height: 50dvh; }
-  .step { display: flex; align-items: baseline; gap: 12px; overflow-wrap: anywhere; line-height: 1.6; }
+  .tool-wrap:has(details[open]) { padding-bottom: var(--space-2); }
+  .step { display: flex; align-items: baseline; gap: var(--space-3); overflow-wrap: anywhere; line-height: 1.6; padding-block: var(--space-1); }
+  .step + .step { border-top: 1px solid var(--line); }
   .step small { color: var(--muted); }
+  .step small[data-status="completed"] { color: var(--success); }
+  .step small[data-status="in_progress"] { color: var(--accent); }
 </style>

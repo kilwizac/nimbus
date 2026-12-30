@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X } from '@lucide/svelte'
+  import { Plus, X } from '@lucide/svelte'
   import { parseTags, type Thread } from './workspace'
 
   let { thread, known }: { thread: Thread; known: string[] } = $props()
@@ -33,34 +33,34 @@
     {/each}
   </ul>
 {:else}
-  <p>Tags help you find this thread later. Search for one with # in Threads.</p>
+  <p class="ui-empty">Tags help you find this thread later. Search for one with # in Threads.</p>
 {/if}
 {#if suggestions.length}
   <div class="suggestions" role="group" aria-label="Your other tags">
-    {#each suggestions as tag (tag)}<button onclick={() => add(tag)}>{tag}</button>{/each}
+    {#each suggestions as tag (tag)}<button onclick={() => add(tag)}><Plus size={14} />{tag}</button>{/each}
   </div>
 {/if}
 
 <style>
-  input { width: 100%; background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
+  input { width: 100%; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); padding: 9px var(--space-3); }
   input::placeholder { color: var(--muted); }
-  ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+  ul, .suggestions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
   li, .suggestions button {
     display: flex;
     align-items: center;
     gap: 4px;
     padding: 2px 5px 2px 10px;
-    font-size: 12.5px;
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
     line-height: 20px;
-    color: #c7d6ff;
-    background: #293653;
-    border: 1px solid #4a5c87;
+    color: var(--text);
+    background: var(--selected);
+    border: 1px solid transparent;
     border-radius: 999px;
   }
-  li button { padding: 3px; border-radius: 50%; }
-  li button:hover { background: #ffffff1f; }
-  p { margin-top: 14px; color: var(--muted); font-size: 13px; line-height: 1.6; }
-  .suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  li button { padding: 5px; border-radius: 50%; }
+  li button:hover { background: var(--pressed); color: var(--text); }
+  .suggestions { padding-top: var(--space-4); border-top: 1px solid var(--line); }
   .suggestions button { padding-inline: 10px; color: var(--muted); background: var(--surface); border-color: var(--edge); }
-  .suggestions button:hover { color: var(--text); }
+  .suggestions button:hover { color: var(--text); border-color: var(--edge-strong); }
 </style>

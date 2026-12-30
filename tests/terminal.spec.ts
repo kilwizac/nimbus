@@ -3,6 +3,41 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { Nimbus } from '../src/shared/bridge'
 
+test('a delayed terminal launch keeps its screen sized and offers recovery on failure', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const missing = { source: null, reason: 'missing-cli' }
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: true, version: '0.1.0', scale: 100,
+        launchers: { codex: missing, claude: { source: 'installed' }, antigravity: missing }
+      }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => ({}))
+      ipcMain.removeHandler('terminal:open')
+      ipcMain.handle('terminal:open', () => new Promise((_, reject) => {
+        Object.assign(globalThis, { failLaunch: () => reject(new Error('Claude Code could not start.')) })
+      }))
+    })
+    await page.reload()
+    await page.getByRole('button', { name: 'Open terminal', exact: true }).click()
+    const terminal = page.getByRole('region', { name: 'Claude Code terminal' })
+    await expect(terminal.getByRole('status')).toContainText('Opening Claude Code…')
+    await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused()
+    await expect(terminal.locator('.xterm-screen')).toBeVisible()
+    await app.evaluate(() => (globalThis as unknown as { failLaunch: () => void }).failLaunch())
+    await expect(terminal.getByRole('status')).toContainText('Claude Code could not start.')
+    await terminal.getByRole('button', { name: 'New session' }).press('Enter')
+    await expect(terminal).toBeHidden()
+    await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible()
+  } finally {
+    await app.close()
+  }
+})
+
 test('Claude Code terminal only runs in opened projects, without a trust prompt, and keeps a private, interactive session', async ({}, info) => {
   const project = info.outputPath('terminal project')
   mkdirSync(project, { recursive: true })

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { Columns2, LoaderCircle, RefreshCw, Rows2, X } from '@lucide/svelte'
+  import { ChevronDown, ChevronUp, Columns2, LoaderCircle, RefreshCw, Rows2, X } from '@lucide/svelte'
   import type { AgentId, Changes } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import { countFiles, partsOf, type Note } from './changes'
@@ -28,6 +28,7 @@
   let rejected = $state<{ id: string; path: string }>()
   let menu = $state<HTMLDivElement>()
   const diffs: Record<string, DiffFile | undefined> = Object.create(null)
+  let currentPath: string | undefined
   let requests = 0
 
   let ready = $derived(changes?.state === 'ready' ? changes : undefined)
@@ -115,6 +116,20 @@
     select.value = ''
   }
 
+  function unreviewed(step: 1 | -1) {
+    let index = files.findIndex(file => file.path === currentPath)
+    if (index < 0 && step === -1) index = 0
+    for (let i = 0; i < files.length; i++) {
+      index = (index + step + files.length) % files.length
+      const file = files[index]
+      if (!done.has(file)) {
+        currentPath = file.path
+        diffs[file.path]?.reveal()
+        return
+      }
+    }
+  }
+
   async function reviewWith(agent: AgentId) {
     menu?.hidePopover()
     if (ready && await startReview(thread, agent, ready)) onreviewed(agent)
@@ -133,7 +148,7 @@
 
 <div class={['changes', { isolated }]} role="region" aria-label="Changes">
   <div class="toolbar">
-    <select aria-label="Show changes from" value={turn ?? ''} onchange={event => turn = event.currentTarget.value || undefined}>
+    <select aria-label="Show changes from" value={turn ?? ''} onchange={event => { currentPath = undefined; turn = event.currentTarget.value || undefined }}>
       <option value="">All changes</option>
       {#each turns.toReversed() as item (item.id)}
         <option value={item.id}>{(item.undone ? 'Undone: ' : '') + (item.label || 'Message with attachments')}</option>
@@ -154,7 +169,13 @@
         {/if}
         {#if added || !removed}<ins>+{added.toLocaleString()}</ins>{/if}
         {#if removed}<del>−{removed.toLocaleString()}</del>{/if}
-        {#if done.size}<span>· {done.size === files.length ? 'all' : done.size} accepted</span>{/if}
+        {#if done.size}<span class="accepted">{done.size === files.length ? 'All' : done.size} accepted</span>{/if}
+        {#if files.length > 1}
+          <span class="navigate">
+            <button type="button" class="icon" disabled={done.size === files.length} aria-label="Previous unreviewed file" title="Previous unreviewed file" onclick={() => unreviewed(-1)}><ChevronUp size={17} /></button>
+            <button type="button" class="icon" disabled={done.size === files.length} aria-label="Next unreviewed file" title="Next unreviewed file" onclick={() => unreviewed(1)}><ChevronDown size={17} /></button>
+          </span>
+        {/if}
       </span>
     {/if}
     <div class="buttons">
@@ -171,7 +192,7 @@
           onclick={() => { if (reviewers.length === 1) void reviewWith(reviewers[0]) }}>
           {reviewers.length === 1 ? 'Review with ' + agents[reviewers[0]].name : 'Review with…'}
         </button>
-        <div id="review-menu" class="menu" popover="auto" role="group" aria-label="Review with" bind:this={menu}>
+        <div id="review-menu" class="menu ui-popover" popover="auto" role="group" aria-label="Review with" bind:this={menu}>
           {#each reviewers as agent (agent)}
             <button type="button" onclick={() => reviewWith(agent)}><AgentIcon {agent} size={15} />{agents[agent].name}
               {#if agent === thread.agent}<small>New session</small>{/if}</button>
@@ -195,15 +216,16 @@
       {#if review}
         <div class="review" role="group" aria-label={'Review by ' + agents[review.agent].name}>
           {#if review.running}
-            <LoaderCircle class="spin" size={14} />
-            <span>{agents[review.agent].name} is reviewing these changes… {duration(Math.max(0, now - review.at))}</span>
-            <button type="button" class="act" onclick={() => stopReview(thread)}>Stop</button>
+            <LoaderCircle class="spin" size={16} />
+            <p>{agents[review.agent].name} is reviewing these changes…</p>
+            <span class="duration">{duration(Math.max(0, now - review.at))}</span>
+            <button type="button" class="act stop" onclick={() => stopReview(thread)}>Stop</button>
           {:else}
-            <AgentIcon agent={review.agent} size={14} />
-            <div>
-              {#if review.error}<p class="problem">{review.error}</p>
+            <AgentIcon agent={review.agent} size={17} />
+            <div aria-live="polite">
+              {#if review.error}<p class="problem" role="alert">{review.error}</p>
               {:else}
-                <p><strong>{review.findings.length ? review.findings.length + (review.findings.length === 1 ? ' finding' : ' findings') : 'No open findings'}</strong>{review.summary ? ' · ' + review.summary : ''}</p>
+                <p><strong class="ui-badge" data-tone={review.findings.length ? 'warning' : 'success'}>{review.findings.length ? review.findings.length + (review.findings.length === 1 ? ' finding' : ' findings') : 'No open findings'}</strong>{review.summary ? ' · ' + review.summary : ''}</p>
               {/if}
             </div>
             <button type="button" class="icon" aria-label="Close review" title="Close review" onclick={() => thread.codeReview = undefined}><X size={14} /></button>
@@ -213,19 +235,19 @@
     </div>
   {/if}
 
-  <div class="list">
+  <div class="list" onfocusin={event => { if (event.target instanceof Element) currentPath = event.target.closest<HTMLElement>('[data-path]')?.dataset.path }}>
     {#if elsewhere.length}
       <section aria-label="In other files">
         {#each elsewhere as note ((note.comment ?? note.finding).id)}<LineNote {note} {thread} where="file" />{/each}
       </section>
     {/if}
     {#if changes?.state === 'none'}
-      <div class="nothing">
+      <div class="nothing ui-empty">
         <h2>This folder isn’t in a Git repository</h2>
         <p>Nimbus uses Git to keep track of what each turn changes. Run <code>git init</code> here, and changes from your next message will show up.</p>
       </div>
     {:else if ready && !files.length}
-      <div class="nothing">
+      <div class="nothing ui-empty">
         <h2>{shown ? 'Nothing to show for this turn' : 'No changes'}</h2>
         <p>{thread.busy ? 'The agent hasn’t changed any files yet.' : 'When an agent edits files in this thread, the changes show up here.'}</p>
       </div>
@@ -254,16 +276,18 @@
   select {
     min-width: 0;
     max-width: 260px;
-    height: 28px;
+    height: 32px;
     padding: 0 6px;
-    font-size: 13px;
+    font-size: var(--text-sm);
     background: var(--surface);
     border: 1px solid var(--edge);
-    border-radius: 7px;
+    border-radius: var(--radius-md);
     text-overflow: ellipsis;
   }
   .toolbar > select { flex: 1 1 110px; }
-  .counts { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .counts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--text-sm); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .accepted { margin-left: var(--space-1); color: var(--success); }
+  .navigate { display: flex; margin-left: var(--space-1); }
   .jump, .jump::picker(select) { appearance: base-select; }
   .jump { field-sizing: content; align-items: center; padding: 0 4px; gap: 4px; font: inherit; background: none; border-color: transparent; }
   .jump:hover, .jump:open { color: var(--text); background: var(--hover); }
@@ -276,14 +300,15 @@
   .jump option::checkmark { display: none; }
   .jump option:not([hidden]) { min-height: 28px; padding: 4px 8px; border-radius: 6px; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
   .jump option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  ins, del { text-decoration: none; }
-  ins { color: #7fd1a5; }
-  del { color: #f08d95; }
-  .buttons { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 2px; margin-left: auto; }
-  .act { flex: none; height: 28px; padding: 0 9px; border-radius: 7px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-  .act:hover:enabled { color: var(--text); background: #ffffff0f; }
+  ins, del { text-decoration: none; font-weight: 550; }
+  ins { color: var(--success); }
+  del { color: var(--danger); }
+  .buttons { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); margin-left: auto; }
+  .act { color: var(--muted); flex: none; height: 30px; padding: 0 9px; border-radius: var(--radius-md); font-size: var(--text-sm); white-space: nowrap; }
+  .act:hover:enabled { background: var(--hover); color: var(--text); }
+  .stop { color: var(--danger); }
   .act:disabled, .icon:disabled { opacity: .45; cursor: default; }
-  .icon[aria-pressed="true"] { color: var(--accent); }
+  .icon[aria-pressed="true"] { color: var(--text); background: var(--selected); }
   .reviewer { anchor-name: --review-menu; }
   .menu {
     inset: auto;
@@ -294,34 +319,32 @@
     min-width: 190px;
     margin: 6px 0;
     padding: 4px;
-    font-size: 13px;
+    font-size: var(--text-sm);
+  }
+  .jump::picker(select) {
     color: var(--text);
-    background: #1c1f26;
+    background: var(--surface);
     border: 1px solid var(--edge);
-    border-radius: 10px;
-    box-shadow: 0 8px 24px #0005;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-popover);
   }
   .menu button { width: 100%; min-height: 32px; gap: 10px; padding: 4px 8px; border-radius: 6px; }
-  .menu button:hover, .jump option:hover { background: #ffffff14; }
-  .menu small { margin-left: auto; font-size: 12px; color: var(--muted); }
-  .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 0 18px 16px; scrollbar-gutter: stable; }
+  .menu button:hover, .jump option:hover { background: var(--hover); }
+  .menu small { margin-left: auto; font-size: var(--text-sm); color: var(--muted); }
+  .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: 0 18px 16px; scrollbar-gutter: stable; }
   .list > :global(*) { flex: none; }
   .list:focus-within > :global(:not(:focus-within)) { overflow-anchor: none; }
-  p { font-size: 13px; line-height: 1.5; }
-  .problem { color: #ffacac; overflow-wrap: anywhere; user-select: text; }
+  p { font-size: var(--text-sm); line-height: 1.5; }
+  .problem { color: var(--danger); overflow-wrap: anywhere; user-select: text; }
   .strip { color: var(--muted); overflow-wrap: anywhere; }
   .strip button { display: inline; color: var(--accent); }
   .strip button:hover:enabled { text-decoration: underline; }
-  .review { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; font-size: 13px; background: #191b20; border: 1px solid var(--line); border-radius: 10px; }
-  .review > div { flex: 1; min-width: 0; display: grid; gap: 4px; user-select: text; overflow-wrap: anywhere; color: #c3c8cf; }
-  .review:has(> div) { align-items: flex-start; }
-  .review:has(> div) > :global(svg) { margin-top: 3px; }
-  .review strong { font-weight: 550; color: var(--text); }
-  .review span { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .review { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
+  .review > div, .review > p { flex: 1; min-width: 0; user-select: text; overflow-wrap: anywhere; }
+  .duration { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   section { margin: -6px -12px 0; }
-  .nothing { max-width: 420px; margin: auto; padding: 32px 0; text-align: center; color: var(--muted); }
-  .nothing h2 { margin-bottom: 6px; font-size: 15px; font-weight: 550; color: var(--text); }
-  code { font: 12px 'Cascadia Code', Consolas, monospace; color: var(--text); }
-  .about { color: #7d838d; }
-  .about p { font-size: 12px; }
+  .nothing { max-width: 420px; margin: auto; }
+  .nothing h2 { margin-bottom: 6px; font-size: var(--text-heading); font-weight: 550; color: var(--text); }
+  code { color: var(--text); }
+  .about { color: var(--muted); overflow-wrap: anywhere; }
 </style>

@@ -51,6 +51,14 @@ test('an update waits for the user, who can restart from the title bar or settin
     await message.fill('Unsent message')
     await restart.click()
     await expect(confirm).toContainText('stops running agents')
+    const defer = confirm.getByRole('button', { name: 'Keep working' })
+    await expect(defer).toBeFocused()
+    await defer.press('Enter')
+    await expect(confirm).toBeHidden()
+    await expect(restart).toBeFocused()
+    await expect(message).toHaveValue('Unsent message')
+    await restart.press('Enter')
+    await expect(defer).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(confirm).toBeHidden()
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -71,6 +79,59 @@ test('an update waits for the user, who can restart from the title bar or settin
     // Nothing is open now, so there's nothing to ask about.
     await restart.click()
     await expect.poll(calls).toEqual(['check', 'install', 'install'])
+  } finally {
+    await app.close()
+  }
+})
+
+test('a narrow window fits Git and update controls and dismisses the update before stopping a turn', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const installed = { source: 'installed' }
+      const project = { name: 'atlas-platform-observability-and-instrumentation', path: 'atlas' }
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [project], platform: process.platform, scale: 100, update: { state: 'ready', version: '0.2.0' },
+        launchers: { codex: installed, claude: installed, antigravity: installed }
+      }))
+      ipcMain.removeHandler('git:status')
+      ipcMain.handle('git:status', () => ({
+        state: 'ready', branch: 'feature/cache-invalidation-on-account-transfers', ahead: 2, behind: 3,
+        remote: 'origin', files: [{ path: 'src/cache.ts', unstaged: 'modified' }]
+      }))
+      ipcMain.removeHandler('git:fetch')
+      ipcMain.handle('git:fetch', () => {})
+      ipcMain.removeHandler('pull:status')
+      ipcMain.handle('pull:status', () => ({ state: 'ready', pull: { number: 1234 }, result: 'running' }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => ({}))
+      ipcMain.removeHandler('session:prompt')
+      ipcMain.handle('session:prompt', () => new Promise<void>(resolve => {
+        ipcMain.removeHandler('session:cancel')
+        ipcMain.handle('session:cancel', () => resolve())
+      }))
+    })
+    await page.reload()
+    const git = page.getByRole('button', { name: /^Git: feature/ })
+    await expect(git).toHaveAccessibleName(/2 to push, 3 to pull, pull request #1234, checks running/)
+    await expect(git).toBeInViewport({ ratio: 1 })
+    await expect(git.locator('.running')).toBeInViewport({ ratio: 1 })
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Check the invalidation rules')
+    await message.press('Enter')
+    const stop = page.getByRole('button', { name: 'Stop', exact: true })
+    await expect(stop).toBeVisible()
+    await page.getByRole('button', { name: 'Restart to update' }).click()
+    const confirm = page.getByRole('dialog', { name: 'Restart to update' })
+    await expect(confirm).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(confirm).toBeHidden()
+    await expect(stop).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(stop).toBeHidden()
   } finally {
     await app.close()
   }

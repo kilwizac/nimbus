@@ -3,6 +3,30 @@
   import { Marked, type Token } from 'marked'
   import { untrack } from 'svelte'
 
+  export function blockCopy(kind: 'code' | 'output', read: () => string) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'block-copy'
+    const label = `Copy ${kind}`
+    button.ariaLabel = button.title = button.textContent = label
+    let timer: ReturnType<typeof setTimeout>
+    button.onclick = async () => {
+      const result = document.createElement('span')
+      result.role = 'status'
+      try {
+        await window.nimbus.copyText(read())
+        result.textContent = 'Copied'
+      } catch {
+        result.textContent = 'Copy failed'
+        result.className = 'failed'
+      }
+      button.replaceChildren(result)
+      clearTimeout(timer)
+      timer = setTimeout(() => button.textContent = label, 2000)
+    }
+    return button
+  }
+
   function literal({ raw }: { raw: string }) {
     return raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   }
@@ -21,17 +45,22 @@
       ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true
     })
     if (!clean) throw new Error('Could not draw this reply.')
+    for (const pre of clean.querySelectorAll('pre')) {
+      const block = document.createElement('figure')
+      pre.replaceWith(block)
+      block.append(pre, blockCopy('code', () => pre.textContent))
+    }
     return clean
   }
 
   // Changes only what differs, which keeps any text selected in the rest.
-  // Rendered elements have no attributes, so names and text are all there is to compare.
   function update(parent: Node, start: number, next: Node) {
     const nodes = [...next.childNodes]
     for (const [i, node] of nodes.entries()) {
       const old = parent.childNodes[start + i]
       if (!old) parent.appendChild(node)
       else if (old.nodeName !== node.nodeName) old.replaceWith(node)
+      else if (old instanceof HTMLButtonElement) continue
       else if (!(old instanceof Text) || !(node instanceof Text)) update(old, 0, node)
       else if (node.data.startsWith(old.data)) old.appendData(node.data.slice(old.length))
       else old.data = node.data
@@ -108,17 +137,41 @@
 <div class="markdown" {@attach stream}></div>
 
 <style>
-  .markdown { font-size: var(--thread-size, 15px); line-height: 1.65; overflow-wrap: anywhere; overflow-x: auto; }
+  .markdown { min-width: 0; font-size: var(--thread-size, 15px); line-height: 1.65; overflow-wrap: anywhere; user-select: text; }
   .markdown :global(> :first-child) { margin-top: 0; }
   .markdown :global(> :last-child) { margin-bottom: 0; }
-  .markdown :global(p) { margin-block: .75em; }
-  .markdown :global(:is(h1, h2, h3, h4, h5, h6)) { font-size: 1.1em; margin-block: 1em .5em; }
+  .markdown :global(:is(p, ul, ol, figure, blockquote, table)) { margin: .8em 0; }
+  .markdown :global(:is(h1, h2, h3, h4, h5, h6)) { font-size: 1.1em; line-height: 1.35; font-weight: 630; letter-spacing: -.015em; margin-block: 1.2em .5em; }
   .markdown :global(:is(h1, h2)) { font-size: 1.3em; }
   .markdown :global(:is(ul, ol)) { padding-left: 1.5em; }
-  .markdown :global(code) { font: .9em/1.55 'Cascadia Code', Consolas, monospace; }
-  .markdown :global(:not(pre) > code) { background: var(--selected); padding: .1em .28em; border-radius: 4px; }
-  .markdown :global(pre) { background: #191c21; padding: 12px 14px; border-radius: 10px; overflow-x: auto; }
-  .markdown :global(blockquote) { margin-inline: 0; padding-left: 14px; border-left: 2px solid #646d80; }
-  .markdown :global(table) { border-collapse: collapse; }
-  .markdown :global(:is(th, td)) { text-align: left; padding: 6px 10px; border: 1px solid var(--edge); }
+  .markdown :global(li::marker) { color: var(--muted); }
+  .markdown :global(code) { font-size: .92em; }
+  .markdown :global(:not(pre) > code) { background: var(--surface); padding: .08em .28em; border-radius: 4px; box-decoration-break: clone; }
+  .markdown :global(figure) { display: flex; align-items: start; background: #1a1b1f; border-radius: var(--radius-lg); }
+  .markdown :global(button.block-copy) { width: 90px; max-width: 40%; }
+  .markdown :global(pre) { flex: 1; margin: 0; padding: var(--space-3) var(--space-4); overflow-x: auto; line-height: 1.5; tab-size: 2; }
+  .markdown :global(blockquote) { padding-left: var(--space-4); border-left: 3px solid var(--edge-strong); color: var(--muted); }
+  .markdown :global(table) { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-spacing: 0; border: 1px solid var(--edge); border-radius: var(--radius-md); }
+  .markdown :global(:is(th, td)) { text-align: left; vertical-align: top; padding: .4em .8em; min-width: 8ch; }
+  .markdown :global(th) { background: var(--surface); font-weight: 600; }
+  .markdown :global(td) { border-top: 1px solid var(--line); }
+  .markdown :global(:is(th, td) + :is(th, td)) { border-left: 1px solid var(--line); }
+  :global(button.block-copy) {
+    flex: none;
+    justify-content: center;
+    margin: var(--space-2);
+    padding: 0 var(--space-2);
+    min-height: 28px;
+    border-radius: var(--radius-sm);
+    font: 500 var(--text-sm)/1.3 var(--font-ui);
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity var(--fast), color var(--fast);
+    user-select: none;
+  }
+  .markdown :global(figure:hover .block-copy),
+  :global(button.block-copy:is(:focus-visible, :has(span))) { opacity: 1; }
+  :global(button.block-copy:hover) { color: var(--text); }
+  :global(button.block-copy span) { color: var(--success); }
+  :global(button.block-copy .failed) { color: var(--danger); }
 </style>

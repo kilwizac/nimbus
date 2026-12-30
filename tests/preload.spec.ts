@@ -57,6 +57,42 @@ test('startup CLI validation runs automatically in the background without clicki
   }
 })
 
+test('copying a sign-in command uses only the fixed CLI text and never starts account setup', async ({}, info) => {
+  const fixture = setupFixture(info, false)
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ ipcMain }) => {
+      const calls: string[] = []
+      Object.assign(globalThis, { calls })
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', (_, text: string) => {
+        calls.push(text)
+        if (calls.length === 2) throw new Error('private clipboard error')
+      })
+      ipcMain.removeHandler('agent:account')
+      ipcMain.handle('agent:account', () => calls.push('account'))
+    })
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('tab', { name: 'Agents' }).click()
+    const codex = page.getByRole('region', { name: 'Codex' })
+    await codex.getByRole('button', { name: /^Codex/ }).click()
+    await expect(codex).toContainText('CODEX_PATH')
+    const copy = codex.getByRole('button', { name: 'Copy Codex sign-in command' })
+    await copy.press('Enter')
+    await expect(codex.getByRole('status')).toHaveText('Copied')
+    await expect(copy).toBeFocused()
+    await copy.click()
+    await expect(codex.getByRole('status')).toHaveText('Copy failed')
+    await expect(codex).not.toContainText('private clipboard error')
+    expect(await app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)).toEqual(['codex login', 'codex login'])
+    expect(fixture.calls()).toEqual([])
+  } finally {
+    await app.close()
+    fixture.cleanup()
+  }
+})
+
 test('opening a project preloads pickers and slash commands and reuses the session on first prompt', async ({}, info) => {
   const fixture = setupFixture(info)
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
