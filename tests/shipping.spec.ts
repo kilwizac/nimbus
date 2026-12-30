@@ -263,6 +263,29 @@ test('closing a thread warns before its worktree takes unmerged commits with it'
   }
 })
 
+test('the Git panel opens even if its shortcut comes before Git has answered', async ({}, info) => {
+  const fixture = setup(info, [{ when: 'try it', reply: 'Tried it.' }])
+  try {
+    const page = await fixture.open()
+    await send(page, 'hello')
+    await expect(log(page)).toContainText('Done.')
+    await fixture.app().evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('git:status')
+      ipcMain.handle('git:status', async () => {
+        await new Promise(done => setTimeout(done, 3_000))
+        return { state: 'ready', files: [], branch: 'slow', ahead: 0, behind: 0, commits: 0 }
+      })
+    })
+    await handOff(page, 'try it')
+    await expect(log(page)).toContainText('Tried it.')
+    await page.keyboard.press('Control+Shift+G')
+    await expect(panel(page)).toBeHidden()
+    await expect(panel(page).getByRole('heading', { name: 'slow' })).toBeVisible()
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('a worktree saved by an earlier version is still there, and stays while another thread uses it', async ({}, info) => {
   const fixture = setup(info, [{ when: 'try it', files: { 'a.ts': 'export const one = 1.0\n' }, reply: 'Tried it.' }, { when: 'go on', reply: 'Went on.' }])
   try {

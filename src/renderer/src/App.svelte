@@ -1650,7 +1650,8 @@
       } else if (lower === 'd' && active && !active.terminal) {
         toggleChanges()
         event.preventDefault()
-      } else if (lower === 'g' && repository?.status?.state === 'ready') {
+      } else if (lower === 'g' && repository && repository.status?.state !== 'none') {
+        // Git may not have answered yet. The panel opens once it has.
         toggleGit()
         event.preventDefault()
       }
