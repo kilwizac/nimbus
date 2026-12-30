@@ -124,8 +124,8 @@
   input { flex: 1; min-width: 0; padding: var(--space-1) 6px; background: none; border: 0; user-select: text; }
   input::placeholder { color: var(--muted); }
   input:focus-visible { outline: none; }
-  .find:has(input:focus) { border-color: var(--focus); }
-  button.case[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+  .find:has(input:focus) { border-color: var(--edge-strong); }
+  button.case[aria-pressed=true] { color: var(--text); background: var(--pressed); }
   .count { min-width: 83px; padding-inline: var(--space-2); text-align: center; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   button:disabled { opacity: .4; cursor: default; }
   :global(::highlight(find)) { background: color-mix(in srgb, var(--warning) 28%, var(--canvas)); color: var(--text); }

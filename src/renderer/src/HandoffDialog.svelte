@@ -357,7 +357,7 @@
     padding: var(--space-1) 0;
     border-radius: var(--radius-sm);
   }
-  summary:hover, details[open] summary, .mode b { color: var(--accent); }
+  summary:hover, details[open] summary, .mode b { color: var(--text); }
   summary small { margin-left: auto; text-align: right; }
   details[open] > summary > :global(svg) { transform: rotate(90deg); }
   .choices { gap: var(--space-3); padding-top: var(--space-3); }
@@ -366,8 +366,8 @@
     display: flex;
     padding: var(--space-2) 10px;
     border-radius: var(--radius-md);
-    background: var(--surface);
-    border: 1px solid var(--edge);
+    background: none;
+    border: 1px solid transparent;
     cursor: pointer;
     transition: background-color var(--fast), border-color var(--fast);
   }
@@ -389,9 +389,9 @@
     margin: 0;
     opacity: 0;
   }
-  .target:has(:disabled) { color: var(--muted); background: none; border-color: var(--line); cursor: default; }
-  .target:hover:has(:enabled), .mode:hover { background: var(--raised); border-color: var(--edge-strong); }
-  .target:has(:checked:enabled), .mode:has(:checked) { background: var(--selected); border-color: var(--accent); }
+  .target:has(:disabled) { color: var(--muted); background: none; cursor: default; }
+  .target:hover:has(:enabled), .mode:hover { background: var(--hover); }
+  .target:has(:checked:enabled), .mode:has(:checked) { background: var(--raised); color: var(--text); }
   .target:has(:focus-visible), .mode:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
   .room { color: var(--success); }
   .mode { flex: 1 1 156px; flex-direction: column; gap: var(--space-1); }

@@ -72,11 +72,10 @@
 <style>
   .git-button { flex: 0 1 auto; min-width: 80px; max-width: min(440px, 45%); height: 32px; gap: var(--space-2); padding: 0 10px; border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--muted); }
   .git-button:hover { background: var(--hover); }
-  .open, .open:hover { color: var(--accent); background: var(--selected); }
+  .open, .open:hover { color: var(--text); background: var(--hover); }
   .truncate { flex: 1 2 auto; min-width: 4ch; color: var(--text); font-weight: 500; }
   .summary { display: flex; flex-wrap: wrap; column-gap: inherit; align-content: start; height: 18px; min-width: min-content; overflow: hidden; }
   small { display: flex; align-items: center; gap: 2px; flex: none; height: 18px; font-size: inherit; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  small:first-of-type { border-left: 1px solid var(--edge-strong); padding-left: var(--space-2); }
   .compact { display: none; }
   .full { margin-left: 1px; }
   .passed, .failed, .running { display: flex; flex: none; }

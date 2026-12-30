@@ -138,7 +138,7 @@
     color: var(--muted);
   }
   button:hover { color: var(--text); background: var(--hover); }
-  .new { background: var(--raised); color: var(--text); }
+  .new { background: var(--selected); color: var(--text); }
   .new:hover { background: var(--edge); }
   .threads {
     display: flex;
@@ -196,20 +196,10 @@
     background: var(--signal);
   }
   .mark:is(.waiting, .problem)::after { width: 10px; height: 10px; }
-  .current { position: relative; background: var(--selected); }
-  .current::before {
-    content: '';
-    position: absolute;
-    left: -7px;
-    width: 3px;
-    height: 20px;
-    border-radius: 2px;
-    background: var(--accent);
-  }
+  .current { background: var(--selected); }
   .highlighted {
     anchor-name: --thread;
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    background: var(--raised);
   }
 
   .peek {
@@ -264,7 +254,7 @@
   }
   .current .details, .highlighted .details, .target .details { font-weight: 550; }
   .details small { font-size: var(--text-sm); font-weight: 400; line-height: 16px; color: var(--muted); }
-  .highlighted kbd { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+  .highlighted kbd { color: var(--text); background: var(--pressed); }
 
   .target {
     position: absolute;

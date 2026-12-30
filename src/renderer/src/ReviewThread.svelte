@@ -39,7 +39,7 @@
 </div>
 
 <style>
-  .thread { margin-block: var(--space-3); padding-left: var(--space-3); border-left: 2px solid var(--accent); }
+  .thread { margin-block: var(--space-3); padding-left: var(--space-3); border-left: 2px solid var(--edge); }
   .thread.resolved { border-color: var(--edge); }
   .place { max-width: 100%; min-height: 24px; gap: var(--space-1); font: var(--text-sm)/1.4 var(--font-mono); color: var(--accent); text-align: left; overflow-wrap: anywhere; }
   .place:hover { text-decoration: underline; }

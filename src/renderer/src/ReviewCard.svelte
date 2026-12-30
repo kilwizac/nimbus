@@ -198,8 +198,7 @@
     border-radius: var(--radius-xl);
     overflow: clip;
     background: var(--panel);
-    border: 1px solid var(--edge);
-    box-shadow: var(--shadow-card);
+    border: 1px solid var(--line);
     user-select: text;
     overflow-wrap: anywhere;
   }
@@ -211,10 +210,9 @@
   }
   header, footer { padding: var(--space-3) var(--space-4); }
   header { color: var(--muted); font-size: var(--text-sm); gap: var(--space-3); }
-  strong { color: var(--warning); font-weight: 570; font-size: var(--text-body); }
-  .question strong { color: var(--accent); }
+  strong { color: var(--text); font-weight: 550; font-size: var(--text-body); }
   .agent { color: var(--text); font-weight: 550; }
-  header .agent { border-left: 1px solid var(--edge); padding-left: var(--space-3); }
+  header .agent { color: var(--muted); font-weight: 450; }
   strong, .agent, .ui-badge { white-space: nowrap; }
   header .ui-badge { margin-left: auto; }
   .body, footer, p, .audit-strip { overflow-y: auto; overscroll-behavior: contain; }
@@ -227,7 +225,7 @@
     gap: var(--space-2);
     margin-bottom: var(--space-2);
     font-size: max(var(--text-heading), var(--thread-size, 15px));
-    font-weight: 600;
+    font-weight: 550;
     line-height: 1.45;
     white-space: pre-wrap;
   }
@@ -256,6 +254,8 @@
   .option button {
     grid-area: 1 / 1;
     justify-content: start;
+    background: var(--surface);
+    color: var(--text);
     padding-bottom: var(--space-6);
     font-size: var(--text-body);
     text-align: left;
@@ -264,14 +264,14 @@
   .option span {
     grid-area: 1 / 1;
     align-self: end;
-    padding: 0 13px 6px;
+    padding: 0 12px 6px;
     pointer-events: none;
     color: var(--muted);
     font-size: var(--text-sm);
   }
   .option .persistent { color: var(--warning); }
-  .allow { background: var(--accent-soft); border-color: var(--selection); }
-  .allow:hover:enabled { background: var(--selected); border-color: var(--accent); }
+  .option .allow { background: var(--raised); }
+  .option button:hover:enabled { background: var(--edge); }
   @media (max-height: 800px) {
     header, footer { padding-block: var(--space-2); }
   }

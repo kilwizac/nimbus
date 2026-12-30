@@ -170,7 +170,7 @@
   }
   .trackers button { height: 30px; padding: 0 var(--space-4); font-size: var(--text-sm); font-weight: 530; border-radius: var(--radius-sm); color: var(--muted); }
   .trackers button:hover { color: var(--text); }
-  .trackers [aria-pressed="true"] { color: var(--text); background: var(--selected); box-shadow: var(--shadow-card); }
+  .trackers [aria-pressed="true"] { color: var(--text); background: var(--selected); }
   .search { position: relative; display: flex; align-items: center; }
   .search > :global(svg) { position: absolute; left: var(--space-3); color: var(--muted); pointer-events: none; }
   input[type="search"], .branch input { width: 100%; padding: 9px 12px 9px 36px; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); }

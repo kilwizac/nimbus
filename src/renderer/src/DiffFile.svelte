@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, ChevronDown, MessageSquarePlus } from '@lucide/svelte'
+  import { Check, ChevronDown } from '@lucide/svelte'
   import type { FileChange, Hunk } from '../../shared/bridge'
   import { locate, pairsOf, partsOf, rowsOf, type Anchor, type Note, type Row } from './changes'
   import CommentEditor from './CommentEditor.svelte'
@@ -168,8 +168,8 @@
     {:else}
       <button type="button" class="act reject" disabled={!!locked} title={locked ?? 'Take these changes out of the file'} aria-label={'Reject ' + file.path}
         onclick={() => onreject()}>Reject</button>
-      <button type="button" class="act accept" disabled={!!locked} title={locked ?? 'Keep these changes and mark them as reviewed'} aria-label={'Accept ' + file.path}
-        onclick={() => setAccepted(parts, true)}><Check size={14} />Accept</button>
+      <button type="button" class="act" disabled={!!locked} title={locked ?? 'Keep these changes and mark them as reviewed'} aria-label={'Accept ' + file.path}
+        onclick={() => setAccepted(parts, true)}>Accept</button>
     {/if}
   </header>
   {#if open}
@@ -184,7 +184,7 @@
       <div class={['hunk', { kept }]} role="group" aria-label={heading(hunk)}>
         <div class="bar">
           <span class="truncate" title={heading(hunk)}>{heading(hunk)}</span>
-          <button type="button" class="act" onclick={() => writeOnHunk(rows)}><MessageSquarePlus size={14} />Comment</button>
+          <button type="button" class="act" onclick={() => writeOnHunk(rows)}>Comment</button>
           {#if file.hunks.length > 1}
             {#if kept}
               <button type="button" class="act done" disabled={!!locked} aria-pressed="true" title={locked ?? 'Needs review again'}
@@ -220,7 +220,7 @@
 </section>
 
 <style>
-  section { border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--canvas); }
+  section { border: 1px solid var(--line); border-radius: var(--radius-lg); background: #15161a; }
   header {
     position: sticky;
     z-index: 1;
@@ -228,14 +228,14 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
-    min-height: 42px;
+    min-height: 36px;
     padding: 0 8px 0 4px;
-    background: var(--surface);
+    background: #1a1b1f;
     border-radius: inherit;
   }
   header:not(:last-child) { border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 1px solid var(--line); }
   header:has(.name:focus) { background: var(--selected); }
-  .name { flex: 1; min-width: 0; gap: 8px; height: 34px; padding: 0 6px; border-radius: var(--radius-sm); text-align: left; font-weight: 600; }
+  .name { flex: 1; min-width: 0; gap: 8px; height: 34px; padding: 0 6px; border-radius: var(--radius-sm); text-align: left; font-weight: 500; }
   .name > :global(svg) { color: var(--muted); }
   .name[aria-expanded="false"] > :global(svg) { rotate: -90deg; }
   .name small { max-width: 40%; }
@@ -246,18 +246,18 @@
   .counts { flex: none; display: flex; gap: 6px; margin-right: 6px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; font-weight: 550; }
   ins, del { text-decoration: none; }
   ins, .act.done { color: var(--success); }
-  del, .act.reject { color: var(--danger); }
+  del { color: var(--danger); }
   .act { flex: none; gap: 5px; height: 28px; padding: 0 9px; border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--muted); }
   .act:hover:enabled { color: var(--text); background: var(--hover); }
   .act.reject:hover:enabled { color: var(--danger); background: var(--diff-remove); }
-  .accept { color: var(--text); font-weight: 550; background: var(--raised); border: 1px solid var(--edge); }
-  .accept:hover:enabled { background: var(--selected); border-color: var(--edge-strong); }
   .act:disabled { opacity: .5; }
   .empty { padding: 12px 16px; font-size: var(--text-sm); color: var(--muted); }
   .hunk { content-visibility: auto; contain-intrinsic-size: auto 240px; scroll-margin-top: 44px; }
   .hunk:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); overflow: clip; }
   .hunk + .hunk { border-top: 1px solid var(--edge); }
-  .bar { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 8px 0 14px; font-size: var(--text-sm); color: var(--accent); background: var(--panel); }
+  .bar { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 8px 0 14px; font-size: var(--text-sm); color: var(--muted); }
+  .bar .act { opacity: 0; transition: opacity var(--fast); }
+  .hunk:is(:hover, :focus-within) .bar .act, .bar .done { opacity: 1; }
   .bar .truncate { flex: 1; min-width: 0; }
   .kept .bar { color: var(--success); }
   .lines { overflow-x: auto; container-type: inline-size; }

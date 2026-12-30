@@ -31,7 +31,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 2. Check the folder name in the title bar, then pick an agent in the message box. Only the agents you've installed appear there.
 3. Describe the task or choose a shortcut like **Explore codebase** under the empty message box. You can edit the prompt before you press **Enter** to send it. Press **Esc** in the message box to stop the agent.
 
-Use the copy button beside the project name to copy its path. If the thread has its own worktree, the button beside the worktree branch copies that folder's path instead.
+Point to the project name or press **Tab** until the copy button appears beside it. Choose it to copy the project's path. If the thread has its own worktree, the button beside the worktree branch copies that folder's path instead.
 
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
 
@@ -99,7 +99,7 @@ You can switch to another thread while a request is waiting. If the agent asks a
 
 Scroll up to read earlier messages while the agent works. **Jump to latest** brings you back to the end and follows new replies again. To copy one reply as Markdown, point to it and choose **Copy reply**.
 
-Choose **Copy code** for a single code block, or expand a command and choose **Copy output** for plain text. If Nimbus cut the output short, only the part it kept is copied.
+Point to a code block for **Copy code**, or expand a command and point to its output for **Copy output**. You can also reach either button with **Tab**. If Nimbus cut the output short, only the part it kept is copied.
 
 Press **Ctrl+F** to find text in the conversation. **Match case** narrows the results. **Enter** and **Shift+Enter** move between matches. **Clear search** starts a new search and **Esc** closes Find.
 
@@ -136,7 +136,7 @@ If you both changed the same lines, Nimbus asks which version to use before it a
 
 ## Commit, push and open pull requests
 
-The title bar shows the branch you're on, how many files changed, what's left to push or pull, and how the checks on GitHub are doing. Point to the branch for the full counts in a narrow window. Click it or press **Ctrl+Shift+G** to open the Git panel, where you can **Copy branch name**. In a thread with its own worktree, both show that worktree.
+The title bar shows the branch you're on, how many files changed, what's left to push or pull, and how the checks on GitHub are doing. Point to the branch for the full counts in a narrow window. Click it or press **Ctrl+Shift+G** to open the Git panel. Point to the panel heading for **Copy branch name**. In a thread with its own worktree, both show that worktree.
 
 - **Commit.** Check the files you want, or leave them all unchecked to commit everything. Click a file to see its changes. **Draft** asks an agent to suggest the message, which you can edit first. You can't commit while an agent is working in the folder.
 - **Find a file.** In a long list, filter by path or choose **Show more**. Filtering only changes what you see. The next commit still includes checked files outside the filter, or all changes if nothing is checked.
@@ -177,7 +177,7 @@ Each open thread has an icon in the sidebar, in the order you created them. A bl
 
 These are in the session menu (**⋯**):
 
-- **Rename.** Choose the pencil, press **F2** or double-click the title. **Enter** saves and **Esc** cancels. Until you rename it, Nimbus names the thread after your first message, then uses the agent's own title if it sends one.
+- **Rename.** Point to the title and choose the pencil, press **F2** or double-click the title. **Enter** saves and **Esc** cancels. Until you rename it, Nimbus names the thread after your first message, then uses the agent's own title if it sends one.
 - **Pin.** Pinned threads stay at the top of the sidebar and the **Threads** list.
 - **Tag.** Click the tags or their count beside the title to edit them. Choose one in **Threads** to filter by it, or type `#` and the tag. The match count updates as you type.
 

@@ -46,7 +46,7 @@
 
 <style>
   .note { max-width: 640px; margin: 8px 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); }
-  .note:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .note:focus-within { border-color: var(--focus); }
   textarea {
     display: block;
     width: 100%;

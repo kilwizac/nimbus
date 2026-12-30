@@ -11,19 +11,13 @@
     display: inline-block;
     flex-shrink: 0;
     aspect-ratio: 1;
+    background: var(--text);
     mask: center / contain no-repeat;
   }
-  .codex {
-    background: var(--codex);
-    mask-image: url('@lobehub/icons-static-svg/icons/codex.svg');
-  }
-  .antigravity {
-    background: var(--antigravity);
-    mask-image: url('@lobehub/icons-static-svg/icons/antigravity.svg');
-  }
+  .codex { mask-image: url('@lobehub/icons-static-svg/icons/codex.svg'); }
+  .antigravity { mask-image: url('@lobehub/icons-static-svg/icons/antigravity.svg'); }
   .claude {
-    background: var(--claude);
     mask-image: url('@lobehub/icons-static-svg/icons/claude.svg');
+    background: var(--claude);
   }
-  :global(button.primary) > span { background: currentColor; }
 </style>

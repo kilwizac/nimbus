@@ -49,7 +49,7 @@
     box-shadow: var(--shadow-dialog);
   }
   @starting-style { dialog { opacity: 0; } }
-  dialog::backdrop { background: #050812a6; backdrop-filter: blur(4px); }
+  dialog::backdrop { background: #03030898; backdrop-filter: blur(3px); }
   header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
   h2 { font-size: var(--text-heading); font-weight: 610; letter-spacing: -.02em; }
 </style>

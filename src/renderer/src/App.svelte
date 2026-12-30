@@ -1763,7 +1763,7 @@
         : hiddenAttention === 'problem' ? ' · Thread ran into a problem'
         : hiddenAttention === 'ready' ? ' · Finished thread ready' : '')}
       aria-expanded={sidebar} onclick={toggleSidebar}>
-      <Wordmark width={82} />
+      <Wordmark width={70} />
       <span class={['toggle-icon', hiddenAttention]}><PanelLeft size={18} /></span>
     </button>
     {#if workspace}
@@ -2067,7 +2067,7 @@
   /* The window buttons keep their size when the interface scales. They're wider from macOS 26. */
   .mac header { padding-left: calc(108px * 100 / var(--scale, 100)); padding-right: var(--space-5); }
   .brand {
-    gap: var(--space-5);
+    gap: var(--space-4);
     flex: none;
     height: 32px;
     border-radius: var(--radius-sm);
@@ -2097,7 +2097,11 @@
   .toggle-icon.problem::after { background: var(--danger); }
   .toggle-icon.ready::after { background: var(--success); }
   .path-copy { position: relative; flex: none; }
-  header .path-copy { margin-left: -5px; }
+  header .path-copy { margin-inline: -8px -5px; }
+  .path-copy button { opacity: 0; transition: opacity var(--fast); }
+  .path-copy:is(:hover, :focus-within) button,
+  header:has(:global(select:hover)) .path-copy button,
+  .worktree-name:hover .path-copy button { opacity: 1; }
   .path-copy span {
     position: absolute;
     z-index: 3;
@@ -2125,9 +2129,8 @@
     align-items: center;
     flex: none;
     min-height: 62px;
-    padding: var(--space-1) var(--space-4) var(--space-1) var(--space-6);
+    padding: var(--space-1) 18px;
     gap: var(--space-2);
-    border-bottom: 1px solid var(--line);
   }
   .identity, .session-name, .metadata, .worktree-name {
     display: flex;
@@ -2139,11 +2142,11 @@
   .identity { gap: var(--space-3); }
   .metadata { max-width: 50%; }
   .issue { min-width: 0; max-width: 150px; }
-  .issue:hover { border-color: var(--accent); }
+  .issue:hover { text-decoration: underline; }
   .tags { min-width: 0; gap: var(--space-1); border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--muted); }
   .tags:focus-visible { outline-offset: 2px; }
   .tags:hover .ui-badge { color: var(--text); }
-  .tag { min-width: 0; max-width: 148px; }
+  .tag { min-width: 0; max-width: 148px; background: var(--surface); padding: 1px 9px; border-radius: 12px; }
   .count { display: none; }
   .usage {
     display: flex;
@@ -2174,7 +2177,7 @@
     color: var(--muted);
   }
   .changes:hover { color: var(--text); background: var(--hover); }
-  .changes.on { color: var(--accent); background: var(--accent-soft); }
+  .changes.on { color: var(--text); background: var(--selected); }
   .worktree-bar, .terminal-banner {
     display: flex;
     align-items: center;
@@ -2203,7 +2206,7 @@
   .wt-msg.warn { color: var(--warning); }
   .apply { color: var(--accent); }
   .discard { color: var(--muted); }
-  .discard:hover:enabled, .danger:hover:enabled { color: var(--danger); border-color: var(--danger); }
+  .discard:hover:enabled, .danger:hover:enabled { color: var(--danger); }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -2273,7 +2276,6 @@
     color: var(--muted);
   }
   .shortcut:hover { color: var(--text); background: var(--hover); }
-  .shortcut :global(svg:first-child) { color: var(--accent); }
   .starters { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-top: var(--space-3); }
   .starters small { display: block; padding-bottom: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
   .starters .shortcut { width: calc(100% + 20px); min-height: 38px; margin-inline: -10px; gap: 10px; color: var(--text); }

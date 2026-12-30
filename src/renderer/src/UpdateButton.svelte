@@ -40,11 +40,10 @@
   .update {
     anchor-name: --update;
     flex: none;
-    color: var(--accent);
-    background: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--text);
+    background: var(--surface);
   }
-  .update:hover:enabled { border-color: var(--accent); }
+  .update:hover:enabled { background: var(--raised); }
   @media (max-width: 1080px) {
     .update { padding-inline: var(--space-2); }
     .update :global(svg) { display: none; }

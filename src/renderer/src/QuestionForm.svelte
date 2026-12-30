@@ -207,12 +207,12 @@
     scroll-padding-block: var(--space-2);
   }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-  legend { font-weight: 600; font-size: max(var(--text-heading), 1em + 2px); padding: 0; max-width: 100%; }
+  legend { font-weight: 550; font-size: max(var(--text-heading), 1em + 2px); padding: 0; max-width: 100%; }
   legend.custom { font-size: var(--text-body); float: left; margin-right: var(--space-2); }
   .guidance, p, small, .clear, footer span { font-size: var(--text-sm); color: var(--muted); font-weight: 400; }
   .guidance { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; margin-top: 2px; }
-  .guidance span + span { border-left: 1px solid var(--edge); padding-left: var(--space-2); }
-  .guidance [role="status"] { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 550; }
+  .guidance span + span::before { content: "·"; margin-right: var(--space-2); }
+  .guidance [role="status"] { font-variant-numeric: tabular-nums; }
   .message { color: var(--text); font-size: var(--text-body); }
   p, small { display: block; white-space: pre-wrap; }
   fieldset p { margin-top: var(--space-1); }
@@ -228,7 +228,7 @@
     transition: background-color var(--fast);
   }
   label:hover { background: var(--hover); }
-  label:has(:checked) { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+  label:has(:checked) { background: var(--selected); }
   label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
   .recommended { color: var(--accent); font-size: var(--text-sm); font-weight: 550; margin-left: var(--space-2); }
   .choices:not(:has(:checked)) .clear { display: none; }

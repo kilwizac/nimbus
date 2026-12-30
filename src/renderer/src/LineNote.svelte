@@ -55,7 +55,7 @@
 {/if}
 
 <style>
-  .note { max-width: 640px; margin: 8px 12px; padding: 10px 12px 8px; font-size: var(--text-body); line-height: 1.5; background: var(--surface); border: 1px solid var(--edge); border-left: 3px solid var(--accent); border-radius: var(--radius-md); }
+  .note { max-width: 640px; margin: 8px 12px; padding: 10px 12px 8px; font-size: var(--text-body); line-height: 1.5; background: var(--surface); border-left: 2px solid var(--edge-strong); border-radius: var(--radius-md); }
   .finding { border-left: 1px solid var(--edge); }
   p { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   small { font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }

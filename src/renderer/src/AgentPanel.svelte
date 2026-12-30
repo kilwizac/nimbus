@@ -259,12 +259,12 @@
   .summary:hover { background: var(--hover); }
   .summary:focus-visible { border-radius: var(--radius-md); }
   .summary > :global(svg) { color: var(--muted); transition: rotate var(--fast) var(--ease-out); }
-  [aria-expanded="true"] > :global(svg) { rotate: 180deg; color: var(--accent); }
+  [aria-expanded="true"] > :global(svg) { rotate: 180deg; color: var(--text); }
   strong { font-weight: 600; }
   small, p { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
   .name { display: grid; flex: 1; min-width: 0; }
   .status { display: grid; justify-items: end; gap: var(--space-1); font-size: var(--text-sm); }
-  .checking { color: var(--accent); }
+  .checking { color: var(--muted); }
   .details { padding: 0 var(--space-4) var(--space-4) 50px; }
   code { font-size: var(--text-sm); user-select: text; color: var(--text); overflow-wrap: anywhere; }
   .command {

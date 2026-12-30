@@ -54,6 +54,8 @@
 <style>
   .title, input { font-size: 15px; font-weight: 580; letter-spacing: -.015em; }
   .title { cursor: text; }
+  .icon { opacity: 0; transition: opacity var(--fast); }
+  .title:hover + .icon, .icon:is(:hover, :focus-visible) { opacity: 1; }
   input {
     flex: 1;
     min-width: 0;

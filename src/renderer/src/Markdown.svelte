@@ -146,8 +146,8 @@
   .markdown :global(:is(ul, ol)) { padding-left: 1.5em; }
   .markdown :global(li::marker) { color: var(--muted); }
   .markdown :global(code) { font-size: .92em; }
-  .markdown :global(:not(pre) > code) { background: var(--selected); padding: .1em .32em; border-radius: var(--radius-sm); box-decoration-break: clone; }
-  .markdown :global(figure) { display: flex; align-items: start; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+  .markdown :global(:not(pre) > code) { background: var(--surface); padding: .08em .28em; border-radius: 4px; box-decoration-break: clone; }
+  .markdown :global(figure) { display: flex; align-items: start; background: #1a1b1f; border-radius: var(--radius-lg); }
   .markdown :global(button.block-copy) { width: 90px; max-width: 40%; }
   .markdown :global(pre) { flex: 1; margin: 0; padding: var(--space-3) var(--space-4); overflow-x: auto; line-height: 1.5; tab-size: 2; }
   .markdown :global(blockquote) { padding-left: var(--space-4); border-left: 3px solid var(--edge-strong); color: var(--muted); }
@@ -162,14 +162,16 @@
     margin: var(--space-2);
     padding: 0 var(--space-2);
     min-height: 28px;
-    border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     font: 500 var(--text-sm)/1.3 var(--font-ui);
     color: var(--muted);
-    background: var(--surface);
+    opacity: 0;
+    transition: opacity var(--fast), color var(--fast);
     user-select: none;
   }
-  :global(button.block-copy:hover) { background: var(--raised); border-color: var(--edge); color: var(--text); }
+  .markdown :global(figure:hover .block-copy),
+  :global(button.block-copy:is(:focus-visible, :has(span))) { opacity: 1; }
+  :global(button.block-copy:hover) { color: var(--text); }
   :global(button.block-copy span) { color: var(--success); }
   :global(button.block-copy .failed) { color: var(--danger); }
 </style>

@@ -342,7 +342,7 @@
         </div>
         {#each matches as group (group.name)}
           <h4>{group.name}</h4>
-          <dl class="group">
+          <dl>
             {#each group.keys as [action, keys] (action)}
               <div>
                 <dt>{action}</dt>
@@ -405,9 +405,7 @@
     color: var(--text);
     font-weight: 570;
     background: var(--selected);
-    box-shadow: inset 3px 0 var(--accent);
   }
-  .tabs [aria-selected="true"] > :global(svg) { color: var(--accent); }
   .panel { overflow-y: auto; scrollbar-gutter: stable; padding: 0 10px 5px var(--space-6); }
   /* Shared with the Agents panel. */
   .panel :global(h3) {
@@ -416,9 +414,9 @@
     letter-spacing: -.032em;
     color: var(--display);
   }
-  .panel :global(.group) { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: clip; }
+  .panel :global(.group) { margin: 0; background: var(--surface); border-radius: var(--radius-lg); overflow: clip; }
   .panel :global(.group > * + *) { border-top: 1px solid var(--line); }
-  h4 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-sm); font-weight: 620; color: var(--accent); }
+  h4 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-sm); font-weight: 550; color: var(--muted); }
   h3 + h4, .filter + h4 { margin-top: 0; }
   p { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
   .error { margin-bottom: var(--space-3); color: var(--danger); overflow-wrap: anywhere; }
@@ -439,10 +437,9 @@
     appearance: none;
     width: 100%;
     padding: 7px 28px 7px 11px;
-    background: var(--raised);
+    background: var(--selected);
     border: 1px solid var(--edge);
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
     text-overflow: ellipsis;
     transition: border-color var(--fast);
   }
@@ -457,7 +454,6 @@
     margin: 0;
     border-radius: 11px;
     background: var(--edge);
-    box-shadow: inset 0 0 0 1px var(--edge-strong);
     cursor: pointer;
     transition: background-color var(--fast), box-shadow var(--fast);
   }
@@ -472,8 +468,8 @@
     background: var(--text);
     transition: translate var(--fast) var(--ease-out), background-color var(--fast);
   }
-  input[role="switch"]:checked { background: var(--accent); box-shadow: none; }
-  input[role="switch"]:checked::before { translate: 18px; background: var(--on-accent); }
+  input[role="switch"]:checked { background: var(--text); }
+  input[role="switch"]:checked::before { translate: 18px; background: var(--panel); }
   input[role="switch"]:focus-visible { outline-offset: 2px; }
   .filter {
     position: sticky;
@@ -501,8 +497,9 @@
   .ui-empty strong { color: var(--text); font-size: var(--text-body); }
   .ui-empty p { margin: var(--space-1) 0 var(--space-4); }
   .ui-empty button { margin: auto; }
-  dl div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 42px; padding: 7px 14px; }
-  dl div:hover { background: var(--hover); }
+  dl { margin: 0; }
+  dl div + div { border-top: 1px solid var(--line); }
+  dl div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 40px; padding: 7px 0; }
   dd { display: flex; align-items: center; gap: var(--space-1); margin: 0; font-size: var(--text-sm); color: var(--muted); }
   dd span { padding: 0 2px; }
   .app {

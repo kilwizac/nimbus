@@ -52,21 +52,21 @@
   select::picker-icon, option::checkmark { display: none; }
   select {
     flex-shrink: 1.25;
-    min-width: 110px;
+    min-width: 88px;
     max-width: min(420px, 48%);
     height: 32px;
     padding: 0 10px;
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: none;
+    border: 0;
     border-radius: var(--radius-md);
-    font-weight: 560;
+    font-weight: 500;
     letter-spacing: -.01em;
     -webkit-app-region: no-drag;
   }
-  select:hover { background: var(--surface); border-color: var(--edge); }
-  select:open { background: var(--selected); border-color: var(--edge-strong); }
+  select:hover { background: var(--hover); }
+  select:open { background: var(--selected); }
   button { min-width: 0; width: 100%; gap: var(--space-2); }
-  button :global(svg:first-child) { color: var(--accent); }
+  button :global(svg:first-child) { color: var(--muted); }
   option :global(svg) { color: var(--muted); }
   button :global(svg:last-child) { color: var(--muted); margin-left: auto; }
   select:open button :global(svg:last-child) { transform: rotate(180deg); }

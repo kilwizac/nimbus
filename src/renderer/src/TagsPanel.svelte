@@ -53,9 +53,9 @@
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
     line-height: 20px;
-    color: var(--accent);
-    background: var(--accent-soft);
-    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    color: var(--text);
+    background: var(--selected);
+    border: 1px solid transparent;
     border-radius: 999px;
   }
   li button { padding: 5px; border-radius: 50%; }

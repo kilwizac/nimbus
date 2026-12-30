@@ -187,7 +187,7 @@
         <button type="button" class="act" disabled={!!locked} title={locked} onclick={acceptAll}>Accept all</button>
       {/if}
       {#if files.length && reviewers.length}
-        <button type="button" class="ui-button reviewer" disabled={review?.running || thread.busy} title={thread.busy ? 'Wait for the agent to finish' : 'Ask an agent to look for problems'}
+        <button type="button" class="act reviewer" disabled={review?.running || thread.busy} title={thread.busy ? 'Wait for the agent to finish' : 'Ask an agent to look for problems'}
           popovertarget={reviewers.length > 1 ? 'review-menu' : undefined}
           onclick={() => { if (reviewers.length === 1) void reviewWith(reviewers[0]) }}>
           {reviewers.length === 1 ? 'Review with ' + agents[reviewers[0]].name : 'Review with…'}
@@ -287,7 +287,7 @@
   .toolbar > select { flex: 1 1 110px; }
   .counts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--text-sm); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .accepted { margin-left: var(--space-1); color: var(--success); }
-  .navigate { display: flex; border-left: 1px solid var(--line); margin-left: var(--space-1); padding-left: var(--space-1); }
+  .navigate { display: flex; margin-left: var(--space-1); }
   .jump, .jump::picker(select) { appearance: base-select; }
   .jump { field-sizing: content; align-items: center; padding: 0 4px; gap: 4px; font: inherit; background: none; border-color: transparent; }
   .jump:hover, .jump:open { color: var(--text); background: var(--hover); }
@@ -304,11 +304,11 @@
   ins { color: var(--success); }
   del { color: var(--danger); }
   .buttons { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); margin-left: auto; }
-  .act { flex: none; height: 30px; padding: 0 9px; border-radius: var(--radius-md); font-size: var(--text-sm); white-space: nowrap; }
-  .act:hover:enabled { background: var(--hover); }
+  .act { color: var(--muted); flex: none; height: 30px; padding: 0 9px; border-radius: var(--radius-md); font-size: var(--text-sm); white-space: nowrap; }
+  .act:hover:enabled { background: var(--hover); color: var(--text); }
   .stop { color: var(--danger); }
   .act:disabled, .icon:disabled { opacity: .45; cursor: default; }
-  .icon[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
+  .icon[aria-pressed="true"] { color: var(--text); background: var(--selected); }
   .reviewer { anchor-name: --review-menu; }
   .menu {
     inset: auto;

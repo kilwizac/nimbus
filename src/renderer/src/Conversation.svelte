@@ -410,7 +410,7 @@
   .prompt { display: flex; align-items: center; justify-content: end; gap: 6px; }
   .prompt .icon { opacity: 0; transition: opacity var(--fast); }
   .prompt:hover .icon, .prompt .icon:focus-visible { opacity: 1; }
-  .user { max-width: 88%; background: var(--surface); padding: .6em 1em; border: 1px solid var(--line); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl); }
+  .user { max-width: 88%; background: var(--selected); padding: .6em 1em; border-radius: var(--radius-xl); }
   .edit { padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius-lg); }
   .edit textarea {
     display: block;
@@ -429,7 +429,7 @@
   }
   .edit-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   .edit-actions small { margin: 0 auto 0 0; white-space: normal; color: var(--muted); }
-  .reference { background: var(--accent-soft); color: var(--focus); border-radius: var(--radius-sm); }
+  .reference { background: var(--pressed); color: var(--text); border-radius: var(--radius-sm); }
   .attachments { justify-self: end; display: grid; gap: 6px; max-width: 88%; }
   .attachments > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
   .attachments > div:empty { display: none; }
@@ -493,14 +493,13 @@
   .notice, summary { min-height: 28px; color: var(--muted); font-size: var(--activity-size, var(--text-sm)); line-height: 1.45; }
   .failure { color: var(--danger); }
   .activity { color: var(--text); }
-  .turn { flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: var(--space-2); }
+  .turn { flex-wrap: wrap; }
   .turn ins, .turn del { text-decoration: none; font-variant-numeric: tabular-nums; }
   .turn ins { margin-left: var(--space-1); color: var(--success); }
   .turn del { color: var(--danger); }
   .undone > span { opacity: .6; text-decoration: line-through; }
   .turn small { margin: 0; }
   .turn button { color: var(--accent); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-weight: 500; }
-  .turn button:first-of-type { margin-left: auto; }
   .turn button:hover:enabled { background: var(--hover); }
   .turn button:disabled { opacity: .45; cursor: default; }
   .time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -554,7 +553,7 @@
     max-height: 220px;
     overflow-y: auto;
   }
-  section { padding: var(--space-3) var(--space-4); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); font-size: var(--activity-size); }
+  section { padding: var(--space-3) var(--space-4); background: var(--panel); border-radius: var(--radius-lg); font-size: var(--activity-size); }
   summary { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; border-radius: var(--radius-sm); }
   summary:hover, summary:hover .notice:not(.failure) { color: var(--text); }
   summary:hover { background: var(--hover); }

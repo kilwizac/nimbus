@@ -2,31 +2,29 @@
 
 :root {
   --canvas: var(--nimbus-ink);
-  --panel: #181b22;
-  --surface: #21252e;
-  --raised: #292e39;
-  --selected: #2c3549;
-  --hover: #c5d6ff10;
-  --pressed: #c5d6ff20;
-  --line: #2d323e;
-  --edge: #424958;
-  --edge-strong: #69738a;
-  --text: #eef0f6;
-  --muted: #b1b8c8;
+  --panel: #17181c;
+  --surface: var(--nimbus-ink-surface);
+  --raised: #303237;
+  --selected: #25282e;
+  --hover: #ffffff0a;
+  --pressed: #ffffff14;
+  --line: var(--nimbus-ink-border);
+  --edge: var(--nimbus-ink-edge);
+  --edge-strong: #51545b;
+  --text: var(--nimbus-ink-text);
+  --muted: var(--nimbus-ink-muted);
   --display: var(--nimbus-ink-display);
   --accent: var(--nimbus-accent);
-  --accent-soft: #283555;
-  --on-accent: #101b34;
-  --selection: #405990;
-  --focus: #b3cbff;
-  --success: #89ddb3;
-  --warning: #ffd08a;
-  --danger: #ffabad;
-  --diff-add: #18342c;
-  --diff-remove: #40252f;
-  --codex: #8eafff;
-  --claude: #f19c7d;
-  --antigravity: #78dcba;
+  --selection: #434e63;
+  --focus: #a5b3ce;
+  --success: #8fcbac;
+  --warning: #e1bf8b;
+  --danger: #f2a2a2;
+  --diff-add: #192925;
+  --diff-remove: #2c1e24;
+  --codex: #7fa6ff;
+  --claude: #e08b6e;
+  --antigravity: #6fd3b0;
 
   --font-ui: 'Geist Variable', 'Segoe UI', system-ui, sans-serif;
   --font-display: 'Newsreader Variable', Georgia, serif;
@@ -41,12 +39,11 @@
   --space-5: 20px;
   --space-6: 24px;
   --radius-sm: 6px;
-  --radius-md: 9px;
-  --radius-lg: 12px;
-  --radius-xl: 18px;
-  --shadow-card: inset 0 1px #ffffff08, 0 2px 5px #0003;
-  --shadow-popover: inset 0 1px #ffffff0a, 0 3px 8px #0003, 0 14px 36px #03050c66;
-  --shadow-dialog: inset 0 1px #ffffff0d, 0 6px 20px #0004, 0 28px 84px #02040c99;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 16px;
+  --shadow-popover: 0 6px 24px #0005;
+  --shadow-dialog: 0 16px 64px #0006;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --fast: 140ms;
   --normal: 200ms;
@@ -55,11 +52,11 @@
   font-size: var(--text-body);
   font-synthesis: none;
   color-scheme: dark;
-  accent-color: var(--accent);
+  accent-color: var(--text);
   background: var(--canvas);
   color: var(--text);
   user-select: none;
-  scrollbar-color: #586176 transparent;
+  scrollbar-color: #474752 transparent;
 }
 * { box-sizing: border-box; scrollbar-width: thin; }
 ::selection { background: var(--selection); color: #fff; }
@@ -99,29 +96,24 @@ button.icon:active:enabled { background: var(--pressed); }
   gap: var(--space-2);
   min-height: 32px;
   padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--edge);
   border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--text);
+  color: var(--muted);
   font-size: var(--text-sm);
-  font-weight: 550;
-  box-shadow: var(--shadow-card);
+  font-weight: 500;
 }
-.ui-button:hover:enabled { background: var(--raised); border-color: var(--edge-strong); }
-.ui-button:active:enabled { box-shadow: inset 0 1px 4px #0004; }
-.ui-button:disabled { opacity: .55; box-shadow: none; }
-.ui-button.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
-.ui-button.primary:hover:enabled { background: #c2d2ff; border-color: transparent; }
+.ui-button:hover:enabled { background: var(--hover); color: var(--text); }
+.ui-button:active:enabled { background: var(--pressed); }
+.ui-button:disabled { opacity: .55; }
+.ui-button.primary { background: var(--raised); color: var(--text); font-weight: 550; }
+.ui-button.primary:hover:enabled { background: var(--edge); }
 button.primary:focus-visible { outline-offset: 2px; }
 .keycap {
   display: inline-block;
   min-width: 22px;
   padding: 0 6px;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 1px var(--edge);
-  background: var(--raised);
-  color: var(--text);
+  border-radius: 4px;
+  background: #ffffff0e;
+  color: var(--muted);
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: 20px;
@@ -131,11 +123,7 @@ button.primary:focus-visible { outline-offset: 2px; }
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 1px var(--space-2);
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
   color: var(--muted);
-  background: color-mix(in srgb, currentColor 9%, transparent);
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: 18px;

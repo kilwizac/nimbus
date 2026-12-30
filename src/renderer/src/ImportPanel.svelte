@@ -176,7 +176,7 @@
   .results button { scroll-margin-block: var(--filters) 10px; }
   .item { width: calc(100% + 20px); min-height: 44px; margin-inline: -10px; padding: 10px; border-radius: var(--radius-md); gap: 10px; }
   .item:hover:enabled { background: var(--hover); }
-  .item.highlighted { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+  .item.highlighted { background: var(--raised); }
   .details { display: grid; min-width: 0; flex: 1; text-align: left; gap: 2px; }
   .ui-badge, .date { flex: none; }
   .date { min-width: 7ch; text-align: right; font-variant-numeric: tabular-nums; }

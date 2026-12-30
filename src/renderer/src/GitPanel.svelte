@@ -117,7 +117,7 @@
     <GitBranch size={15} />
     <h2 class="truncate" title={status?.branch}>{status ? status.branch ?? 'No branch checked out' : 'Git'}</h2>
     {#if status?.branch}
-      <button class="icon" aria-label="Copy branch name" title="Copy branch name" onclick={copyBranch}>
+      <button class="icon copy" aria-label="Copy branch name" title="Copy branch name" onclick={copyBranch}>
         {#if feedback?.ok}<Check size={16} color="var(--success)" />
         {:else if feedback}<CircleAlert size={16} color="var(--danger)" />
         {:else}<Copy size={15} />{/if}
@@ -172,8 +172,10 @@
 <style>
   .git { display: flex; flex-direction: column; flex: none; width: 390px; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); font-size: var(--text-sm); }
   header { display: flex; align-items: center; gap: var(--space-1); flex: none; position: relative; height: 62px; padding: 0 12px 0 18px; }
-  header > :global(svg) { margin-right: var(--space-1); color: var(--accent); }
+  header > :global(svg) { margin-right: var(--space-1); color: var(--muted); }
   h2 { flex: 1; font-size: var(--text-body); font-weight: 600; user-select: text; }
+  .copy { opacity: 0; transition: opacity var(--fast); }
+  header:hover .copy, .copy:focus-visible, .copy:has(+ .feedback span) { opacity: 1; }
   .feedback { position: absolute; top: calc(50% + 18px); right: 95px; pointer-events: none; z-index: 1; }
   .feedback span { display: block; padding: 6px 10px; border-radius: var(--radius-md); }
   .body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 0 8px 20px 18px; }
@@ -202,9 +204,9 @@
   .git :global(form textarea) { min-height: 120px; }
   .git :global(select) { min-width: 0; max-width: 220px; height: 32px; padding: 0 6px; }
   .git :global(::placeholder) { color: var(--muted); }
-  .git :global(input[type="checkbox"]) { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .git :global(input[type="checkbox"]) { flex: none; width: 14px; height: 14px; margin: 0; cursor: pointer; }
   .git :global(.ui-button) { gap: var(--space-1); padding-inline: var(--space-2); white-space: nowrap; }
-  .git :global(.ui-button.plain) { color: var(--muted); background: none; border-color: transparent; box-shadow: none; }
+  .git :global(.ui-button.plain) { color: var(--muted); background: none; padding-inline: 4px; }
   .git :global(.ui-button.plain:hover:enabled) { color: var(--text); background: var(--hover); }
   .git :global(.actions) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .git :global(.actions .end) { margin-left: auto; }

@@ -166,7 +166,7 @@
       <h3>Pull request</h3>
       <p class="hint">Pull requests, checks and reviews work with repositories on GitHub.</p>
     {:else if pull}
-      <h3><span class="ui-badge" data-tone={pull.state === 'merged' ? 'accent' : pull.state === 'open' ? 'success' : undefined}>{states[pull.state]}</span><small>#{pull.number} into {pull.base}</small>{@render page(pull.url, 'Open on GitHub')}</h3>
+      <h3>{states[pull.state]}<small>#{pull.number} into {pull.base}</small>{@render page(pull.url, 'Open on GitHub')}</h3>
       <p class="title">{pull.title}</p>
       {#if pull.state === 'draft'}
         <button class="ui-button" disabled={!!working} onclick={() => change('ready', () => api.markReady(path, pull!.number))}>Mark as ready for review</button>

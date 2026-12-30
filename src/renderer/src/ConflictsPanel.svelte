@@ -157,14 +157,14 @@
   .side { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px; text-align: left; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius-md); }
   .side small { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-weight: 550; }
   .side:hover { background: var(--surface); border-color: var(--edge-strong); }
-  .side.selected { background: var(--selected); border-color: var(--accent); }
-  .selected small { color: var(--accent); }
+  .side.selected { background: var(--selected); border-color: var(--edge-strong); }
+  .selected small { color: var(--text); }
   .deletion span { color: var(--danger); }
   .deletion.selected { border-color: var(--danger); background: var(--diff-remove); }
   pre { margin: 0; font: var(--text-sm)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
   .side pre { max-height: 32vh; overflow: auto; }
   .around { padding: 4px 12px; color: var(--muted); }
-  .custom { margin-top: 8px; padding: 8px 12px; background: var(--selected); border-left: 3px solid var(--accent); }
+  .custom { margin-top: 8px; padding: 8px 12px; background: var(--selected); border-left: 2px solid var(--edge-strong); }
   textarea {
     display: block;
     width: 100%;
@@ -175,7 +175,7 @@
     font: var(--text-sm)/1.55 var(--font-mono);
     color: var(--text);
     background: var(--panel);
-    border: 1px solid var(--accent);
+    border: 1px solid var(--edge-strong);
     border-radius: var(--radius-md);
     resize: vertical;
     tab-size: 2;

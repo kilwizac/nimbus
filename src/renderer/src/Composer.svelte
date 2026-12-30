@@ -670,7 +670,7 @@
           onfocus={() => picker = undefined}
           rows="2"
           maxlength="100000"
-          placeholder={(thread?.busy ? 'Queue a follow-up…' : thread ? 'Send a follow-up…' : 'Describe a task…') + (available && project ? '  @ for files, / for commands' : '')}
+          placeholder={thread?.busy ? 'Queue a follow-up…' : thread ? 'Send a follow-up…' : 'Describe a task…'}
           aria-label="Message"
           spellcheck="false"
         ></textarea>
@@ -945,10 +945,10 @@
   }
   h1 {
     flex: none;
-    font: 400 43px/51px var(--font-display);
+    font: 400 41px/51px var(--font-display);
     letter-spacing: -.032em;
     color: var(--display);
-    margin: var(--space-4) 0 var(--space-6);
+    margin: 18px 0 30px;
     text-align: center;
   }
   .composer {
@@ -957,15 +957,14 @@
     /* Controls sit 15px from every edge. Text lines up with the paperclip inside its button.
        The window zooms to 80%, so multiples of 2.5px keep nested edges on whole screen pixels. */
     padding: 15px;
-    background: linear-gradient(108deg, color-mix(in srgb, var(--accent) 4%, var(--surface)), var(--surface) 50%, color-mix(in srgb, var(--nimbus-rose) 4%, var(--surface)));
+    background: linear-gradient(110deg, #20262a, var(--surface) 50%, #282326);
     border: 1px solid var(--edge);
     border-radius: 24px;
-    box-shadow: var(--shadow-card);
     transition: border-color var(--fast);
   }
   .welcome .composer { flex: none; width: var(--content); }
-  .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 44%, var(--edge)); }
-  .composer.dragging { border-color: var(--accent); background: var(--accent-soft); }
+  .composer:focus-within { border-color: #747c8d; }
+  .composer.dragging { border-color: var(--accent); background: var(--selected); }
   .context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 90px; margin-bottom: var(--space-2); overflow-y: auto; }
   .attached { display: contents; }
   .message { position: relative; margin: 2px 6px 0; }
@@ -1001,13 +1000,13 @@
   .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
-  .toolbar { margin-top: var(--space-3); }
+  .toolbar { margin-top: 10px; }
   .toolbar .icon { margin-right: var(--space-2); }
   .open-project, .setup { gap: 7px; font-size: var(--text-body); font-weight: 500; border-radius: var(--radius-xl); height: 37px; }
-  .open-project { margin-left: auto; padding: 0 10px 0 14px; background: var(--accent); color: var(--on-accent); }
-  .open-project:hover { background: var(--focus); }
+  .open-project { margin-left: auto; padding: 0 10px 0 14px; background: var(--raised); color: var(--text); }
+  .open-project:hover { background: var(--edge); }
   .open-project:focus-visible, .send:focus-visible { outline-offset: 2px; }
-  .open-project kbd { margin-left: 3px; color: inherit; background: color-mix(in srgb, var(--on-accent) 8%, transparent); border-color: color-mix(in srgb, var(--on-accent) 32%, transparent); box-shadow: none; }
+  .open-project kbd { margin-left: 3px; }
   .setup { margin-right: auto; padding: 0 10px; color: var(--accent); }
   .setup:hover { background: var(--hover); }
   /* A tight toolbar shrinks in stages: the divider, model, then mode.
@@ -1028,13 +1027,13 @@
     margin-left: 8px;
     border-radius: 50%;
     justify-content: center;
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--text);
+    color: var(--canvas);
   }
   .send :global(svg) { stroke-width: 2.1; }
-  .send:hover:enabled { background: var(--focus); }
+  .send:hover:enabled { background: var(--display); }
   .send:disabled { background: var(--pressed); color: var(--muted); }
-  .stop { background: var(--raised); border-color: var(--edge-strong); color: var(--text); }
+  .stop { background: var(--raised); color: var(--text); }
   .stop:hover:enabled { background: var(--diff-remove); border-color: var(--danger); color: var(--danger); }
   .agents {
     flex-shrink: 1e6;
@@ -1063,8 +1062,7 @@
     /* A chevron has 3px of empty space on each side. Leave it out, so the visible gaps match. */
     padding-inline: 12px 9px;
     font-weight: 500;
-    background: var(--selected);
-    border-color: var(--edge);
+    background: var(--raised);
   }
   /* The selected agent opens into a pill with its model. The others fold back to an icon. */
   .label {
@@ -1091,7 +1089,7 @@
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
   .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
   .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled { background: var(--pressed); }
-  .toolbar button[aria-expanded="true"] { anchor-name: --picker; background: var(--accent-soft); color: var(--focus); }
+  .toolbar button[aria-expanded="true"] { anchor-name: --picker; background: var(--pressed); color: var(--text); }
   /* Lists float over the page. Opening one must never move the composer or conversation. */
   .options {
     inset: auto;
@@ -1177,10 +1175,10 @@
   .missingAgent, .trust { font-size: var(--text-sm); color: var(--muted); }
   .error button { color: var(--accent); display: inline; margin-left: var(--space-1); }
   .error button:hover { text-decoration: underline; }
-  .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: var(--space-3); gap: 2px 6px; font-size: var(--text-body); }
+  .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: var(--space-3); gap: 2px 6px; font-size: var(--text-sm); }
   .composer:has(.settings) ~ .quick { visibility: hidden; }
-  .quick button { gap: 7px; padding: 7px 10px; border-radius: var(--radius-md); color: var(--accent); }
-  .quick button:hover { background: var(--hover); }
+  .quick button { gap: 7px; padding: 7px 10px; border-radius: var(--radius-md); color: var(--muted); }
+  .quick button:hover { background: var(--hover); color: var(--text); }
   .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 22px 12px; font-size: var(--text-sm); line-height: 18px; color: var(--muted); }
   .welcome .limit { order: 0; width: var(--content); padding: 12px 22px 0; }
   .limit strong { font-weight: 500; color: var(--warning); }
