@@ -34,7 +34,7 @@ When an agent asks for permission, Nimbus shows you the request first. Read the 
 
 ### Keep several agents going
 
-Each conversation gets its own spot in the sidebar. A blue dot means the agent is working, and an amber dot means it needs you. Hold **Ctrl+Space** to peek at any thread without leaving the one you're in.
+Each conversation gets its own spot in the sidebar. A blue dot means the agent is working, and an amber dot means it needs you. Hold **Ctrl+Space** to peek at any thread without leaving the one you're in. Your threads are still there after a restart, and you can bring in past Codex and Claude sessions from **Threads**.
 
 ![The Nimbus thread list with three conversations and a preview of the one where Codex is waiting for a response](docs/threads.png)
 
@@ -98,7 +98,7 @@ On a Mac, use **Command** instead of Ctrl here. The [user guide](docs/guide.md) 
 
 Some agents start in a mode that lets them act without asking. Check the shield in the message box before your first message. [Security](SECURITY.md) has the details.
 
-Closing Nimbus clears your conversations from the app. Changes to your files stay, and agents may keep their own history.
+Nimbus saves your conversations on this computer until you close them. They aren't encrypted, and they can include code and command output. Agents may keep their own history too. The guide covers [what Nimbus keeps](docs/guide.md#what-nimbus-keeps).
 
 ## Help and contributing
 

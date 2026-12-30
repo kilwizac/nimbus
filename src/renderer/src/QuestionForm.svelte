@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ElicitationContentValue } from '@agentclientprotocol/sdk'
+  import type { ElicitationContentValue } from '@agentclientprotocol/sdk/unstable'
   import { answerError, type Form } from '../../shared/forms'
 
   let { form, onanswer, disabled }: {

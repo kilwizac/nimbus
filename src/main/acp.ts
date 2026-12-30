@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
+import { client } from '@agentclientprotocol/sdk'
 import {
-  client, methods, ndJsonStream, PROTOCOL_VERSION, RequestError, type ClientCapabilities, type ClientConnection
-} from '@agentclientprotocol/sdk'
+  methods, ndJsonStream, PROTOCOL_VERSION, RequestError,
+  type ClientApp, type ClientCapabilities, type ClientConnection
+} from '@agentclientprotocol/sdk/unstable'
 import type { Launch } from './agents'
 
 // Only chat connections collect a short diagnostic tail. Startup errors and
@@ -50,8 +52,9 @@ export function agentFailure(error: unknown, connection?: ClientConnection, star
     ?? (connection && (starting || connection.signal.aborted) ? knownCause(stderr.get(connection)) : undefined)
 }
 
-// Each conversation or account operation owns a separate stdio connection.
-export function connect(launch: Launch, cwd: string, app = client({ name: 'Nimbus' })) {
+// Each conversation or account operation owns a separate stdio connection. Only chat passes in a client
+// with draft ACP features, for cursors. The draft schema also drops usage limits it finds incomplete.
+export function connect(launch: Launch, cwd: string, app = client({ name: 'Nimbus' }) as unknown as ClientApp) {
   const child = spawn(launch.file, launch.args, {
     cwd, env: launch.env, windowsHide: true, stdio: 'pipe'
   })
@@ -76,7 +79,8 @@ export function connect(launch: Launch, cwd: string, app = client({ name: 'Nimbu
 export function initializeChat(connection: ClientConnection) {
   stderr.set(connection, '')
   return initialize(connection, undefined, {
-    session: { notices: {} }, elicitation: { form: {} }, plan: {},
+    // Cursors mark where a conversation can branch, which editing an earlier message needs.
+    session: { notices: {}, cursors: {} }, elicitation: { form: {} }, plan: {},
     // Codex and Claude send a command's output as it runs to clients that ask for it.
     _meta: { terminal_output_delta: true }
   })

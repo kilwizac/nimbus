@@ -1,38 +1,44 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    Archive, ArchiveRestore, BookOpen, Bug, Copy, GitBranch, GitPullRequest, LoaderCircle, PanelLeft, X
+    BookOpen, Bug, Copy, GitBranch, GitPullRequest, PanelLeft, X
   } from '@lucide/svelte'
   import {
     agentIds, agentInstalled, chatAvailable,
     type AgentId, type AgentSetupUpdate, type Configuration, type ContextMode, type HandoffCapsule,
-    type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
+    type PastSession, type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
-    activeSession, agents, append, canArchive, contextModes, ensureSessions, errorText, findThreadBySession,
-    formatCapsuleMarkdown, highestAttention, isRunning, isSettledForArchive, needsContextBridge, nextContextMode,
-    summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
-    threadStatusLabel, type Draft, type Thread, type ThreadNavigation
+    activeSession, agents, append, canArchive, contextModes, editPoint, ensureSessions, errorText, findThreadBySession,
+    formatCapsuleMarkdown, highestAttention, isRunning, needsContextBridge, nextContextMode, restoreThread, startsOver,
+    summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState, titleFrom,
+    type Draft, type Thread, type ThreadNavigation
   } from './workspace'
-  import AgentIcon from './AgentIcon.svelte'
+  import { savedThread, stored, unsaved } from './history'
+  import { transcript } from './transcript'
   import BlackboardPanel from './BlackboardPanel.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
   import HandoffDialog, { type HandoffConfirmOptions } from './HandoffDialog.svelte'
+  import ImportPanel from './ImportPanel.svelte'
   import ProjectPicker from './ProjectPicker.svelte'
   import { preferences, setPreference } from './preferences.svelte'
   import ReviewCard from './ReviewCard.svelte'
+  import SaveThread from './SaveThread.svelte'
   import SessionMenu from './SessionMenu.svelte'
   import Settings from './Settings.svelte'
   import Sidebar from './Sidebar.svelte'
+  import TagsPanel from './TagsPanel.svelte'
+  import ThreadsPanel from './ThreadsPanel.svelte'
+  import ThreadTitle from './ThreadTitle.svelte'
   import { applyLimits, limitNotice, selectedModel, watchLimits } from './usage.svelte'
   import UpdateButton from './UpdateButton.svelte'
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off'
+  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Tags' | 'Past sessions'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -49,9 +55,12 @@
   let path = $state('')
   let threads = $state<Thread[]>([])
   let activeThreads = $derived(threads.filter(t => !t.archived))
-  let archivedThreads = $derived(threads.filter(t => t.archived))
-  // The Threads dialog is newest first. Append new shortcuts at the bottom of the rail.
-  let rail = $derived(activeThreads.toReversed())
+  // The Threads dialog is newest first. Append new shortcuts at the bottom of the rail, below pinned threads.
+  let rail = $derived.by(() => {
+    const ordered = activeThreads.toReversed()
+    return [...ordered.filter(t => t.pinned), ...ordered.filter(t => !t.pinned)]
+  })
+  let knownTags = $derived([...new Set(threads.flatMap(t => t.tags ?? []))].sort((a, b) => a.localeCompare(b)))
   let navigation = $state.raw<ThreadNavigation>()
   let terminalCount = 0
   let active = $state<Thread>()
@@ -72,15 +81,18 @@
   let draftProject = ''
   let checkingClis = $state(false)
   const preloaded = new Set<string>()
-  const pendingHandoffContexts = new Map<string, PromptContextPayload>()
+  // Threads from an earlier run whose agent hasn't been reached yet.
+  const dormant = new Set<string>()
+  let loaded = $state(false)
   let handoffToken = 0
   let composer = $state<Composer>()
   let updateButton = $state<UpdateButton>()
+  let conversation = $state<Conversation>()
+  let threadTitle = $state<ThreadTitle>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
   let running = $derived(activeThreads.filter(t => t.busy).length)
   let waiting = $derived(activeThreads.filter(t => threadState(t) === 'waiting').length)
-  let settled = $derived(activeThreads.filter(isSettledForArchive))
   let hiddenAttention = $derived(!sidebar ? highestAttention(activeThreads) : undefined)
   let mac = $derived(workspace?.platform === 'darwin')
   let revealLabel = $derived(mac ? 'Show in Finder' : 'Show in Explorer')
@@ -104,7 +116,6 @@
     ? limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents) : undefined)
   // Worth showing only once there's little room left. The session menu always has the numbers.
   let contextUsed = $derived(active?.usage && active.usage.size > 0 ? Math.round(active.usage.used / active.usage.size * 100) : 0)
-  let matchingThreads = $derived([...activeThreads, ...archivedThreads].filter(t => matchesSearch(t, query)))
   let matchingStarters = $derived(!active && (query.trim() || !threads.length)
     ? starters.filter(s => s.name.toLowerCase().includes(query.trim().toLowerCase())) : [])
   let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
@@ -130,6 +141,33 @@
   $effect(() => {
     if (workspace) void api.setBadge(waiting).catch(() => {})
   })
+
+  const homeDraft = () => ({ text: draft.draft.slice(0, 100_000), agent: draftAgent, project: path || undefined })
+  $effect(() => {
+    if (!loaded) return
+    const next = homeDraft()
+    const timer = setTimeout(() => void api.saveDraft(next).catch(() => {}), 500)
+    return () => clearTimeout(timer)
+  })
+
+  let saveFailed = false
+  function reportSave(e: unknown) {
+    // Once is enough. A full disk would otherwise bring this back every second.
+    if (!saveFailed) error = 'Couldn’t save your conversations. ' + errorText(e)
+    saveFailed = true
+  }
+
+  function saveBeforeClosing() {
+    if (!loaded) return
+    const changed = threads.filter(t => !t.terminal && (unsaved.has(t.id) || !stored.has(t.id)))
+    api.flushHistory(changed.map(savedThread), homeDraft())
+  }
+
+  function addThread(thread: Thread) {
+    thread.createdAt ??= Date.now()
+    threads.unshift(thread)
+    return threads[0]
+  }
 
   function modelFor(agent: AgentId) {
     if (current.agent === agent && current.settings) return selectedModel(current.settings)
@@ -221,12 +259,38 @@
         preloadAvailable()
       }
     })
-    api.workspace().then(data => {
+    const loading = api.loadHistory().catch(e => {
+      error = 'Couldn’t open your saved conversations. ' + errorText(e)
+      return undefined
+    })
+    Promise.all([api.workspace(), loading]).then(([data, saved]) => {
       if (unmounted) return
+      if (saved) {
+        const resumable = new Set(saved.resumable)
+        threads = saved.threads.map(item => restoreThread(item, resumable)).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+        for (const { id } of threads) {
+          stored.set(id, '')
+          dormant.add(id)
+        }
+        if (saved.unreadable) {
+          error = saved.unreadable === 1 ? 'One saved conversation couldn’t be read.' : `${saved.unreadable} saved conversations couldn’t be read.`
+        }
+      }
       workspace = { ...data, ...early?.setup }
       checkingClis = early?.checking ?? !!data.checkingClis
       draftAgent = startAgent()
       path = data.projects[0]?.path ?? ''
+      const unsent = saved?.draft
+      if (unsent?.text) {
+        if (agentInstalled(workspace.launchers[unsent.agent])) {
+          draftAgent = unsent.agent
+          pickedAgent = true
+        }
+        drafts[draftAgent].draft = unsent.text
+        if (data.projects.some(p => p.path === unsent.project)) path = unsent.project!
+      }
+      // Nothing is written until what was there has been read.
+      loaded = !!saved
       draftProject = path
       // Pass the reactive copy, which follows later CLI checks.
       stopLimits = watchLimits(workspace)
@@ -422,25 +486,30 @@
     active.outcome = session.outcome
     if (preferredMode) active.pendingContextMode = preferredMode
     else if (needsContextBridge(active, agent) && !active.pendingContextMode) active.pendingContextMode = 'relay'
-    if (!session.settings && !session.configuring && !session.preloading && !session.closed && workspace && chatAvailable(workspace.launchers[agent])) {
-      const targetThread = active
-      const targetSession = session
-      targetSession.preloading = true
-      targetThread.preloading = true
-      void api.preload({
-        id: targetSession.sessionId, agent, project: targetThread.project.path,
-        threadId: targetThread.id, readOnly: targetSession.role === 'cold-read'
-      }).then(settings => {
-        if (settings) {
-          targetSession.settings = settings
-          if (targetThread.agent === agent) targetThread.settings = settings
-        }
-      }).catch(() => {}).finally(() => {
-        targetSession.preloading = false
-        if (targetThread.agent === agent) targetThread.preloading = false
-      })
-    }
+    connect(active)
     tick().then(() => composer?.focus())
+  }
+
+  // Starts a thread's agent, so its settings and commands are there before the next message.
+  function connect(thread: Thread) {
+    const session = activeSession(thread)
+    const { agent } = session
+    if (session.settings || session.configuring || session.preloading || session.closed) return
+    if (!workspace || !chatAvailable(workspace.launchers[agent])) return
+    session.preloading = true
+    thread.preloading = true
+    void api.preload({
+      id: session.sessionId, agent, project: thread.project.path,
+      threadId: thread.id, readOnly: session.role === 'cold-read'
+    }).then(settings => {
+      if (settings) {
+        session.settings = settings
+        if (thread.agent === agent) thread.settings = settings
+      }
+    }).catch(() => {}).finally(() => {
+      session.preloading = false
+      if (thread.agent === agent) thread.preloading = false
+    })
   }
 
   function promoteMessage(agent: AgentId, messageId: string) {
@@ -530,7 +599,48 @@
     active = thread
     settleAttention(thread)
     if (!draft.draft) path = thread.project.path
+    if (dormant.delete(thread.id) && !thread.terminal && !thread.archived) connect(thread)
     tick().then(() => composer?.focus())
+  }
+
+  function rename(thread: Thread, title: string) {
+    thread.title = title
+    thread.titled = 'user'
+    const owner = thread.sessions?.[threadParticipants(thread)[0]]
+    // The agent's own list is a convenience. The name in Nimbus is already saved.
+    if (owner && !thread.terminal) void api.renameSession(owner.sessionId, title).catch(() => {})
+  }
+
+  async function copyTranscript(thread: Thread) {
+    try { await api.copyText(transcript(thread)) }
+    catch (e) { error = 'Couldn’t copy the transcript. ' + errorText(e) }
+  }
+
+  async function exportTranscript(thread: Thread) {
+    try { await api.exportTranscript(thread.title, transcript(thread)) }
+    catch (e) { error = 'Couldn’t export the transcript. ' + errorText(e) }
+  }
+
+  async function importSession(agent: AgentId, past: PastSession) {
+    if (!workspace) return
+    const id = crypto.randomUUID()
+    const imported = await api.importSession({ id, agent, past: past.id })
+    if (!imported) return
+    const { project, settings, updates } = imported
+    const thread: Thread = {
+      id, project, agent, settings, title: imported.title, messages: [], busy: false, closed: false, draft: '',
+      participants: [agent], titled: 'agent'
+    }
+    const session = ensureSessions(thread)[agent]!
+    for (const update of updates) append(thread, update, { agent, sessionId: id })
+    session.lastSeenTurnIndex = thread.messages.filter(m => m.type === 'user').length
+    if (!workspace.projects.some(p => p.path === project.path)) workspace.projects.push(project)
+    select(addThread(thread))
+  }
+
+  function openImported(sessionId: string) {
+    const match = findThreadBySession(threads, sessionId)
+    if (match) select(match.thread)
   }
 
   async function openProject(nextPath = '') {
@@ -539,8 +649,10 @@
       if (!nextPath) {
         const selected = await api.openProject()
         if (!selected) return
-        if (!workspace.projects.some(p => p.path === selected.path)) workspace.projects.push(selected)
         nextPath = selected.path
+        if (!workspace.projects.some(p => p.path === selected.path)) workspace.projects.push(selected)
+      } else {
+        void api.useProject(nextPath).catch(() => {})
       }
       panel = undefined
       if (active) newSession(nextPath)
@@ -555,6 +667,23 @@
       panel = undefined
       error = errorText(e)
     }
+  }
+
+  async function forgetProject(projectPath: string) {
+    if (!workspace) return
+    for (const id of await api.forgetProject(projectPath)) {
+      const match = findThreadBySession(threads, id)
+      if (!match) continue
+      const { thread, agent } = match
+      const session = ensureSessions(thread)[agent]
+      if (session) session.lastSeenTurnIndex = 0
+      if (thread.agent === agent && startsOver(thread)) thread.pendingContextMode ??= 'full'
+    }
+    workspace.projects = workspace.projects.filter(p => p.path !== projectPath)
+    if (path !== projectPath) return
+    path = workspace.projects[0]?.path ?? ''
+    resetAllDrafts(true)
+    preloadAvailable(path)
   }
 
   async function reveal(projectPath: string) {
@@ -615,15 +744,16 @@
 
   function fallbackMessagesFor(thread: Thread) {
     if (thread.terminal) return []
-    return thread.messages
-      .filter(m => m.type !== 'thought' && m.type !== 'divider')
+    const messages = thread.messages.filter(m => m.type !== 'thought' && m.type !== 'divider')
+    // The first message says what the thread is for. After that, the latest ones matter most.
+    return (messages.length > 300 ? [messages[0], ...messages.slice(-299)] : messages)
       .map(m => ({
         id: m.id,
         type: m.type as 'user' | 'text' | 'error' | 'status' | 'tool' | 'plan',
         agent: m.agent ?? thread.agent,
-        text: m.text,
+        text: m.text.slice(0, 20_000),
         toolStatus: m.tool?.status,
-        locations: m.tool?.locations?.map(l => l.path).filter(Boolean)
+        locations: m.tool?.locations?.map(l => l.path).filter(Boolean).slice(0, 100)
       }))
   }
 
@@ -706,9 +836,7 @@
           fromMessageId
         }
       }
-      threads.unshift(term)
-      const created = threads[0]
-      select(created)
+      select(addThread(term))
       return
     }
 
@@ -743,7 +871,7 @@
             project: targetProject,
             agent: targetAgent,
             settings: res.settings,
-            title: (goalText || source.title).slice(0, 90),
+            title: goalText ? titleFrom(goalText) : source.title,
             messages: [],
             busy: false,
             closed: false,
@@ -764,8 +892,7 @@
             text: `Forked from “${source.title}”`,
             agent: targetAgent
           }, { agent: targetAgent, sessionId: newThreadId })
-          threads.unshift(forked)
-          const created = threads[0]
+          const created = addThread(forked)
           if (options.archiveSource && canArchive(source)) archiveThreads([source])
           select(created)
           if (options.sendNow && goalText) await send()
@@ -807,13 +934,14 @@
       id: newThreadId,
       project: targetProject,
       agent: targetAgent,
-      title: (goalText || source.title).slice(0, 90),
+      title: goalText ? titleFrom(goalText) : source.title,
       messages: [],
       busy: false,
       closed: false,
       draft: goalText,
       participants: [targetAgent],
       pendingContextMode: contextMode,
+      pendingContext: context,
       handoff: {
         parentThreadId: source.id,
         parentTitle: source.title,
@@ -835,9 +963,7 @@
       contextDetail: detailParts.join('\n') || undefined
     }, { agent: targetAgent, sessionId: newThreadId })
 
-    pendingHandoffContexts.set(newThreadId, context)
-    threads.unshift(handedOff)
-    const created = threads[0]
+    const created = addThread(handedOff)
     if (options.archiveSource && canArchive(source)) archiveThreads([source])
     select(created)
     if (options.sendNow && goalText) await send()
@@ -876,18 +1002,6 @@
     }
   }
 
-  function matchesSearch(thread: Thread, raw: string) {
-    const q = raw.trim().toLowerCase()
-    if (!q) return true
-    if (thread.title.toLowerCase().includes(q)) return true
-    if (thread.project.name.toLowerCase().includes(q)) return true
-    if (thread.terminal) return false
-    if (threadParticipants(thread).some(a => agents[a].name.toLowerCase().includes(q) || a.includes(q))) return true
-    return thread.messages.some(m =>
-      m.text.toLowerCase().includes(q) ||
-      (m.tool?.locations?.some(l => l.path.toLowerCase().includes(q)) ?? false)
-    )
-  }
   function terminalAttention(thread: Thread) {
     if (thread.closed || (active === thread && windowFocused)) return
     const first = thread.attention !== 'terminal'
@@ -906,12 +1020,11 @@
     if (!project) return
     // This is a new, interactive process. Never forward the composer draft.
     terminalCount++
-    threads.unshift({
+    select(addThread({
       id: crypto.randomUUID(), project, agent: 'claude', terminal: true,
       title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
       messages: [], busy: false, closed: false, draft: ''
-    })
-    select(threads[0])
+    }))
   }
 
   function showTerminal() {
@@ -929,33 +1042,99 @@
       forgetPreload(promoted.id)
       const created: Thread = {
         id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage,
-        title: text.split('\n')[0].slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
+        title: titleFrom(text), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
         participants: [promoted.agent]
       }
       ensureSessions(created)
-      threads.unshift(created)
-      active = threads[0]
+      active = addThread(created)
       tick().then(() => composer?.focus())
       drafts[promoted.agent] = makeDraft(promoted.agent)
       draftAgent = startAgent()
       pickedAgent = false
     }
-    const thread = active
+    active.draft = ''
+    await prompt(active, text)
+  }
+
+  // Goes back to a message and sends something else instead.
+  async function resend(thread: Thread, messageId: string, text: string) {
+    const point = editPoint(thread, messageId)
+    if (!point || !workspace || thread.busy) return
+    const { index, agent, first, cursor } = point
+    if (!chatAvailable(workspace.launchers[agent])) {
+      error = agents[agent].name + ' is unavailable, so this message can’t be sent again.'
+      return
+    }
+    const old = ensureSessions(thread)[agent]
+    const sessionId = crypto.randomUUID()
+    const role = old?.role ?? 'driver'
+    thread.busy = true
+    let result: Awaited<ReturnType<typeof api.rewindSession>>
+    try {
+      result = await api.rewindSession({
+        id: old?.sessionId ?? thread.id, newSessionId: sessionId, agent, project: thread.project.path, threadId: thread.id,
+        readOnly: role === 'cold-read' ? true : undefined, cursor: first ? undefined : $state.snapshot(cursor)
+      })
+    } catch (e) {
+      error = 'Couldn’t edit this message. ' + errorText(e)
+      return
+    } finally {
+      thread.busy = false
+      if (old) old.busy = false
+    }
+    // Stopped or closed while the agent was going back. Nothing has changed yet.
+    if (thread.stopping || !threads.includes(thread)) {
+      thread.stopping = false
+      if (old) old.stopping = false
+      void api.closeSession(sessionId).catch(() => {})
+      return
+    }
+    // What this agent was told when it joined is part of what's being sent again.
+    let start = index
+    while (thread.messages[start - 1]?.type === 'divider' && thread.messages[start - 1].agent === agent) start--
+    const joined = thread.messages.slice(start, index).findLast(m => m.contextMode)?.contextMode
+    const removed = thread.messages.slice(start)
+    thread.messages = thread.messages.slice(0, start)
+    // Agents that also spoke after this point know things that are no longer in the thread.
+    for (const [id, session] of Object.entries(thread.sessions ?? {}) as [AgentId, typeof old][]) {
+      if (!session || (id !== agent && !removed.some(m => m.type !== 'divider' && m.agent === id))) continue
+      void api.closeSession(session.sessionId).catch(() => {})
+      delete thread.sessions![id]
+    }
+    const users = thread.messages.filter(m => m.type === 'user')
+    thread.sessions![agent] = {
+      sessionId, agent, role, settings: result.settings, busy: false, closed: false,
+      lastSeenTurnIndex: result.forked ? users.findLastIndex(m => (m.agent ?? agent) === agent) + 1 : 0
+    }
+    const left = new Set(thread.messages.map(m => m.agent))
+    thread.participants = thread.participants?.filter(id => id === agent || left.has(id))
+    thread.agent = agent
+    thread.closed = false
+    thread.settings = result.settings
+    thread.commands = undefined
+    thread.usage = undefined
+    thread.reviews = []
+    thread.pendingContextMode = startsOver(thread) ? 'full' : joined
+    await prompt(thread, text)
+  }
+
+  async function prompt(thread: Thread, text: string) {
     if (thread.archived) {
       thread.archived = false
       thread.archivedAt = undefined
       clearUndoFor(thread.id)
     }
+    dormant.delete(thread.id)
     const session = activeSession(thread)
     if (session.closed) return
     const usedSessionId = session.sessionId
     const usedAgent = session.agent
-    const prebuiltContext = pendingHandoffContexts.get(thread.id)
+    const prebuiltContext = thread.pendingContext
+    const restarted = startsOver(thread)
     const bridgeNeeded = !prebuiltContext && needsContextBridge(thread, usedAgent)
     const attached = thread.attachedThreads ?? []
     const contextMode = nextContextMode(thread)
 
-    thread.draft = ''
     thread.busy = true
     thread.stopping = false
     thread.attention = undefined
@@ -967,7 +1146,7 @@
 
     let context: PromptContextPayload | undefined
     if (prebuiltContext) {
-      pendingHandoffContexts.delete(thread.id)
+      thread.pendingContext = undefined
       context = attached.length
         ? {
             ...prebuiltContext,
@@ -1019,7 +1198,7 @@
         session.role = contextMode === 'cold-read' ? 'cold-read' : 'driver'
         append(thread, {
           type: 'divider',
-          text: `${agents[usedAgent].name} joined · ${contextModes[contextMode].label}`,
+          text: `${agents[usedAgent].name} ${restarted ? 'started a new session' : 'joined'} · ${contextModes[contextMode].label}`,
           agent: usedAgent,
           contextMode,
           contextDetail: detailParts.join('\n') || undefined
@@ -1051,7 +1230,7 @@
       if (thread.agent === usedAgent) thread.outcome = outcome
       if (outcome === 'unsent') {
         if (!thread.draft) thread.draft = text
-        if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
+        if (prebuiltContext) thread.pendingContext = prebuiltContext
         else if (bridgeNeeded) thread.pendingContextMode = contextMode
       } else {
         session.lastSeenTurnIndex = thread.messages.filter(m => m.type === 'user').length
@@ -1076,7 +1255,7 @@
       if (active !== thread || !windowFocused) thread.attention = 'problem'
       notify(thread, 'ran into a problem', 'attention', usedAgent)
       if (!thread.draft) thread.draft = text
-      if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
+      if (prebuiltContext) thread.pendingContext = prebuiltContext
       else if (bridgeNeeded) thread.pendingContextMode = contextMode
     } finally {
       session.busy = false
@@ -1090,13 +1269,15 @@
 
   async function closeSession(thread: Thread) {
     const { id } = thread
-    pendingHandoffContexts.delete(id)
     await Promise.allSettled(threadSessionIds(thread).map(sid => api.closeSession(sid)))
     if (thread.handoff?.worktree) {
       void api.discardWorktree(thread.handoff.worktree.path).catch(() => {})
     }
     clearUndoFor(id)
     threads = threads.filter(t => t.id !== id)
+    stored.delete(id)
+    unsaved.delete(id)
+    if (!thread.terminal) void api.deleteThread(id).catch(e => error = 'Couldn’t delete the saved conversation. ' + errorText(e))
     if (active?.id === id) newSession()
     if (panel === 'Close session') panel = undefined
     closing = undefined
@@ -1152,6 +1333,11 @@
     if (panel) return
     // Esc closes an open menu or panel first. It shouldn't also stop the agent.
     if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen && !blackboardOpen && !menuOpen) cancelThread(active)
+    if (event.key === 'F2' && active) {
+      event.preventDefault()
+      void threadTitle?.edit()
+      return
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return
     if (event.shiftKey) {
       const lower = event.key.toLowerCase()
@@ -1167,6 +1353,10 @@
     switch (event.key.toLowerCase()) {
       case 'n': newSession(); break
       case 'k': show('Threads'); break
+      case 'f':
+        if (!active || active.terminal) return
+        conversation?.find()
+        break
       case 'o': void openProject(); break
       case 'b': toggleSidebar(); break
       case ',': show('Settings'); break
@@ -1177,7 +1367,11 @@
 </script>
 
 <svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
-  onfocus={handleFocus} onblur={handleBlur} />
+  onfocus={handleFocus} onblur={handleBlur} onbeforeunload={saveBeforeClosing} />
+
+{#if loaded}
+  {#each threads.filter(t => !t.terminal) as thread (thread.id)}<SaveThread {thread} onerror={reportSave} />{/each}
+{/if}
 
 <div class={['shell', { mac }]} style:--scale={workspace?.scale}>
   <header>
@@ -1207,7 +1401,11 @@
     <main>
       {#if active}
         <div class="session-bar">
-          <span class="truncate title" title={active.title}>{active.title}</span>
+          {#key active.id}
+            {const thread = $derived(active)}
+            <ThreadTitle bind:this={threadTitle} title={thread.title} onrename={title => rename(thread, title)} />
+          {/key}
+          {#each active.tags ?? [] as tag (tag)}<span class="badge truncate">{tag}</span>{/each}
           {#if active.archived}
             <span class="badge">Archived</span>
           {/if}
@@ -1215,6 +1413,11 @@
             <span class="usage" title="Latest context use reported by the agent">{contextUsed}% context used</span>
           {/if}
           <SessionMenu thread={active} {modifier} {revealLabel} onopen={open => menuOpen = open}
+            onrename={() => threadTitle?.edit()}
+            ontags={() => show('Tags')}
+            onfind={() => conversation?.find()}
+            oncopy={() => active && copyTranscript(active)}
+            onexport={() => active && exportTranscript(active)}
             onhandoff={() => openHandoff()}
             onoverview={() => document.getElementById('blackboard')?.showPopover()}
             onarchive={() => active && archiveThreads([active])}
@@ -1276,7 +1479,8 @@
           {#if !active?.terminal}
             {#if active}
               {#key active.id}
-                <Conversation thread={active} onbranch={id => openHandoff(id)} onpromote={promoteMessage} />
+                <Conversation bind:this={conversation} thread={active} onbranch={id => openHandoff(id)} onpromote={promoteMessage}
+                  onedit={(id, text) => active && resend(active, id, text)} />
               {/key}
               {#if active.reviews?.length}
                 {#key active.reviews[0].id}
@@ -1328,70 +1532,13 @@
   <BlackboardPanel thread={active} onswitch={agent => switchThreadAgent(agent)} onopen={open => blackboardOpen = open} />
 {/if}
 
-{#snippet sessionRow(thread: Thread)}
-  {const state = $derived(threadState(thread))}
-  {const status = $derived(threadStatusLabel(thread))}
-  <div class="row">
-    <button class={['item', { archived: thread.archived }]} title={thread.title + (status ? ' · ' + status : '')}
-      onclick={() => select(thread)} aria-current={active === thread}>
-      {#if thread.busy && !thread.reviews?.length}<LoaderCircle class="spin" size={17} />{:else}<AgentIcon agent={thread.agent} />{/if}
-      <span class="truncate">{thread.title}</span>
-      {#if thread.archived}
-        <span class="tag">Archived</span>
-      {:else if status && status !== 'Running'}
-        <span class={['tag', state]}>{status}</span>
-      {/if}
-      <small class="truncate">{thread.project.name}</small>
-    </button>
-    {#if !thread.terminal}
-      {#if thread.archived}
-        <button class="icon" title="Unarchive session" aria-label="Unarchive session"
-          onclick={() => unarchiveSession(thread, false)}><ArchiveRestore size={16} /></button>
-      {:else if canArchive(thread)}
-        <button class="icon" title="Archive session" aria-label="Archive session"
-          onclick={() => archiveThreads([thread])}><Archive size={16} /></button>
-      {:else}
-        <span class="slot"></span>
-      {/if}
-    {:else}
-      <span class="slot"></span>
-    {/if}
-    <button class="icon" title={thread.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
-      onclick={() => confirmClose(thread)}><X size={16} /></button>
-  </div>
-{/snippet}
-
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
-    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : undefined}>
+    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
     {#if panel === 'Threads'}
-      <input type="search" aria-label="Search threads" placeholder="Search threads and messages…" bind:value={query} />
-      <div class="results">
-        {#if query.trim()}
-          {#each matchingThreads as thread (thread.id)}
-            {@render sessionRow(thread)}
-          {:else}
-            {#if !matchingStarters.length}<p>{threads.length ? 'No matching threads.' : 'Your threads will appear here after you send a message.'}</p>{/if}
-          {/each}
-        {:else}
-          {#each activeThreads as thread (thread.id)}
-            {@render sessionRow(thread)}
-          {:else}
-            <p>{archivedThreads.length ? 'No active threads.' : 'Your threads will appear here after you send a message.'}</p>
-          {/each}
-          {#if settled.length}
-            <button class="text-action" onclick={() => archiveThreads(settled)}>Archive settled ({settled.length})</button>
-          {/if}
-          {#if archivedThreads.length}
-            <details class="archived-group" open={!activeThreads.length}>
-              <summary>Archived ({archivedThreads.length})</summary>
-              {#each archivedThreads as thread (thread.id)}
-                {@render sessionRow(thread)}
-              {/each}
-            </details>
-          {/if}
-        {/if}
-      </div>
+      <ThreadsPanel {threads} {active} bind:query hasOther={matchingStarters.length > 0}
+        onselect={select} onclose={confirmClose} onarchive={archiveThreads}
+        onunarchive={thread => unarchiveSession(thread, false)} onimport={() => show('Past sessions')} />
       {#if matchingStarters.length}
         <div class="starters">
           <small>Prompt shortcuts</small>
@@ -1407,7 +1554,7 @@
         </div>
       {/if}
     {:else if panel === 'Settings'}
-      <Settings {workspace} {checkingClis} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent}
+      <Settings {workspace} {checkingClis} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent} onforget={forgetProject}
         onchecked={setup => {
           if (!workspace) return
           Object.assign(workspace, setup)
@@ -1431,6 +1578,11 @@
         canArchiveSource={canArchive(handoffSource)}
         onconfirm={executeHandoff}
         oncancel={() => { clearHandoff(); panel = undefined }} />
+    {:else if panel === 'Past sessions'}
+      <ImportPanel available={agentIds.filter(agent => workspace && chatAvailable(workspace.launchers[agent]))} project={project?.path}
+        onopen={openImported} onimport={importSession} onsetup={agent => show('Settings', agent)} />
+    {:else if panel === 'Tags' && active}
+      <TagsPanel thread={active} known={knownTags} />
     {:else if panel === 'Close session'}
       <p>{closing?.terminal
         ? 'This will close the terminal and stop any work still running in it.'
@@ -1534,8 +1686,8 @@
     border-bottom: 1px solid #2e3748;
   }
   .terminal-banner span { flex: 1; }
-  .title { font-weight: 500; padding-left: 8px; margin-right: auto; }
   .badge {
+    max-width: 140px;
     font-size: 12px;
     padding: 2px 8px;
     border-radius: 999px;
@@ -1576,49 +1728,14 @@
     background: #1f222a;
     border: 1px solid var(--edge);
   }
-  .undo-action, .text-action { color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
-  .undo-action:hover, .text-action:hover { text-decoration: underline; }
-  .results > .text-action { margin-top: 6px; padding: 6px 0; }
-  .archived-group { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .archived-group summary {
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--muted);
-    padding: 4px 0 8px;
-    list-style: none;
-  }
-  .archived-group summary::before { content: '▸ '; }
-  .archived-group[open] summary::before { content: '▾ '; }
-  .item.archived { color: var(--muted); }
-  .tag {
-    flex: none;
-    font-size: 11px;
-    line-height: 16px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    color: var(--muted);
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    white-space: nowrap;
-  }
-  .tag.waiting { color: #f6c676; border-color: #5b4929; background: #2a2318; }
-  .tag.problem { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
-  .tag.ready { color: #7fd1a5; border-color: #2c5240; background: #182820; }
+  .undo-action { color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .undo-action:hover { text-decoration: underline; }
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  input, .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
-  input { width: 100%; }
-  input::placeholder { color: var(--muted); }
-  .results { margin-top: 14px; }
-  .row { display: flex; align-items: center; gap: 3px; }
-  /* Holds the archive button's place, so project names stay in one column. */
-  .slot { flex: 0 0 30px; }
+  .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
   /* Hover fills extend past the text so icons line up with the dialog title. */
   .item { width: calc(100% + 20px); min-width: 0; min-height: 40px; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
-  .row .item { margin-right: 0; }
   .item:hover { background: var(--hover); }
-  .item[aria-current="true"] { background: var(--selected); }
-  .item small { max-width: 36%; }
   .starters { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
   .starters small { display: block; padding: 6px 0; }
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }

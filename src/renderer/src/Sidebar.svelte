@@ -50,12 +50,12 @@
         {const state = $derived(threadState(thread))}
         {const status = $derived(threadStatusLabel(thread))}
         {const shortcut = $derived(i < 9 ? ' (' + modifier + '+' + (i + 1) + ')' : '')}
-        {const name = $derived(thread.title + ' · ' + thread.project.name + (status ? ' · ' + status : ''))}
+        {const name = $derived(thread.title + ' · ' + thread.project.name + (thread.pinned ? ' · Pinned' : '') + (status ? ' · ' + status : ''))}
         {const participants = $derived(thread.terminal ? [] : threadParticipants(thread))}
         {const secondary = $derived(participants.length > 1 ? (participants.findLast(a => a !== thread.agent) ?? participants[1]) : undefined)}
         {const parentAgent = $derived(thread.handoff?.parentAgents[0])}
         {const fromPrefix = $derived(parentAgent ? 'From ' + agents[parentAgent].name + ' · ' : '')}
-        <div class="slot" {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
+        <div class={['slot', { divided: !thread.pinned && threads[i - 1]?.pinned }]} {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
           <button class={['thread', { current, highlighted: navigation?.thread === thread }]}
             aria-label={name} aria-current={current} title={name + shortcut}
             aria-keyshortcuts={i < 9 ? (modifier === '⌘' ? 'Meta+' : 'Control+') + (i + 1) : undefined}
@@ -160,6 +160,9 @@
   .list { width: 100%; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
   .slot, .mark { display: flex; align-items: center; justify-content: center; }
   .slot { height: 52px; }
+  /* Pinned threads come first. */
+  .divided { position: relative; height: 61px; padding-top: 9px; }
+  .divided::before { content: ''; position: absolute; top: 4px; width: 34px; height: 1px; background: #34373f; }
   .mark { position: relative; width: 40px; height: 40px; flex: none; }
   .mark.ended { opacity: .55; }
   .co-agent {

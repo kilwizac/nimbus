@@ -1,15 +1,20 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
   agentIds, agents, links, scales,
-  type AgentId, type AgentSetup, type Limits, type SessionKey, type Project,
+  type AgentId, type AgentSetup, type ForkSessionResult, type ImportedSession, type Limits, type PastSession,
+  type PastSessions, type SavedHistory, type SavedThread, type SessionKey, type SessionUpdate, type Project,
   type Tool, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
 import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
-import { applyScale, getScale, saveScale, scaledWindow } from './scale'
+import { History, homeDraft, type SavedSession } from './history'
+import { listPastSessions } from './past'
+import { applyScale, getScale, rememberBounds, savedBounds, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
 import { checkForUpdate, getUpdate, installUpdate, startUpdates } from './updates'
@@ -82,6 +87,15 @@ const forkSessionSchema = z.object({
   project: z.string(),
   threadId: z.uuid().optional()
 })
+const rewindSchema = sessionSchema.extend({
+  newSessionId: z.uuid(),
+  cursor: z.object({ session: z.string().max(300), id: z.string().max(1_000) }).optional()
+})
+const savedThreadSchema = z.object({
+  id: z.uuid(),
+  sessionIds: z.array(z.uuid()).max(50),
+  data: z.string()
+})
 const auditReviewSchema = z.object({
   sessionId: z.uuid(),
   requestId: z.uuid(),
@@ -99,7 +113,13 @@ function setupBridge(window: BrowserWindow) {
   const sessionThreads = new Map<string, string>()
   const knownThreads = new Set<string>()
   const ledger = new ThreadLedger()
-  const worktrees = new WorktreeManager()
+  const history = new History(join(app.getPath('userData'), 'history'))
+  const worktrees = new WorktreeManager(join(app.getPath('userData'), 'worktrees'), history.worktrees,
+    saved => history.saveWorktrees(saved))
+  // How to pick up each session that was saved in an earlier run.
+  const savedSessions = new Map<string, SavedSession>()
+  // What each agent last listed. Only these can be imported.
+  const pastSessions = new Map<AgentId, PastSession[]>()
   const accounts = new Map<AgentId, AbortController>()
   const limitReads = new Map<AgentId, { result: Promise<Limits>; cancel: AbortController }>()
   const limitsReadAt = new Map<AgentId, number>()
@@ -108,13 +128,25 @@ function setupBridge(window: BrowserWindow) {
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
   let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
-  // Opening a folder trusts it. Only folders opened here (or Nimbus-created worktrees) can run agents.
+  // Opening a folder trusts it, until it's removed in Settings. Only folders opened here (or
+  // Nimbus-created worktrees) can run agents.
   function addProject(path: string) {
     const project = { name: basename(path) || path, path }
     projects.set(path, project)
     return project
   }
-  if (!app.isPackaged) addProject(app.getAppPath())
+  for (const path of history.projects) addProject(path)
+  if (!app.isPackaged && !projects.has(app.getAppPath())) addProject(app.getAppPath())
+
+  // Keeps the folders used last at the top of the list.
+  function useProject(path: string) {
+    if (!projects.has(path)) return
+    try {
+      history.useProject(path)
+    } catch {
+      // The folder still works. It just isn't remembered.
+    }
+  }
 
   function projectPath(value: unknown) {
     if (typeof value !== 'string' || (!projects.has(value) && !worktrees.has(value))) {
@@ -177,7 +209,7 @@ function setupBridge(window: BrowserWindow) {
     const initial = await getAgentSetup()
     void runCliCheck(true).catch(() => {})
     return {
-      projects: [...projects.values()],
+      projects: [...projects.values()].filter(project => existsSync(project.path)),
       ...initial,
       checkingClis: true,
       platform: process.platform,
@@ -279,7 +311,30 @@ function setupBridge(window: BrowserWindow) {
 
   handle('project:open', async () => {
     const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
-    return result.canceled ? null : addProject(result.filePaths[0])
+    if (result.canceled) return null
+    const project = addProject(result.filePaths[0])
+    useProject(project.path)
+    return project
+  })
+  handle('project:use', (value: unknown) => useProject(z.string().parse(value)))
+  // Returns the sessions that can't be resumed if the folder is opened again.
+  handle('project:forget', (value: unknown) => {
+    const path = z.string().parse(value)
+    if ([...sessions.values()].some(session => session.project === path && session.running)) {
+      throw new Error('An agent is still working in this folder. Stop it first.')
+    }
+    history.forgetProject(path)
+    projects.delete(path)
+    const lost: string[] = []
+    for (const [id, session] of sessions) {
+      if (session.project !== path) continue
+      const saved = session.saved
+      savedSessions.set(id, saved)
+      if (!saved.sessionId) lost.push(id)
+      sessions.delete(id)
+      session.close()
+    }
+    return lost
   })
 
   handle('project:reveal', async (value: unknown) => {
@@ -301,6 +356,17 @@ function setupBridge(window: BrowserWindow) {
     })
   })
 
+  function createSession(id: string, agent: AgentId, project: string, saved?: SavedSession) {
+    const launch = getLaunch(agent)
+    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    const session: Session = new Session(agent, project, launch, (update: SessionUpdate) => {
+      if (sessions.get(id) !== session) return
+      ledger.recordUpdate(id, agent, update)
+      if (!window.isDestroyed()) window.webContents.send('session:update', id, update)
+    }, saved)
+    return session
+  }
+
   function getSession({ id, agent, project, threadId, readOnly }: SessionKey) {
     projectPath(project)
     if (terminals.has(id)) throw new Error('Session mismatch.')
@@ -310,12 +376,8 @@ function setupBridge(window: BrowserWindow) {
     }
     let session = sessions.get(id)
     if (!session) {
-      const launch = getLaunch(agent)
-      if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
-      session = new Session(agent, project, launch, update => {
-        if (sessions.get(id) === session) ledger.recordUpdate(id, agent, update)
-        if (!window.isDestroyed() && sessions.get(id) === session) window.webContents.send('session:update', id, update)
-      })
+      const saved = savedSessions.get(id)
+      session = createSession(id, agent, project, saved?.agent === agent && saved.project === project ? saved : undefined)
       sessions.set(id, session)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
@@ -343,6 +405,7 @@ function setupBridge(window: BrowserWindow) {
     const session = getSession(request)
     session.configureOptions({ readOnly: !!request.readOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
+    useProject(request.project)
     try {
       const outcome = await session.prompt(request.text, request.context)
       if (outcome) ledger.recordOutcome(request.id, outcome)
@@ -409,6 +472,39 @@ function setupBridge(window: BrowserWindow) {
     }
     return result
   })
+  handle('session:rewind', async (value: unknown): Promise<ForkSessionResult> => {
+    const request = rewindSchema.parse(value)
+    const { id, newSessionId, agent, project, threadId, cursor } = request
+    projectPath(project)
+    if (sessions.has(newSessionId) || terminals.has(newSessionId)) throw new Error('Session already exists.')
+    const saved = sessions.get(id)?.saved ?? savedSessions.get(id)
+    // The same settings, but not the same conversation.
+    const settings: SavedSession = { agent, project, choices: saved?.choices ?? {} }
+    if (threadId) {
+      sessionThreads.set(newSessionId, threadId)
+      knownThreads.add(threadId)
+    }
+    const add = () => {
+      const session = createSession(newSessionId, agent, project, settings)
+      if (request.readOnly) session.configureOptions({ readOnly: true })
+      sessions.set(newSessionId, session)
+      return session
+    }
+    const session = add()
+    if (!cursor) return { forked: false }
+    const result = await session.fork(cursor.session, cursor.id)
+    // Closed while the agent was working on it.
+    if (sessions.get(newSessionId) !== session) return { forked: false, reason: 'Session closed.' }
+    if (!result.forked) {
+      sessions.delete(newSessionId)
+      session.close()
+      add()
+    }
+    return result
+  })
+  handle('session:rename', async (id: unknown, title: unknown) => {
+    await sessions.get(z.uuid().parse(id))?.rename(z.string().trim().min(1).max(200).parse(title))
+  })
   handle('handoff:audit', async (value: unknown) => {
     const request = auditReviewSchema.parse(value)
     projectPath(request.project)
@@ -416,8 +512,106 @@ function setupBridge(window: BrowserWindow) {
     if (!launch) return { agent: request.reviewerAgent, verdict: 'caution', summary: 'Reviewer agent is unavailable.' }
     return auditReview(launch, request.reviewerAgent, request.project, request.tool as unknown as Tool)
   })
-  handle('app:copy', (value: unknown) => {
-    clipboard.writeText(z.string().max(200_000).parse(value))
+  handle('app:copy', (value: unknown) => clipboard.writeText(z.string().max(20_000_000).parse(value)))
+
+  function sessionsOf(thread: SavedThread) {
+    const saved: Record<string, SavedSession> = {}
+    for (const id of thread.sessionIds) {
+      const session = sessions.get(id)?.saved ?? savedSessions.get(id)
+      if (session) saved[id] = session
+    }
+    return saved
+  }
+  handle('history:load', (): SavedHistory => {
+    const { saved, unreadable } = history.load()
+    savedSessions.clear()
+    for (const file of saved) {
+      knownThreads.add(file.thread.id)
+      for (const [id, session] of Object.entries(file.sessions)) savedSessions.set(id, session)
+    }
+    return {
+      threads: saved.map(file => file.thread), unreadable, draft: history.draft,
+      resumable: [...savedSessions].filter(([, session]) => session.sessionId).map(([id]) => id)
+    }
+  })
+  handle('history:save', async (value: unknown) => {
+    const thread = savedThreadSchema.parse(value)
+    await history.save(thread.id, sessionsOf(thread), thread.data)
+  })
+  handle('history:delete', (value: unknown) => history.delete(z.uuid().parse(value)))
+  handle('history:draft', (value: unknown) => history.saveDraft(homeDraft.parse(value)))
+  // Answers a blocking call, so the window can't close before its last changes are saved.
+  const flush = (event: Electron.IpcMainEvent, threads: unknown, draft: unknown) => {
+    event.returnValue = null
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return
+    for (const value of Array.isArray(threads) ? threads : []) {
+      try {
+        const thread = savedThreadSchema.parse(value)
+        history.saveNow(thread.id, sessionsOf(thread), thread.data)
+      } catch {
+        // One thread that can't be saved shouldn't cost the others.
+      }
+    }
+    try {
+      history.saveDraft(homeDraft.parse(draft))
+    } catch {
+      // Nothing else to do as the window closes.
+    }
+  }
+  ipcMain.on('history:flush', flush)
+
+  handle('history:past', async (value: unknown): Promise<PastSessions> => {
+    const agent = z.enum(agentIds).parse(value)
+    const launch = getLaunch(agent)
+    if (!launch) return { state: 'failed' }
+    const result = await listPastSessions(launch, app.getPath('userData'))
+    if (result.state !== 'ready') return result
+    const open = new Map<string, string>()
+    for (const [id, saved] of savedSessions) if (saved.agent === agent && saved.sessionId) open.set(saved.sessionId, id)
+    for (const [id, { saved }] of sessions) if (saved.agent === agent && saved.sessionId) open.set(saved.sessionId, id)
+    const found = result.sessions.map(session => ({ ...session, openAs: open.get(session.id) }))
+    pastSessions.set(agent, found)
+    return { state: 'ready', sessions: found }
+  })
+  handle('history:import', async (value: unknown): Promise<ImportedSession | null> => {
+    const { id, agent, past: pastId } = z.object({ id: z.uuid(), agent: z.enum(agentIds), past: z.string() }).parse(value)
+    const past = pastSessions.get(agent)?.find(session => session.id === pastId)
+    if (!past) throw new Error('This session is no longer in the list. Refresh it and try again.')
+    if (sessions.has(id) || terminals.has(id)) throw new Error('Session already exists.')
+    const { path } = past.project
+    if (!existsSync(path)) throw new Error('This session’s folder no longer exists: ' + path)
+    if (!projects.has(path)) {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', buttons: ['Open folder', 'Cancel'], defaultId: 0, cancelId: 1,
+        message: 'Open this session’s folder?',
+        detail: path + '\n\nOnly open folders you trust. Agents can start in an open folder without asking again.'
+      })
+      if (response !== 0) return null
+      addProject(path)
+    }
+    const session = createSession(id, agent, path)
+    sessions.set(id, session)
+    try {
+      const loaded = await session.load(past.id)
+      useProject(path)
+      return { project: projects.get(path)!, title: past.title, ...loaded }
+    } catch (error) {
+      sessions.delete(id)
+      session.close()
+      throw error
+    }
+  })
+  handle('history:export', async (name: unknown, text: unknown) => {
+    const content = z.string().parse(text)
+    // Windows doesn't allow these in a file name.
+    const file = z.string().parse(name).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).replace(/[. ]+$/, '')
+    const { canceled, filePath } = await dialog.showSaveDialog(window, {
+      title: 'Export transcript', defaultPath: join(app.getPath('documents'), (file || 'Transcript') + '.md'),
+      filters: [{ name: 'Markdown', extensions: ['md'] }]
+    })
+    if (canceled || !filePath) return false
+    await writeFile(filePath, content, 'utf8')
+    return true
   })
   handle('worktree:create', async (project: unknown, label: unknown) => {
     const parentProject = projectPath(project)
@@ -476,6 +670,7 @@ function setupBridge(window: BrowserWindow) {
     const key = z.uuid().parse(id)
     sessions.get(key)?.close()
     sessions.delete(key)
+    savedSessions.delete(key)
     sessionThreads.delete(key)
     ledger.clearSession(key)
     terminals.get(key)?.close()
@@ -502,7 +697,8 @@ function setupBridge(window: BrowserWindow) {
     sessionThreads.clear()
     knownThreads.clear()
     ledger.clearAll()
-    void worktrees.cleanupAll()
+    savedSessions.clear()
+    pastSessions.clear()
     if (process.platform === 'darwin') app.setBadgeCount(0)
   }
   window.webContents.on('did-start-navigation', details => {
@@ -512,16 +708,19 @@ function setupBridge(window: BrowserWindow) {
   window.on('closed', () => {
     closeSessions()
     for (const name of channels) ipcMain.removeHandler(name)
+    ipcMain.off('history:flush', flush)
   })
 }
 
 function createWindow() {
   const { zoomFactor, ...chrome } = scaledWindow()
+  const { bounds, maximized } = savedBounds()
   const window = new BrowserWindow({
     title: 'Nimbus',
     icon,
     width: 1320,
     height: 860,
+    ...bounds,
     minWidth: 780,
     minHeight: 600,
     backgroundColor: '#111216',
@@ -542,7 +741,11 @@ function createWindow() {
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.on('will-redirect', event => event.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  window.once('ready-to-show', () => window.show())
+  window.once('ready-to-show', () => {
+    if (maximized) window.maximize()
+    window.show()
+  })
+  rememberBounds(window)
   setupBridge(window)
   // "electron ." also runs unpackaged builds. Only the local dev server needs the bridge over HTTP.
   const devUrl = import.meta.env.DEV && process.env.ELECTRON_RENDERER_URL

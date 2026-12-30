@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { PermissionOption } from '@agentclientprotocol/sdk'
+import type { PermissionOption } from '@agentclientprotocol/sdk/unstable'
 import type { Answer, Review, SessionUpdate, Tool } from '../shared/bridge'
 import { validAnswers } from './forms'
 

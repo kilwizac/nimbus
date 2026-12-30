@@ -50,7 +50,7 @@ test('an update waits for the user, who can restart from the title bar or settin
     const message = page.getByRole('textbox', { name: 'Message' })
     await message.fill('Unsent message')
     await restart.click()
-    await expect(confirm).toContainText('clears your conversations')
+    await expect(confirm).toContainText('stops running agents')
     await page.keyboard.press('Escape')
     await expect(confirm).toBeHidden()
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
