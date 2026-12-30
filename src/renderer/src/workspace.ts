@@ -2,6 +2,7 @@ import type { PlanUpdateContent } from '@agentclientprotocol/sdk'
 import {
   agents,
   type AgentId,
+  type Attachment,
   type Command,
   type ContextMode,
   type HandoffCapsule,
@@ -25,6 +26,7 @@ export interface ParticipantSession {
   settings?: Settings
   commands?: Command[]
   usage?: Usage
+  steerable?: boolean
   configuring?: boolean
   preloading?: boolean
   busy: boolean
@@ -55,6 +57,9 @@ export interface Message {
   id: string
   type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider'
   text: string
+  attachments?: Attachment[]
+  // Sent into a turn that was already running.
+  steered?: boolean
   agent?: AgentId
   sessionId?: string
   messageId?: string
@@ -78,10 +83,19 @@ export interface TaggedReview {
   sessionId?: string
 }
 
+export interface QueuedMessage {
+  id: string
+  text: string
+  attachments?: Attachment[]
+  steering?: boolean
+}
+
 export interface Draft {
   id: string
   agent: AgentId
   draft: string
+  attachments?: Attachment[]
+  steerable?: boolean
   settings?: Settings
   commands?: Command[]
   usage?: Usage
@@ -113,6 +127,9 @@ export interface Thread extends Draft {
   pendingContextMode?: ContextMode
   handoff?: ThreadHandoffMeta
   attachedThreads?: AttachedThreadRef[]
+  // Messages to send once the current turn finishes.
+  queue?: QueuedMessage[]
+  queuePaused?: boolean
   terminalBanner?: string
 }
 
@@ -127,10 +144,14 @@ export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
 
-function turnCount(thread: Thread) {
+export function hasContent({ draft, attachments }: Pick<Draft, 'draft' | 'attachments'>) {
+  return !!draft.trim() || !!attachments?.length
+}
+
+export function turnCount(thread: Thread) {
   let count = 0
   for (const m of thread.messages) {
-    if (m.type === 'user') count++
+    if (m.type === 'user' && !m.steered) count++
   }
   return count
 }
@@ -173,6 +194,7 @@ export function ensureSessions(thread: Thread): Partial<Record<AgentId, Particip
       settings: isInitial ? thread.settings : undefined,
       commands: isInitial ? thread.commands : undefined,
       usage: isInitial ? thread.usage : undefined,
+      steerable: isInitial ? thread.steerable : undefined,
       configuring: isInitial ? thread.configuring : undefined,
       preloading: isInitial ? thread.preloading : undefined,
       busy: isInitial ? thread.busy : false,
@@ -370,7 +392,7 @@ export function canArchive(thread: Thread) {
 }
 
 export function isSettledForArchive(thread: Thread) {
-  return canArchive(thread) && !thread.attention && !thread.draft.trim()
+  return canArchive(thread) && !thread.attention && !hasContent(thread) && !thread.queue?.length
 }
 
 export function highestAttention(threads: Thread[]): AttentionSignal | undefined {
@@ -389,7 +411,7 @@ export function append(
   thread: Draft | Thread,
   update:
     | SessionUpdate
-    | { type: 'user'; text: string }
+    | { type: 'user'; text: string; attachments?: Attachment[]; steered?: boolean }
     | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string },
   meta?: { agent?: AgentId; sessionId?: string }
 ) {
@@ -413,6 +435,9 @@ export function append(
   if (update.type === 'settings') {
     if (targetSession) targetSession.settings = update.settings
     if (mirrorsThread) thread.settings = update.settings
+  } else if (update.type === 'steerable') {
+    if (targetSession) targetSession.steerable = true
+    if (mirrorsThread) thread.steerable = true
   } else if (update.type === 'commands') {
     if (targetSession) targetSession.commands = update.commands
     if (mirrorsThread) thread.commands = update.commands
@@ -466,7 +491,7 @@ export function append(
   } else if (update.type === 'tool') {
     const { tool } = update
     const existing = thread.messages.findLast(
-      m => m.type === 'user' || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
     )
     const text = tool.title ?? tool.name ?? 'Tool call'
     if (existing?.type === 'tool') {

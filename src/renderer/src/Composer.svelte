@@ -1,12 +1,27 @@
+<script lang="ts" module>
+  export interface OutputSource {
+    id: string
+    name: string
+    detail: string
+    read: () => string
+  }
+</script>
+
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowRight, ChartNoAxesColumn, Check, ChevronDown, Link2, Paperclip, Shield, Square, Terminal, X } from '@lucide/svelte'
+  import {
+    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, FileText, Folder, LoaderCircle, MessagesSquare, Paperclip,
+    Shield, Square, Terminal
+  } from '@lucide/svelte'
   import {
     agentIds,
     agentInstalled,
     chatAvailable,
+    maxAttachments,
+    maxAttachmentText,
     type AgentId,
     type AgentSetup,
+    type Attachment,
     type Command,
     type Configuration,
     type ContextMode,
@@ -14,18 +29,27 @@
     type Setting,
     type Settings
   } from '../../shared/bridge'
-  import { agents, contextModes, errorText, type AttachedThreadRef, type Thread } from './workspace'
+  import { agents, contextModes, errorText, hasContent, type AttachedThreadRef, type Thread } from './workspace'
+  import { isImage, isLongPaste, pageText, pastedText, readImage, splitReferences } from './attachments'
+  import { nextBlank, saved } from './prompts.svelte'
   import type { Notice } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
+  import AttachmentChip from './AttachmentChip.svelte'
+  import Attachments from './Attachments.svelte'
   import ContextTag from './ContextTag.svelte'
+  import Queue from './Queue.svelte'
   import blueHour from './blue-hour.png'
 
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
-  type SlashItem = Command & { builtIn?: 'handoff' | 'thread' }
+  type List = 'thread' | 'output' | 'link'
+  type SlashItem = Command & { builtIn?: 'handoff' | 'diff' | 'prompts' | 'saved' | List }
+  // What's being typed after a / or an @, up to the cursor.
+  type Token = { sign: '/' | '@'; query: string; start: number }
 
   let {
-    id, thread, project, launchers, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(),
+    id, thread, project, launchers, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(), attachments = $bindable(),
+    history = [], listOutputs, onprompts, onsteer, onedit, onremove, onresume,
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [],
@@ -44,9 +68,17 @@
     configure: (change?: Configuration['change']) => Promise<void>
     onagent: (agent: AgentId) => void
     value: string
+    attachments?: Attachment[]
+    history?: string[]
+    listOutputs: () => OutputSource[]
+    onprompts: () => void
+    onsteer: (id: string) => void
+    onedit: (id: string) => void
+    onremove: (id: string) => void
+    onresume: () => void
     modifiedEnter: boolean
     onproject: (path?: string) => void
-    onsend: () => void
+    onsend: (steer?: boolean) => void
     oncancel: () => void
     onnew: () => void
     onsetup: () => void
@@ -63,11 +95,20 @@
   } = $props()
 
   let input = $state<HTMLTextAreaElement>()
+  let marks = $state<HTMLDivElement>()
+  let messageParts = $derived(splitReferences(value))
   let error = $state('')
   let picker = $state<Setting>()
-  let browseCommands = $state(false)
-  let browseMentions = $state(false)
-  let pickThread = $state(false)
+  let typing = $state.raw<Token>()
+  let pick = $state<List>()
+  let outputs = $state.raw<OutputSource[]>([])
+  let link = $state('')
+  let attaching = $state('')
+  let files = $state.raw<{ query: string; paths: string[] }>({ query: '', paths: [] })
+  let dragging = $state(false)
+  let recalled: { index: number; draft: string } | undefined
+  // Tab moves between blanks only after a saved prompt adds some.
+  let filling = false
   let box = $state<HTMLDivElement>()
   // A thread with settings already has a running adapter, even if its CLI has since been removed.
   let started = $derived(!!thread && !!settings)
@@ -85,43 +126,76 @@
     if (attachableThreads.length && onattach) {
       items.push({ name: 'thread', description: 'Attach another thread as context', builtIn: 'thread' })
     }
+    items.push(
+      { name: 'diff', description: 'Attach your uncommitted changes', builtIn: 'diff' },
+      { name: 'output', description: 'Attach output from a command or terminal', builtIn: 'output' },
+      { name: 'link', description: 'Attach an issue or web page', builtIn: 'link' },
+      { name: 'prompts', description: 'Add or edit saved prompts', builtIn: 'prompts' },
+      ...saved.prompts.map(({ name, text }): SlashItem => ({ name, description: text, builtIn: 'saved' }))
+    )
     return items
   })
+  // The box can change without typing, such as after sending.
+  let token = $derived(typing && value.startsWith(typing.sign + typing.query, typing.start) ? typing : undefined)
+  let wholeCommand = $derived(token?.sign === '/' && value === '/' + token.query)
   let matches = $derived.by((): SlashItem[] => {
-    if (!browseCommands || picker || pickThread || !/^\/\S*$/.test(value)) return []
-    const prefix = value.slice(1).toLowerCase()
-    const combined: SlashItem[] = [...builtInCommands, ...commands]
+    if (token?.sign !== '/' || picker || pick) return []
+    const prefix = token.query.toLowerCase()
+    // Agents only run a command at the start of a message. Attachments and saved prompts work anywhere.
+    const combined: SlashItem[] = wholeCommand ? [...builtInCommands, ...commands]
+      : builtInCommands.filter(command => command.builtIn !== 'handoff' && command.builtIn !== 'prompts')
     return combined.filter(command => command.name.toLowerCase().startsWith(prefix))
   })
   let mentionMatches = $derived.by(() => {
-    if (!browseMentions || picker || !/^@[a-zA-Z]*$/.test(value)) return []
-    const prefix = value.slice(1).toLowerCase()
+    if (token?.sign !== '@' || picker || value !== '@' + token.query) return []
+    const prefix = token.query.toLowerCase()
     return shown.filter(id => id.startsWith(prefix) || agents[id].name.toLowerCase().startsWith(prefix))
   })
   let available = $derived(started || chatAvailable(launchers[agent]))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
-  let canSend = $derived(!configuring && !thread?.busy && !!value.trim() && available)
+  let canSend = $derived(!configuring && !attaching && hasContent({ draft: value, attachments }) && available)
   let showCommands = $derived(
-    (available && browseCommands && !picker && (pickThread || value === '/' || matches.length > 0))
+    available && !picker && (!!pick || (token?.sign === '/' && (value === '/' || matches.length > 0)))
   )
-  let showMentions = $derived(!showCommands && browseMentions && !picker && mentionMatches.length > 0)
+  let showMentions = $derived(token?.sign === '@' && !picker && !pick && (mentionMatches.length > 0 || files.paths.length > 0))
+
+  function closeLists() {
+    typing = undefined
+    pick = undefined
+  }
+
+  $effect(() => {
+    const query = token?.sign === '@' ? token.query : undefined
+    if (query === undefined || !project) {
+      files = { query: '', paths: [] }
+      return
+    }
+    const { path } = project
+    let stale = false
+    const timer = setTimeout(() => {
+      window.nimbus.searchFiles(path, query).catch(() => []).then(paths => { if (!stale) files = { query, paths } })
+    }, 40)
+    return () => {
+      stale = true
+      clearTimeout(timer)
+    }
+  })
 
   // One composer serves every session, so switching doesn't rebuild the page.
   // Clear what belonged to the last session. Async work below checks the ID too.
   $effect.pre(() => {
     void id
     picker = undefined
-    browseCommands = false
-    browseMentions = false
-    pickThread = false
+    closeLists()
     error = ''
+    attaching = ''
+    recalled = undefined
+    filling = false
   })
 
   export function focus() {
     picker = undefined
-    browseCommands = false
-    browseMentions = false
-    pickThread = false
+    closeLists()
     input?.focus()
   }
 
@@ -136,9 +210,7 @@
 
   async function toggle(key: Setting) {
     error = ''
-    browseCommands = false
-    browseMentions = false
-    pickThread = false
+    closeLists()
     if (picker === key) {
       picker = undefined
       return
@@ -168,28 +240,172 @@
       if (id === session) input?.focus()
     } catch (e) {
       if (id !== session) return
-      browseCommands = false
+      closeLists()
       error = errorText(e)
     }
   }
 
-  function selectSlashCommand(command: SlashItem) {
-    if (command.builtIn === 'handoff') {
-      value = ''
-      focus()
-      onhandoff?.()
-      return
-    }
-    if (command.builtIn === 'thread') {
-      pickThread = true
-      tick().then(() => {
-        const first = box?.querySelector<HTMLButtonElement>('.commands button')
-        first?.focus()
-      })
-      return
-    }
-    value = '/' + command.name + ' '
+  // Swaps what was typed after a / or an @ for something else, and keeps the rest of the message.
+  function replaceToken(text = '') {
+    if (!token) return 0
+    const { start, query } = token
+    const caret = start + text.length
+    value = value.slice(0, start) + text + value.slice(start + 1 + query.length)
     focus()
+    tick().then(() => input?.setSelectionRange(caret, caret))
+    return start
+  }
+
+  function selectBlank(from: number) {
+    const blank = nextBlank(value, from)
+    filling = !!blank
+    if (blank) tick().then(() => input?.setSelectionRange(blank.start, blank.end))
+    return !!blank
+  }
+
+  function selectSlashCommand(command: SlashItem) {
+    const { builtIn } = command
+    if (!builtIn) {
+      value = '/' + command.name + ' '
+      focus()
+      return
+    }
+    if (builtIn === 'saved') {
+      selectBlank(replaceToken(saved.prompts.find(item => item.name === command.name)?.text))
+      return
+    }
+    replaceToken()
+    if (builtIn === 'handoff') onhandoff?.()
+    else if (builtIn === 'prompts') onprompts()
+    else if (builtIn === 'diff') attachDiff()
+    else {
+      if (builtIn === 'link' && !project) return onproject()
+      if (builtIn === 'output') outputs = listOutputs()
+      link = ''
+      pick = builtIn
+      tick().then(() => box?.querySelector<HTMLElement>('.commands :is(button, input)')?.focus())
+    }
+  }
+
+  async function attach(status: string, read: () => Promise<Attachment[]>) {
+    const session = id
+    error = ''
+    attaching = status
+    try {
+      const items = await read()
+      if (id !== session) return
+      const next = [...attachments ?? [], ...items]
+      if (next.length > maxAttachments) throw new Error(`You can attach up to ${maxAttachments} items to a message.`)
+      attachments = next
+    } catch (e) {
+      if (id === session) error = errorText(e)
+    } finally {
+      if (id === session) attaching = ''
+    }
+  }
+
+  function attachDiff() {
+    if (!project) return onproject()
+    const { path } = project
+    void attach('Reading changes…', async () =>
+      [{ id: crypto.randomUUID(), kind: 'diff', name: 'Uncommitted changes', text: await window.nimbus.readDiff(path) }])
+  }
+
+  function attachOutput(source: OutputSource) {
+    focus()
+    void attach('Reading output…', async () => {
+      const text = source.read().slice(-maxAttachmentText)
+      if (!text) throw new Error('There’s no output to attach yet.')
+      return [{ id: crypto.randomUUID(), kind: 'output', name: source.name.slice(0, 300), text }]
+    })
+  }
+
+  function attachLink(event: SubmitEvent) {
+    event.preventDefault()
+    const target = link.trim()
+    if (!target || !project) return
+    const { path } = project
+    focus()
+    void attach('Opening link…', async () => {
+      const page = await window.nimbus.readLink(path, target)
+      const { title, text } = page.html ? pageText(page.body) : { title: '', text: page.body }
+      if (!text) throw new Error('That link has no text to attach.')
+      return [{ id: crypto.randomUUID(), kind: 'link', name: (title || page.name).slice(0, 300), url: page.url, text }]
+    })
+  }
+
+  function attachImages(images: File[]) {
+    if (images.some(file => !isImage(file))) {
+      error = 'Only PNG, JPEG, GIF and WebP images can be attached. Type @ to reference a project file.'
+      return
+    }
+    void attach('Adding image…', () => Promise.all(images.map(readImage)))
+  }
+
+  function paste(event: ClipboardEvent) {
+    const { files: pasted } = event.clipboardData!
+    const text = event.clipboardData!.getData('text/plain').replaceAll('\r\n', '\n')
+    // Office apps copy text along with a picture of it.
+    if (!text) {
+      if (!pasted.length) return
+      event.preventDefault()
+      attachImages([...pasted])
+    } else if (isLongPaste(text)) {
+      event.preventDefault()
+      if (text.length > maxAttachmentText) {
+        error = `That’s too long to paste. The limit is ${maxAttachmentText.toLocaleString()} characters.`
+        return
+      }
+      const { selectionStart: start, selectionEnd: end } = input!
+      if (start !== end) {
+        value = value.slice(0, start) + value.slice(end)
+        tick().then(() => input?.setSelectionRange(start, start))
+      }
+      void attach('Adding text…', async () => [pastedText(text)])
+    }
+  }
+
+  // Turns an attached paste back into ordinary text.
+  function putInMessage(item: string) {
+    const pasted = attachments?.find(({ id }) => id === item)
+    if (pasted?.kind !== 'text') return
+    const text = (value.trim() ? value.trimEnd() + '\n\n' : '') + pasted.text
+    if (text.length > 100_000) {
+      error = 'That’s too long to put in the message.'
+      return
+    }
+    value = text
+    attachments = attachments?.filter(({ id }) => id !== item)
+    focus()
+  }
+
+  function drag(event: DragEvent) {
+    if (thread?.closed || !event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    dragging = true
+  }
+
+  function drop(event: DragEvent) {
+    if (!dragging) return
+    event.preventDefault()
+    dragging = false
+    if (event.dataTransfer?.files.length) attachImages([...event.dataTransfer.files])
+  }
+
+  // Steps through sent messages, and back to what was being written.
+  function recall(step: 1 | -1) {
+    if (!input || input.selectionStart !== input.selectionEnd) return false
+    const browsing = recalled && value === history[recalled.index] ? recalled : undefined
+    const caret = input.selectionStart
+    if (caret !== 0 && !(browsing && caret === value.length)) return false
+    if (!browsing && step === 1) return false
+    const index = (browsing?.index ?? history.length) + step
+    if (index < 0) return !!browsing
+    const draft = browsing?.draft ?? value
+    recalled = index < history.length ? { index, draft } : undefined
+    value = recalled ? history[index] : draft
+    tick().then(() => input?.setSelectionRange(value.length, value.length))
+    return true
   }
 
   function selectMention(target: AgentId) {
@@ -202,11 +418,11 @@
   }
 
   function commandKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
-    const button = event.currentTarget
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      const next = event.key === 'ArrowDown' ? button.nextElementSibling : button.previousElementSibling
-      if (next instanceof HTMLButtonElement) next.focus()
+      const buttons = [...box?.querySelectorAll<HTMLButtonElement>('.commands button') ?? []]
+      const next = buttons[buttons.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]
+      if (next) next.focus()
       else input?.focus()
     } else if (event.key === 'Escape') {
       event.stopPropagation()
@@ -226,25 +442,61 @@
     }
   }
 
-  function submit() {
+  function submit(steer = false) {
     error = ''
-    onsend()
+    filling = false
+    recalled = undefined
+    closeLists()
+    onsend(steer)
   }
 
   function handleInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
-    const text = event.currentTarget.value
-    pickThread = false
-    browseCommands = text.startsWith('/')
-    browseMentions = /^@[a-zA-Z]*$/.test(text)
+    pick = undefined
+    readToken(event.currentTarget)
+  }
+
+  function readToken({ value: text, selectionStart, selectionEnd }: HTMLTextAreaElement) {
+    const match = selectionStart === selectionEnd && /(?:^|\s)(?:(\/)([^\s/]*)|(@)([^\s"@]*))$/.exec(text.slice(0, selectionStart))
+    if (!match) {
+      typing = undefined
+      return
+    }
+    const query = match[2] ?? match[4]
+    typing = { sign: match[1] ? '/' : '@', query, start: selectionStart - query.length - 1 }
+  }
+
+  // Enter or Tab picks from an open list. Enter only picks a command once its whole name is typed.
+  function pickFirst(key: string) {
+    if (!token) return false
+    const { sign, query } = token
+    if (showCommands && !pick) {
+      const command = key === 'Tab' ? matches[0] : matches.find(item => item.name.toLowerCase() === query.toLowerCase())
+      if (!command || (key === 'Enter' && (!command.builtIn || (wholeCommand && commands.some(item => item.name === command.name))))) return false
+      selectSlashCommand(command)
+      return true
+    }
+    if (!showMentions || sign !== '@') return false
+    if (mentionMatches.length) selectMention(mentionMatches[0])
+    // Wait for the list to catch up with what was typed.
+    else if (files.query === query) selectFile(files.paths[0])
+    return true
+  }
+
+  function selectFile(path: string) {
+    replaceToken(`@"${path}" `)
   }
 
   function handleKey(event: KeyboardEvent) {
-    if (event.isComposing || event.shiftKey) return
+    if (event.isComposing) return
+    if (event.key === 'Enter' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      if (canSend) submit(true)
+      return
+    }
+    if (event.shiftKey) return
     if ((showCommands || showMentions) && event.key === 'Escape') {
       event.stopPropagation()
-      browseCommands = false
-      browseMentions = false
-      pickThread = false
+      closeLists()
       return
     }
     if ((showCommands || showMentions) && event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) {
@@ -253,6 +505,12 @@
       event.preventDefault()
       first.focus()
       return
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+      if ((event.key === 'Enter' || event.key === 'Tab') && pickFirst(event.key)) return event.preventDefault()
+      if (event.key === 'Tab' && filling && selectBlank(input?.selectionEnd ?? 0)) return event.preventDefault()
+      if (event.key === 'ArrowUp' && recall(-1)) return event.preventDefault()
+      if (event.key === 'ArrowDown' && recall(1)) return event.preventDefault()
     }
     if (event.key !== 'Enter') return
     if (modifiedEnter && !event.ctrlKey && !event.metaKey) return
@@ -281,11 +539,12 @@
   onpointerdown={event => {
     if (!box?.contains(event.target as Node)) {
       picker = undefined
-      browseCommands = false
-      browseMentions = false
-      pickThread = false
+      closeLists()
     }
   }}
+  ondragover={drag}
+  ondragleave={event => { if (!event.relatedTarget) dragging = false }}
+  ondrop={drop}
   onkeydown={event => {
     if (picker && event.key === 'Escape') {
       picker = undefined
@@ -300,6 +559,9 @@
     <h1>What shall we build?</h1>
   {/if}
 
+  {#if thread?.queue?.length}
+    <Queue {thread} {onsteer} {onedit} {onremove} {onresume} />
+  {/if}
   {#if thread?.closed}
     <div class="closed">
       <span>Session ended</span>
@@ -311,8 +573,8 @@
       {/if}
     </div>
   {:else}
-    <div class="composer" bind:this={box}>
-      {#if contextMode || attachedThreads.length}
+    <div class={['composer', { dragging }]} bind:this={box}>
+      {#if contextMode || attachedThreads.length || attachments?.length || attaching}
         <div class="context">
           {#if contextMode}
             <ContextTag {agent} mode={contextMode} onmode={next => {
@@ -323,39 +585,80 @@
           {#if attachedThreads.length}
             <div class="attached" aria-label="Attached threads">
               {#each attachedThreads as ref (ref.threadId)}
-                <span class="chip" title={ref.summary}>
-                  <Link2 size={12} />
-                  <span class="truncate">{ref.title}</span>
-                  {#if ondetach}
-                    <button type="button" aria-label={'Detach ' + ref.title} onclick={() => ondetach(ref.threadId)}>
-                      <X size={12} />
-                    </button>
-                  {/if}
-                </span>
+                <AttachmentChip name={ref.title} title={ref.summary}
+                  removeLabel={'Detach ' + ref.title} onremove={ondetach && (() => ondetach(ref.threadId))}>
+                  {#snippet icon()}<MessagesSquare size={12} />{/snippet}
+                </AttachmentChip>
               {/each}
+            </div>
+          {/if}
+          {#if attachments?.length}
+            <div class="attached" role="group" aria-label="Attachments">
+              <Attachments items={attachments} onremove={removed => {
+                attachments = attachments?.filter(item => item.id !== removed)
+                focus()
+              }} oninline={putInMessage} />
+            </div>
+          {/if}
+          {#if attaching}
+            <div role="status">
+              <AttachmentChip name={attaching}>
+                {#snippet icon()}<LoaderCircle class="spin" size={12} />{/snippet}
+              </AttachmentChip>
             </div>
           {/if}
         </div>
       {/if}
-      <textarea
-        bind:this={input}
-        bind:value
-        onkeydown={handleKey}
-        oninput={handleInput}
-        onfocus={() => picker = undefined}
-        rows="2"
-        maxlength="100000"
-        placeholder={(thread ? 'Send a follow-up…' : 'Describe a task…') + (commands.length ? ' Type / for commands' : '')}
-        aria-label="Message"
-        spellcheck="false"
-      ></textarea>
+      <div class="message">
+        {#if messageParts.length > 1}
+          <!-- A textarea can't style its text, so this copy behind it draws the highlights. -->
+          <div class="marks" aria-hidden="true" bind:this={marks} {@attach node => { node.scrollTop = input?.scrollTop ?? 0 }}>{#each messageParts as part, i (i)}{#if part.reference}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}{'\u200b'}</div>
+        {/if}
+        <textarea
+          bind:this={input}
+          bind:value
+          onscroll={event => { if (marks) marks.scrollTop = event.currentTarget.scrollTop }}
+          onkeydown={handleKey}
+          oninput={handleInput}
+          onpaste={paste}
+          onclick={event => { if (typing) readToken(event.currentTarget) }}
+          onfocus={() => picker = undefined}
+          rows="2"
+          maxlength="100000"
+          placeholder={(thread?.busy ? 'Queue a follow-up…' : thread ? 'Send a follow-up…' : 'Describe a task…') + (commands.length ? ' Type / for commands' : '')}
+          aria-label="Message"
+          spellcheck="false"
+        ></textarea>
+      </div>
       {#if showCommands}
-        <div class={['options', 'commands', { slash: !pickThread }]} popover="manual" {@attach show} role="group" aria-label={pickThread ? 'Attach thread' : 'Slash commands'}>
-          {#if pickThread}
+        <div class={['options', 'commands', { slash: !pick }]} popover="manual" {@attach show} role="group"
+          aria-label={pick === 'thread' ? 'Attach thread' : pick === 'output' ? 'Attach output' : pick === 'link' ? 'Attach link' : 'Slash commands'}>
+          {#if pick === 'link'}
+            <form onsubmit={attachLink}>
+              <input bind:value={link} aria-label="Issue number or link" placeholder="Issue number or link, such as #12 or https://…"
+                maxlength="2000" spellcheck="false" onkeydown={event => {
+                  if (event.key !== 'Escape') return
+                  event.stopPropagation()
+                  focus()
+                }} />
+              <button type="submit" disabled={!link.trim()}>Attach</button>
+            </form>
+          {:else if pick === 'output'}
+            {#each outputs as source (source.id)}
+              <button aria-label={source.name} onkeydown={commandKey} onclick={() => attachOutput(source)}>
+                <span class="thread-option">
+                  <Terminal size={14} />
+                  <span class="truncate">{source.name}</span>
+                  <small class="truncate">{source.detail}</small>
+                </span>
+              </button>
+            {:else}
+              <p role="status">No command output yet. You can paste output from another terminal.</p>
+            {/each}
+          {:else if pick === 'thread'}
             {#each attachableThreads as item (item.id)}
               <button aria-label={item.title} onkeydown={commandKey} onclick={() => {
                 onattach?.(item.id)
-                value = ''
                 focus()
               }}>
                 <span class="thread-option">
@@ -369,34 +672,55 @@
             {:else}
               <p role="status">No other threads to attach.</p>
             {/each}
-          {:else if configuring || preloading}
-            <p role="status">Loading {agents[agent].name} commands…</p>
-          {:else if !settings && !matches.some(c => c.builtIn)}
-            <button onclick={loadCommands} onkeydown={commandKey}><span>Load slash commands</span></button>
           {:else}
-            {#each matches as command, i (command.name)}
+            {#each matches as command, i ((command.builtIn ?? '') + '/' + command.name)}
               <button aria-label={'/' + command.name} aria-describedby={command.description ? 'command-' + i : undefined}
                 title={command.description}
                 onkeydown={commandKey} onclick={() => selectSlashCommand(command)}>
                 <span class="truncate">/{command.name}{#if command.hint} <span class="hint">{command.hint}</span>{/if}</span>
                 {#if command.description}<small class="truncate" id={'command-' + i}>{command.description}</small>{/if}
               </button>
-            {:else}
-              <p role="status">{agents[agent].name} hasn’t provided any slash commands.</p>
             {/each}
+            {#if wholeCommand}
+              {#if configuring || preloading}
+                <p role="status">Loading {agents[agent].name} commands…</p>
+              {:else if !settings}
+                <button onclick={loadCommands} onkeydown={commandKey}><span>Load slash commands</span></button>
+              {:else if !commands.length && value === '/'}
+                <p role="status">{agents[agent].name} hasn’t provided any slash commands.</p>
+              {/if}
+            {/if}
           {/if}
         </div>
       {:else if showMentions}
-        <div class="options commands" popover="manual" {@attach show} role="group" aria-label="Mention agent">
-          {#each mentionMatches as target (target)}
-            <button aria-label={'@' + target} onkeydown={commandKey} onclick={() => selectMention(target)}>
-              <span class="thread-option">
-                <AgentIcon agent={target} size={14} />
-                <span>@{target}</span>
-                <small>{agents[target].name}{thread && target !== agent ? ' · ' + contextModes['cold-read'].label : ''}</small>
-              </span>
-            </button>
-          {/each}
+        <div class="options commands mentions" popover="manual" {@attach show}>
+          {#if mentionMatches.length}
+            <div role="group" aria-label="Mention agent">
+              {#each mentionMatches as target (target)}
+                <button aria-label={'@' + target} onkeydown={commandKey} onclick={() => selectMention(target)}>
+                  <span class="thread-option">
+                    <AgentIcon agent={target} size={14} />
+                    <span>@{target}</span>
+                    <small>{agents[target].name}{thread && target !== agent ? ' · ' + contextModes['cold-read'].label : ''}</small>
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+          {#if files.paths.length}
+            <div role="group" aria-label="Files and folders">
+              {#each files.paths as path (path)}
+                {const split = $derived(path.lastIndexOf('/', path.length - 2) + 1)}
+                <button aria-label={path} title={path} onkeydown={commandKey} onclick={() => selectFile(path)}>
+                  <span class="thread-option">
+                    {#if path.endsWith('/')}<Folder size={14} />{:else}<FileText size={14} />{/if}
+                    <span class="truncate">{path.slice(split)}</span>
+                    <small class="truncate folder">{path.slice(0, split)}</small>
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
       <div class="toolbar">
@@ -443,11 +767,16 @@
           </button>
         {/if}
         {#if thread?.busy}
+          {#if canSend}
+            <button class="send" title="Queue message" aria-label="Queue message" onclick={() => submit()}>
+              <ArrowUp size={20} />
+            </button>
+          {/if}
           <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
             <Square size={14} fill="currentColor" />
           </button>
         {:else}
-          <button class="send" title="Send" aria-label="Send" disabled={!canSend} onclick={submit}>
+          <button class="send" title="Send" aria-label="Send" disabled={!canSend} onclick={() => submit()}>
             <ArrowRight size={20} />
           </button>
         {/if}
@@ -545,48 +874,39 @@
   }
   .welcome .composer { flex: none; width: var(--content); }
   .composer:focus-within { border-color: #798bb6; }
-  .context { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .composer.dragging { border-color: var(--accent); background: #232b3a; }
+  .context { display: flex; flex-wrap: wrap; gap: 6px; max-height: 84px; margin-bottom: 8px; overflow-y: auto; scrollbar-width: thin; }
   .attached { display: contents; }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 240px;
-    height: 24px;
-    padding: 0 4px 0 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    color: #d6d9e0;
-    background: #ffffff0e;
-    border: 1px solid var(--edge);
-  }
-  .chip button {
-    color: var(--muted);
-    width: 16px;
-    height: 16px;
-    margin-left: -3px;
-    justify-content: center;
-    border-radius: 50%;
-  }
-  .chip button:hover { color: var(--text); background: #ffffff18; }
-  textarea {
-    display: block;
-    resize: none;
-    width: calc(100% - 12px);
-    margin: 2px 6px 0;
-    field-sizing: content;
-    min-height: 48px;
-    max-height: min(26dvh, 220px);
+  .message { position: relative; margin: 2px 6px 0; }
+  /* Both wrap at the same width, with or without a scrollbar. */
+  textarea, .marks {
     padding: 0;
-    background: none;
-    border: none;
-    outline: none;
     font: inherit;
     font-size: 16px;
     letter-spacing: -.01em;
     line-height: 24px;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+  }
+  textarea {
+    position: relative;
+    display: block;
+    resize: none;
+    width: 100%;
+    margin: 0;
+    field-sizing: content;
+    min-height: 48px;
+    max-height: min(26dvh, 220px);
+    overflow-y: auto;
+    background: none;
+    border: none;
+    outline: none;
     color: var(--text);
   }
+  .marks { position: absolute; inset: 0; overflow: hidden; color: transparent; }
+  mark { color: inherit; background: #a6bcff1f; border-radius: 4px; }
   .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
@@ -720,6 +1040,13 @@
   .options [aria-pressed="true"] { background: #373e43; }
   .options :global(svg) { color: #a4e2dc; visibility: hidden; }
   .options [aria-pressed="true"] :global(svg) { visibility: visible; }
+  .commands :global(svg) { visibility: visible; color: var(--muted); }
+  /* Enter picks this one. */
+  .message:focus-within ~ .mentions > :first-child > button:first-child { background: #ffffff14; }
+  .commands form { display: flex; gap: 8px; padding: 6px 13px; }
+  .commands input { flex: 1; min-width: 0; padding: 5px 10px; background: #17191c; border: 1px solid var(--edge); border-radius: 7px; }
+  .commands form button { width: auto; flex: none; margin: 0; padding: 4px 12px; color: var(--accent); }
+  .commands form button:disabled { opacity: .5; cursor: default; }
   .options p { color: var(--muted); padding: 6px 8px; }
   .options small, .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
   .hint { margin-left: 6px; }
@@ -732,7 +1059,8 @@
   .slash button { display: grid; grid-template-columns: subgrid; align-content: center; align-items: baseline; }
   .slash button > :only-child { grid-column: 1 / -1; }
   .thread-option { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
-  .thread-option small { margin-left: auto; flex: none; }
+  .thread-option small { margin-left: auto; flex: none; max-width: 50%; }
+  .thread-option .folder { margin-left: 0; flex: 0 1 auto; max-width: none; }
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */

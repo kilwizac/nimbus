@@ -21,6 +21,19 @@
   let opening = $state(true)
   let view = $state.raw<{ terminal: Terminal; fit: FitAddon }>()
 
+  // Only read when the user attaches this terminal's output to a message.
+  export function output() {
+    const buffer = view?.terminal.buffer.active
+    const lines: string[] = []
+    for (let i = 0; i < (buffer?.length ?? 0); i++) {
+      const line = buffer!.getLine(i)
+      const text = line?.translateToString(true) ?? ''
+      if (line?.isWrapped && lines.length) lines[lines.length - 1] += text
+      else lines.push(text)
+    }
+    return lines.join('\n').trim()
+  }
+
   $effect(() => {
     const fontSize = preferences.terminalSize
     if (!view || view.terminal.options.fontSize === fontSize) return

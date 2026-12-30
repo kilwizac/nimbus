@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, shell } from 'electron'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
@@ -8,6 +8,7 @@ import {
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
+import { attachmentsSchema, readDiff, readLink, searchFiles } from './attachments'
 import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
 import { applyScale, getScale, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
@@ -54,10 +55,18 @@ const contextSchema = z.object({
   })).max(20).optional(),
   readOnly: z.boolean().optional()
 })
-const promptSchema = sessionSchema.extend({
-  text: z.string().trim().min(1).max(100_000),
-  context: contextSchema.optional()
+const messageSchema = z.object({
+  id: z.uuid(),
+  text: z.string().trim().max(100_000),
+  attachments: attachmentsSchema.optional()
 })
+const hasContent = ({ text, attachments }: Pick<z.infer<typeof messageSchema>, 'text' | 'attachments'>) =>
+  !!text || !!attachments?.length
+const steerSchema = messageSchema.refine(hasContent)
+const promptSchema = messageSchema.extend({
+  ...sessionSchema.shape,
+  context: contextSchema.optional()
+}).refine(hasContent)
 const handoffPrepareSchema = z.object({
   threadId: z.uuid(),
   project: z.string(),
@@ -301,6 +310,12 @@ function setupBridge(window: BrowserWindow) {
     })
   })
 
+  handle('project:search', (project: unknown, query: unknown) =>
+    searchFiles(projectPath(project), z.string().max(1_000).parse(query)))
+  handle('project:diff', (project: unknown) => readDiff(projectPath(project)))
+  handle('project:link', (project: unknown, link: unknown) =>
+    readLink(projectPath(project), z.string().trim().max(2_000).parse(link), (url, init) => net.fetch(url, init)))
+
   function getSession({ id, agent, project, threadId, readOnly }: SessionKey) {
     projectPath(project)
     if (terminals.has(id)) throw new Error('Session mismatch.')
@@ -344,12 +359,19 @@ function setupBridge(window: BrowserWindow) {
     session.configureOptions({ readOnly: !!request.readOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
     try {
-      const outcome = await session.prompt(request.text, request.context)
+      const outcome = await session.prompt(request.text, request.context, request.attachments)
       if (outcome) ledger.recordOutcome(request.id, outcome)
       return outcome
     } finally {
       void updateLimits(request.agent, 30_000)
     }
+  })
+  handle('session:steer', async (value: unknown) => {
+    const { id, text, attachments } = steerSchema.parse(value)
+    const session = sessions.get(id)
+    const added = !!session && await session.steer(text, attachments)
+    if (added) ledger.recordPrompt(id, session.agent, text)
+    return added
   })
   const answer = z.union([
     z.strictObject({ optionId: z.string() }),

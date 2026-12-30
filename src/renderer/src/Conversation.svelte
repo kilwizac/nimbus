@@ -3,6 +3,8 @@
   import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
+  import Attachments from './Attachments.svelte'
+  import { splitReferences } from './attachments'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
   import {
@@ -92,7 +94,13 @@
   <div class="messages" {@attach watchSize}>
     {#each thread.messages as message (message.id)}
       {#if message.type === 'user'}
-        <p class="user">{message.text}</p>
+        {#if message.attachments?.length}
+          <div class="attachments" role="group" aria-label="Attachments">
+            <div><Attachments items={message.attachments.filter(item => item.kind === 'image')} sent /></div>
+            <div><Attachments items={message.attachments.filter(item => item.kind !== 'image')} sent /></div>
+          </div>
+        {/if}
+        {#if message.text}<p class="user">{#each splitReferences(message.text) as part, i (i)}{#if part.reference}<span class="reference">{part.text}</span>{:else}{part.text}{/if}{/each}</p>{/if}
       {:else if message.type === 'divider'}
         <div class="divider">
           <div class="divider-line">
@@ -236,6 +244,11 @@
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
   .user { justify-self: end; max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
+  .reference { background: #a6bcff1f; border-radius: 4px; }
+  .attachments { justify-self: end; display: grid; gap: 6px; max-width: 88%; }
+  .attachments > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
+  .attachments > div:empty { display: none; }
+  .attachments + .user { margin-top: -10px; }
   .author, .notice { display: flex; align-items: center; gap: 10px; }
   .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; flex-wrap: nowrap; min-width: 0; }
   .pill {

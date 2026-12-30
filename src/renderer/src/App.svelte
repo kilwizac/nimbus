@@ -10,14 +10,14 @@
   } from '../../shared/bridge'
   import {
     activeSession, agents, append, canArchive, contextModes, ensureSessions, errorText, findThreadBySession,
-    formatCapsuleMarkdown, highestAttention, isRunning, isSettledForArchive, needsContextBridge, nextContextMode,
-    summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
-    threadStatusLabel, type Draft, type Thread, type ThreadNavigation
+    formatCapsuleMarkdown, hasContent, highestAttention, isRunning, isSettledForArchive, needsContextBridge, nextContextMode,
+    plainOutput, summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
+    threadStatusLabel, turnCount, type Draft, type QueuedMessage, type Thread, type ThreadNavigation
   } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import BlackboardPanel from './BlackboardPanel.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
-  import Composer from './Composer.svelte'
+  import Composer, { type OutputSource } from './Composer.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
   import HandoffDialog, { type HandoffConfirmOptions } from './HandoffDialog.svelte'
@@ -43,6 +43,7 @@
   let sidebar = $state(true)
   let panel = $state<Panel>()
   let setupAgent = $state<AgentId>()
+  let showPrompts = $state(false)
   let query = $state('')
   let error = $state('')
   let workspace = $state<Workspace>()
@@ -75,6 +76,9 @@
   const pendingHandoffContexts = new Map<string, PromptContextPayload>()
   let handoffToken = 0
   let composer = $state<Composer>()
+  const terminalViews = $state<Record<string, ClaudeTerminal | undefined>>({})
+  // Sent messages, oldest first. Kept only until the window closes, like conversations.
+  let history = $state.raw<string[]>([])
   let updateButton = $state<UpdateButton>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
@@ -188,7 +192,7 @@
       const target = drafts[agent]
       if (target.configuring || active?.id === target.id) continue
       if (target.settings || target.preloading || target.commands?.length || target.notices?.length || target.usage) {
-        resetDraft(agent, agent === draftAgent ? target.draft : '')
+        resetDraft(agent, agent === draftAgent ? target : undefined)
       } else {
         forgetPreload(target.id)
       }
@@ -200,10 +204,16 @@
     const next = startAgent()
     if (next === draftAgent) return
     pickedAgent = false
-    const text = draft.draft
+    moveDraft(next)
+  }
+
+  function moveDraft(agent: AgentId) {
+    const { draft: text, attachments } = draft
     draft.draft = ''
-    draftAgent = next
-    drafts[next].draft = text
+    draft.attachments = undefined
+    draftAgent = agent
+    drafts[agent].draft = text
+    drafts[agent].attachments = attachments
   }
 
   onMount(() => {
@@ -257,7 +267,7 @@
       }
       const slot = agentIds.find(agent => drafts[agent].id === id)
       if (!slot) return
-      if (update.type === 'closed') resetDraft(slot, slot === draftAgent ? drafts[slot].draft : '')
+      if (update.type === 'closed') resetDraft(slot, slot === draftAgent ? drafts[slot] : undefined)
       else append(drafts[slot], update, { agent: slot, sessionId: id })
     })
     return () => {
@@ -342,6 +352,7 @@
     if (name !== 'Hand off') clearHandoff()
     panel = name
     setupAgent = agent
+    showPrompts = false
     query = ''
   }
 
@@ -350,25 +361,25 @@
     sidebar = !sidebar
   }
 
-  function resetDraft(agent: AgentId, text = '') {
+  function resetDraft(agent: AgentId, kept?: Pick<Draft, 'draft' | 'attachments'>) {
     const old = drafts[agent]
     forgetPreload(old.id)
     // Opening a picker or preloading can start an ACP session before the first prompt.
     void api.closeSession(old.id)
-    drafts[agent] = { ...makeDraft(agent), draft: text }
+    drafts[agent] = { ...makeDraft(agent), draft: kept?.draft ?? '', attachments: kept?.attachments }
   }
 
-  function resetAllDrafts(preserveText: boolean) {
-    const text = preserveText ? draft.draft : ''
+  function resetAllDrafts(preserve: boolean) {
+    const kept = preserve ? draft : undefined
     for (const agent of agentIds) {
-      resetDraft(agent, agent === draftAgent ? text : '')
+      resetDraft(agent, agent === draftAgent ? kept : undefined)
     }
     draftProject = path
   }
 
   function changeDefaultAgent(agent: AgentId) {
     // Follow the new default only if this session is untouched. Keep an agent the user picked.
-    const untouched = !draft.draft && !draft.customized && !draft.configuring && !pickedAgent && draftAgent === startAgent()
+    const untouched = !hasContent(draft) && !draft.customized && !draft.configuring && !pickedAgent && draftAgent === startAgent()
     setPreference('defaultAgent', agent)
     if (untouched) {
       draftAgent = startAgent()
@@ -378,11 +389,8 @@
 
   function switchAgent(agent: AgentId) {
     if (agent === draftAgent) return
-    const text = draft.draft
-    draft.draft = ''
-    draftAgent = agent
+    moveDraft(agent)
     pickedAgent = true
-    drafts[agent].draft = text
     void preloadAgent(agent)
     tick().then(() => composer?.focus())
   }
@@ -414,6 +422,7 @@
     active.settings = session.settings
     active.commands = session.commands
     active.usage = session.usage
+    active.steerable = session.steerable
     active.configuring = session.configuring
     active.preloading = session.preloading
     active.busy = session.busy
@@ -510,10 +519,10 @@
       draftAgent = startAgent()
       pickedAgent = false
       preloadAvailable(path)
-    } else if (!active || !draft.draft) {
+    } else if (!active || !hasContent(draft)) {
       // Return to a pending first prompt with its original folder and agent.
       if (draftProject && draftProject !== path) resetAllDrafts(false)
-      else if (!active && (draft.draft || draft.customized)) resetDraft(draftAgent, '')
+      else if (!active && (hasContent(draft) || draft.customized)) resetDraft(draftAgent)
       draftAgent = startAgent()
       pickedAgent = false
       preloadAvailable(path)
@@ -529,7 +538,7 @@
     worktreeMessage = undefined
     active = thread
     settleAttention(thread)
-    if (!draft.draft) path = thread.project.path
+    if (!hasContent(draft)) path = thread.project.path
     tick().then(() => composer?.focus())
   }
 
@@ -608,6 +617,7 @@
     const session = activeSession(thread)
     session.stopping = true
     thread.stopping = true
+    thread.queuePaused = !!thread.queue?.length
     thread.attention = undefined
     void api.dismissNotification(thread.id).catch(() => {})
     void api.cancel(session.sessionId)
@@ -920,16 +930,85 @@
     else void openTerminal()
   }
 
-  async function send() {
-    const text = current.draft.trim()
-    if (!text || current.configuring || active?.busy || active?.closed) return
+  // Command output and terminals that can be attached to a message, newest first.
+  function listOutputs(): OutputSource[] {
+    const terminals = threads.filter(t => t.terminal && terminalViews[t.id])
+      .map(t => ({ id: t.id, name: t.title, detail: t.project.name, read: () => terminalViews[t.id]?.output() ?? '' }))
+    const commands = (active ? [active, ...threads.filter(t => t !== active)] : threads).flatMap(t =>
+      t.messages.filter(m => m.output).toReversed()
+        .map(m => ({ id: m.id, name: m.text, detail: t.title, read: () => plainOutput(m.output ?? '') })))
+    return [...terminals, ...commands].slice(0, 30)
+  }
+
+  function runQueue(thread: Thread) {
+    const next = thread.queue?.[0]
+    if (!next || next.steering || thread.busy || thread.configuring || thread.closed || thread.queuePaused || !threads.includes(thread)) return
+    thread.queue = thread.queue?.slice(1)
+    void deliver(thread, next, true)
+  }
+
+  async function steerMessage(thread: Thread, id: string) {
+    const item = thread.queue?.find(message => message.id === id)
+    if (!item || item.steering || !thread.busy) return
+    const { sessionId, agent } = activeSession(thread)
+    const { text, attachments } = item
+    item.steering = true
+    try {
+      if (await api.steer($state.snapshot({ id: sessionId, text, attachments }))) {
+        thread.queue = thread.queue?.filter(message => message.id !== id)
+        append(thread, { type: 'user', text, attachments, steered: true }, { agent, sessionId })
+      }
+    } catch (e) {
+      append(thread, { type: 'error', text: errorText(e) }, { agent, sessionId })
+    } finally {
+      item.steering = false
+      // The turn may have ended while the message was on its way.
+      runQueue(thread)
+    }
+  }
+
+  function removeQueued(thread: Thread, id: string) {
+    const item = thread.queue?.find(message => message.id === id)
+    thread.queue = thread.queue?.filter(message => message.id !== id)
+    if (!thread.queue?.length) thread.queuePaused = false
+    return item
+  }
+
+  function editQueued(thread: Thread, id: string) {
+    const item = removeQueued(thread, id)
+    if (!item) return
+    thread.draft = [item.text, thread.draft].filter(text => text.trim()).join('\n\n')
+    thread.attachments = [...item.attachments ?? [], ...thread.attachments ?? []]
+    composer?.focus()
+  }
+
+  function resumeQueue(thread: Thread) {
+    thread.queuePaused = false
+    runQueue(thread)
+  }
+
+  async function send(steer = false) {
+    if (!hasContent(current) || current.configuring || active?.closed) return
     if (!project) return openProject()
+    const text = current.draft.trim()
+    const message: QueuedMessage = { id: crypto.randomUUID(), text, attachments: current.attachments }
+    if (text) history = [...history.filter(item => item !== text), text].slice(-100)
+    if (active) {
+      active.draft = ''
+      active.attachments = undefined
+    }
+    if (active?.busy) {
+      active.queue = [...active.queue ?? [], message]
+      active.queuePaused = false
+      if (steer && active.steerable) await steerMessage(active, message.id)
+      return
+    }
     if (!active) {
       const promoted = drafts[draftAgent]
       forgetPreload(promoted.id)
       const created: Thread = {
-        id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage,
-        title: text.split('\n')[0].slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
+        id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage, steerable: promoted.steerable,
+        title: (text.split('\n')[0] || message.attachments?.[0].name || '').slice(0, 90), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
         participants: [promoted.agent]
       }
       ensureSessions(created)
@@ -940,14 +1019,18 @@
       draftAgent = startAgent()
       pickedAgent = false
     }
-    const thread = active
+    await deliver(active, message)
+  }
+
+  async function deliver(thread: Thread, message: QueuedMessage, queued = false) {
+    const { text, attachments } = message
     if (thread.archived) {
       thread.archived = false
       thread.archivedAt = undefined
       clearUndoFor(thread.id)
     }
     const session = activeSession(thread)
-    if (session.closed) return
+    if (session.closed) return restore()
     const usedSessionId = session.sessionId
     const usedAgent = session.agent
     const prebuiltContext = pendingHandoffContexts.get(thread.id)
@@ -955,7 +1038,15 @@
     const attached = thread.attachedThreads ?? []
     const contextMode = nextContextMode(thread)
 
-    thread.draft = ''
+    function restore() {
+      if (queued) {
+        thread.queue = [message, ...thread.queue ?? []]
+      } else if (!hasContent(thread)) {
+        thread.draft = text
+        thread.attachments = attachments
+      }
+    }
+
     thread.busy = true
     thread.stopping = false
     thread.attention = undefined
@@ -1037,31 +1128,35 @@
 
     thread.pendingContextMode = undefined
     thread.attachedThreads = undefined
-    append(thread, { type: 'user', text }, { agent: usedAgent, sessionId: usedSessionId })
+    append(thread, { type: 'user', text, attachments }, { agent: usedAgent, sessionId: usedSessionId })
     try {
       const request = (context || usedSessionId !== thread.id || session.role === 'cold-read')
         ? {
-            id: usedSessionId, project: thread.project.path, agent: usedAgent, text,
+            id: usedSessionId, project: thread.project.path, agent: usedAgent, text, attachments,
             threadId: thread.id, readOnly: session.role === 'cold-read' ? true : undefined, context
           }
-        : { id: usedSessionId, project: thread.project.path, agent: usedAgent, text }
+        : { id: usedSessionId, project: thread.project.path, agent: usedAgent, text, attachments }
       const raw = await api.prompt($state.snapshot(request))
       const outcome: PromptOutcome = raw ?? (session.stopping ? 'stopped' : 'completed')
       session.outcome = outcome
       if (thread.agent === usedAgent) thread.outcome = outcome
       if (outcome === 'unsent') {
-        if (!thread.draft) thread.draft = text
+        restore()
         if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
         else if (bridgeNeeded) thread.pendingContextMode = contextMode
       } else {
-        session.lastSeenTurnIndex = thread.messages.filter(m => m.type === 'user').length
+        session.lastSeenTurnIndex = turnCount(thread)
       }
       const viewing = active === thread && windowFocused
+      if (outcome !== 'completed' && outcome !== 'stopped' && thread.queue?.length) thread.queuePaused = true
       if (outcome === 'stopped') {
         void api.dismissNotification(thread.id).catch(() => {})
       } else if (outcome === 'completed') {
-        if (!viewing) thread.attention = 'ready'
-        notify(thread, 'is finished', 'completion', usedAgent)
+        // The thread isn't finished while queued messages are still going out.
+        if (!thread.queue?.length || thread.queuePaused) {
+          if (!viewing) thread.attention = 'ready'
+          notify(thread, 'is finished', 'completion', usedAgent)
+        }
       } else if (outcome === 'incomplete') {
         if (!viewing) thread.attention = 'problem'
         notify(thread, 'stopped early', 'attention', usedAgent)
@@ -1075,7 +1170,8 @@
       if (thread.agent === usedAgent) thread.outcome = 'failed'
       if (active !== thread || !windowFocused) thread.attention = 'problem'
       notify(thread, 'ran into a problem', 'attention', usedAgent)
-      if (!thread.draft) thread.draft = text
+      restore()
+      if (thread.queue?.length) thread.queuePaused = true
       if (prebuiltContext) pendingHandoffContexts.set(thread.id, prebuiltContext)
       else if (bridgeNeeded) thread.pendingContextMode = contextMode
     } finally {
@@ -1086,6 +1182,7 @@
         thread.stopping = false
       }
     }
+    runQueue(thread)
   }
 
   async function closeSession(thread: Thread) {
@@ -1193,7 +1290,7 @@
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
       {#if workspace.update?.state === 'ready'}
         <UpdateButton bind:this={updateButton} version={workspace.update.version}
-          ask={threads.length > 0 || agentIds.some(agent => !!drafts[agent].draft.trim())}
+          ask={threads.length > 0 || agentIds.some(agent => hasContent(drafts[agent]))}
           onrestart={() => api.installUpdate().catch(e => error = errorText(e))} onopen={open => menuOpen = open} />
       {/if}
     {/if}
@@ -1269,7 +1366,7 @@
             </div>
           {/if}
           {#each threads.filter(t => t.terminal) as thread (thread.id)}
-            <ClaudeTerminal id={thread.id} project={thread.project.path} visible={thread === active}
+            <ClaudeTerminal bind:this={terminalViews[thread.id]} id={thread.id} project={thread.project.path} visible={thread === active}
               onattention={() => terminalAttention(thread)}
               onexit={() => terminalExit(thread)} onnew={() => newSession()} />
           {/each}
@@ -1291,7 +1388,12 @@
             <Composer bind:this={composer} id={current.id} thread={active} {project}
               {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
               {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
-              launchers={workspace.launchers} agent={current.agent} bind:value={current.draft}
+              launchers={workspace.launchers} agent={current.agent} bind:value={current.draft} bind:attachments={current.attachments}
+              {history} {listOutputs} onprompts={() => { show('Settings'); showPrompts = true }}
+              onsteer={id => active && steerMessage(active, id)}
+              onedit={id => active && editQueued(active, id)}
+              onremove={id => active && removeQueued(active, id)}
+              onresume={() => active && resumeQueue(active)}
               {contextMode}
               oncontextmode={active ? (mode => {
                 if (!active) return
@@ -1407,7 +1509,7 @@
         </div>
       {/if}
     {:else if panel === 'Settings'}
-      <Settings {workspace} {checkingClis} {modifier} {setupAgent} ondefaultagent={changeDefaultAgent}
+      <Settings {workspace} {checkingClis} {modifier} {setupAgent} {showPrompts} ondefaultagent={changeDefaultAgent}
         onchecked={setup => {
           if (!workspace) return
           Object.assign(workspace, setup)
