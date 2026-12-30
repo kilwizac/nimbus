@@ -51,6 +51,8 @@ export class Session {
   private _canSetTitle = false
   // Settings from before a restart or an edit, until the agent has them again.
   private choices?: SavedSession['choices']
+  // The permission mode the agent should be in but isn't. The next message waits until the person knows.
+  private lostMode?: { mode?: string }
   // The history an agent sends back while Nimbus imports a session.
   private replay?: SessionUpdate[]
   // Where a conversation can branch before each of the person's messages.
@@ -79,6 +81,7 @@ export class Session {
   get saved(): SavedSession {
     const choices = { ...this.choices }
     for (const [setting, choice] of Object.entries(this.settings.value)) choices[setting as Setting] = choice.current
+    if (this.lostMode?.mode) choices.mode = this.lostMode.mode
     return {
       agent: this.agent, project: this.project, choices,
       ...(this.resumable && this.prompted && this.sessionId && {
@@ -333,7 +336,7 @@ export class Session {
   // Puts back what the person had chosen. Only a mode that can't be restored matters enough to stop for.
   private async restoreChoices(connection: ClientConnection, sessionId: string) {
     const choices = this.choices
-    if (!choices) return
+    if (!choices) return true
     // A model can change which effort levels and modes there are.
     for (const setting of ['model', 'thought_level', 'mode'] as const) {
       const value = choices[setting]
@@ -341,7 +344,9 @@ export class Session {
       await this.settings.change(connection, sessionId, { setting, value }).catch(() => {})
     }
     this.choices = undefined
-    if (choices.mode && this.settings.value.mode && this.settings.value.mode.current !== choices.mode) return choices.mode
+    if (!choices.mode || this.settings.value.mode?.current === choices.mode) return true
+    this.lostMode = { mode: choices.mode }
+    return false
   }
 
   private async start(load?: string) {
@@ -370,7 +375,6 @@ export class Session {
     const resuming = this.sessionId
     const previousMode = this.settings.value.mode?.current
     const restoring = !!this.choices
-    let lostMode: string | undefined
     try {
       const info = await initializeChat(connection)
       const resumable = this.cacheCapabilities(info)
@@ -396,7 +400,9 @@ export class Session {
       this.sessionId = session.sessionId
       this.resumable = resumable
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
-      lostMode = await this.restoreChoices(connection, session.sessionId)
+      await this.restoreChoices(connection, session.sessionId)
+      const mode = this.settings.value.mode?.current
+      if (resuming && !restoring && previousMode !== mode) this.lostMode ??= { mode: previousMode }
       if (!resuming && !load) {
         this.modeBeforeReadOnly = undefined
         await this.applyReadOnlyMode(connection, session.sessionId)
@@ -413,10 +419,6 @@ export class Session {
       const cause = agentFailure(error, connection, true)
       if (resuming || load) throw new Error(`Could not ${load ? 'open' : 'resume'} this conversation. ` + (cause ?? 'Try again or start a new session.'))
       throw new Error(agents[this.agent].name + ' could not start. ' + (cause ?? 'Check your CLI version, account and project settings.'))
-    }
-    // Never send a queued prompt under silently changed permissions after resume.
-    if (lostMode || (resuming && !restoring && previousMode !== this.settings.value.mode?.current)) {
-      throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
     }
   }
 
@@ -498,7 +500,7 @@ export class Session {
       this.resumable = resumable
       this.prompted = true
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
-      if (await this.restoreChoices(connection, session.sessionId)) {
+      if (!await this.restoreChoices(connection, session.sessionId)) {
         throw new Error('Could not keep the permission mode.')
       }
       if (this.readOnly) {
@@ -556,6 +558,7 @@ export class Session {
       await this.leaveReadOnlyMode(this.connection, this.sessionId)
       if (change?.setting === 'mode') this.modeBeforeReadOnly = undefined
       if (change) await this.settings.change(this.connection, this.sessionId, change)
+      if (change?.setting === 'mode') this.lostMode = undefined
       return this.settings.value
     } catch (error) {
       throw new Error(this.failure(error))
@@ -572,6 +575,11 @@ export class Session {
     try {
       await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
+      // Never send a queued prompt under silently changed permissions. The agent may have started long before it.
+      if (this.lostMode) {
+        this.lostMode = undefined
+        throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
+      }
       if (context?.readOnly) {
         await this.applyReadOnlyMode(this.connection, this.sessionId)
         if (!readOnlyMode(this.settings.value.mode?.options ?? [])) {

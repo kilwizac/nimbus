@@ -17,9 +17,11 @@ const write = session => writeFileSync(file(session.id), JSON.stringify(session)
 const log = line => appendFileSync(process.env.CALLS, line + '\n')
 const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
 const update = (sessionId, update) => send({ method: 'session/update', params: { sessionId, update } })
-const modes = current => ({
-  currentModeId: current, availableModes: [{ id: 'ask', name: 'Ask first' }, { id: 'auto', name: 'Auto' }]
-})
+// MODES=ask takes away the other mode, and MODES=none says nothing about modes at all.
+const modes = current => process.env.MODES === 'none' ? undefined : {
+  currentModeId: current,
+  availableModes: [{ id: 'ask', name: 'Ask first' }, { id: 'auto', name: 'Auto' }].filter(item => process.env.MODES !== 'ask' || item.id === 'ask')
+}
 const cursor = (sessionId, cursorId, anchor) => update(sessionId, { sessionUpdate: 'cursor_update', cursorId, capabilities: { fork: {} }, anchor })
 const chunk = (sessionId, kind, messageId, text) => update(sessionId, { sessionUpdate: kind, messageId, content: { type: 'text', text } })
 // Several copies of this agent run at once, one for each conversation.

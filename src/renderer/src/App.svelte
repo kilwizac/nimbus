@@ -671,7 +671,14 @@
 
   async function forgetProject(projectPath: string) {
     if (!workspace) return
-    await api.forgetProject(projectPath)
+    for (const id of await api.forgetProject(projectPath)) {
+      const match = findThreadBySession(threads, id)
+      if (!match) continue
+      const { thread, agent } = match
+      const session = ensureSessions(thread)[agent]
+      if (session) session.lastSeenTurnIndex = 0
+      if (thread.agent === agent && startsOver(thread)) thread.pendingContextMode ??= 'full'
+    }
     workspace.projects = workspace.projects.filter(p => p.path !== projectPath)
     if (path !== projectPath) return
     path = workspace.projects[0]?.path ?? ''

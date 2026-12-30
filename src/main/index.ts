@@ -317,6 +317,7 @@ function setupBridge(window: BrowserWindow) {
     return project
   })
   handle('project:use', (value: unknown) => useProject(z.string().parse(value)))
+  // Returns the sessions that can't be resumed if the folder is opened again.
   handle('project:forget', (value: unknown) => {
     const path = z.string().parse(value)
     if ([...sessions.values()].some(session => session.project === path && session.running)) {
@@ -324,13 +325,16 @@ function setupBridge(window: BrowserWindow) {
     }
     history.forgetProject(path)
     projects.delete(path)
+    const lost: string[] = []
     for (const [id, session] of sessions) {
       if (session.project !== path) continue
       const saved = session.saved
-      if (saved.sessionId) savedSessions.set(id, saved)
+      savedSessions.set(id, saved)
+      if (!saved.sessionId) lost.push(id)
       sessions.delete(id)
       session.close()
     }
+    return lost
   })
 
   handle('project:reveal', async (value: unknown) => {

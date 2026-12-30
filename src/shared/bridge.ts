@@ -369,7 +369,7 @@ export interface Nimbus {
   onClaudeTerminal(id: string, callback: (data: string | null) => void): () => void
   openProject(): Promise<Project | null>
   useProject(path: string): Promise<void>
-  forgetProject(path: string): Promise<void>
+  forgetProject(path: string): Promise<string[]>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
   preload(request: SessionKey): Promise<Settings | null>

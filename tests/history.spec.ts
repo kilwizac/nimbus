@@ -28,8 +28,8 @@ function setup(info: TestInfo, extra: Record<string, string> = {}) {
     cwd, other, profile, store,
     calls: () => existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n') : [],
     saved: () => existsSync(join(profile, 'history', 'threads')) ? readdirSync(join(profile, 'history', 'threads')) : [],
-    async open() {
-      app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
+    async open(more: Record<string, string> = {}) {
+      app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env: { ...env, ...more } })
       const page = await app.firstWindow()
       await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
       return { app, page }
@@ -155,6 +155,71 @@ test('a turn cut short by closing says so, and an agent that can’t resume is t
     await expect(page.getByText('Antigravity will see: Recent messages')).toBeVisible()
     await send(page, 'what was it?')
     await expect(log(page)).toContainText('Antigravity started a new session · Recent messages')
+    await expect(log(page)).toContainText('I remember: what was it? with context true')
+  } finally {
+    await fixture.end()
+  }
+})
+
+test('a changed permission mode is saved by itself, and losing it holds the next message', async ({}, info) => {
+  const fixture = setup(info)
+  const savedModes = () => fixture.saved().filter(name => name.endsWith('.json')).flatMap(name =>
+    Object.values(JSON.parse(readFileSync(join(fixture.profile, 'history', 'threads', name), 'utf8')).sessions as Record<string, { choices: { mode?: string } }>)
+      .map(session => session.choices.mode))
+  try {
+    let { app, page } = await fixture.open()
+    await openProject(app, page, fixture.cwd)
+    await send(page, 'first question')
+    await expect.poll(savedModes).toEqual(['ask'])
+    // Long enough for every change from the turn itself to be saved.
+    await page.waitForTimeout(2500)
+    await page.getByRole('button', { name: 'Permission mode' }).click()
+    await page.getByRole('button', { name: 'Auto', exact: true }).click()
+    await expect.poll(savedModes).toEqual(['auto'])
+    await fixture.close()
+
+    for (const MODES of ['ask', 'none']) {
+      ;({ app, page } = await fixture.open({ MODES }))
+      const resumes = fixture.calls().filter(call => call.startsWith('resume')).length
+      await rail(page).getByRole('button', { name: /first question · atlas/ }).click()
+      // The agent is running again before anything is sent.
+      await expect.poll(() => fixture.calls().filter(call => call.startsWith('resume')).length).toBe(resumes + 1)
+      await page.waitForTimeout(500)
+      await message(page).fill('held ' + MODES)
+      await message(page).press('Enter')
+      await expect(page.getByText('Permission mode changed on resume.').last()).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+      expect(fixture.calls().filter(call => call.includes('held'))).toEqual([])
+      if (MODES === 'none') {
+        await send(page, 'sent knowingly')
+        await expect(log(page)).toContainText('I remember: first question > sent knowingly')
+      } else {
+        // Put the choice back for the next round.
+        await fixture.close()
+        for (const name of fixture.saved()) {
+          const file = join(fixture.profile, 'history', 'threads', name)
+          writeFileSync(file, readFileSync(file, 'utf8').replaceAll('"mode":"ask"', '"mode":"auto"'))
+        }
+      }
+    }
+  } finally {
+    await fixture.end()
+  }
+})
+
+test('removing a folder and opening it again tells an agent that can’t resume what was said', async ({}, info) => {
+  const fixture = setup(info, { FORGETFUL: '1' })
+  try {
+    const { app, page } = await fixture.open()
+    await openProject(app, page, fixture.cwd)
+    await send(page, 'remember the number 42')
+    await page.keyboard.press('Control+,')
+    await page.getByRole('list', { name: 'Trusted folders' }).getByRole('button', { name: 'Remove atlas' }).click()
+    await expect(page.getByRole('list', { name: 'Trusted folders' })).not.toContainText('atlas')
+    await page.keyboard.press('Escape')
+    await openProject(app, page, fixture.cwd)
+    await rail(page).getByRole('button', { name: /remember the number 42/ }).click()
+    await send(page, 'what was it?')
     await expect(log(page)).toContainText('I remember: what was it? with context true')
   } finally {
     await fixture.end()

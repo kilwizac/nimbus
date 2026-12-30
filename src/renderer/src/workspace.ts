@@ -604,7 +604,9 @@ export function threadRecord(thread: Thread) {
     })),
     sessions: thread.sessions && Object.fromEntries(Object.entries(thread.sessions).map(([agent, session]) => {
       const { settings: _settings, commands: _commands, configuring: _configuring, preloading: _preloading, stopping: _stopping, ...kept } = session
-      return [agent, kept]
+      // Nimbus restores these from its own record. They're here so that changing one counts as a change to the thread.
+      const choices = session.settings && Object.fromEntries(Object.entries(session.settings).map(([key, setting]) => [key, setting.current]))
+      return [agent, { ...kept, ...(choices && { choices }) }]
     }))
   }
 }
