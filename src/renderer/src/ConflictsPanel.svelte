@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import { Check, CornerDownRight } from '@lucide/svelte'
   import type { ApplyResult, Conflict, Resolution } from '../../shared/bridge'
 
   let { result, busy, onapply, oncancel }: {
@@ -17,6 +18,7 @@
   // One text for each conflict in a file, or a side for a file that can't be merged.
   let choices = $state<Record<string, Side | (string | undefined)[]>>({})
   let editing = $state<string>()
+  let panel: HTMLDivElement
 
   // The files are different if this comes back a second time, so earlier choices no longer apply.
   $effect.pre(() => {
@@ -31,10 +33,16 @@
   const total = (conflict: Conflict) => conflict.parts?.filter(part => typeof part !== 'string').length ?? 1
   function settled({ path }: Conflict) {
     const choice = choices[path]
-    return Array.isArray(choice) ? choice.filter(text => text !== undefined).length : choice ? 1 : 0
+    return Array.isArray(choice) ? choice.filter(text => text !== undefined).length : choice === 'project' || choice === 'worktree' ? 1 : 0
   }
   let all = $derived(conflicts.reduce((sum, conflict) => sum + total(conflict), 0))
   let resolved = $derived(conflicts.reduce((sum, conflict) => sum + settled(conflict), 0))
+
+  function firstUnresolved() {
+    const group = panel.querySelector<HTMLElement>('[data-unresolved]')
+    group?.focus({ preventScroll: true })
+    group?.scrollIntoView({ block: 'center' })
+  }
 
   // A conflict and the lines around it, which are the same on both sides.
   function sections({ parts = [] }: Conflict) {
@@ -68,17 +76,20 @@
   }
 </script>
 
-<div class="conflicts">
+<div class="conflicts" bind:this={panel}>
   <p>{result.message}</p>
   {#each conflicts as conflict (conflict.path)}
     {const { path } = $derived(conflict)}
     <section aria-label={path}>
-      <h3><span class="truncate" title={path}>{path}</span><small>{settled(conflict)} of {total(conflict)} resolved</small></h3>
+      <h3>
+        <span class="truncate" title={path}>{path}</span>
+        <small class="ui-badge" data-tone={settled(conflict) === total(conflict) ? 'success' : 'warning'}>{settled(conflict)} of {total(conflict)} resolved</small>
+      </h3>
       {#if conflict.parts}
         {#each sections(conflict) as { part, before, after }, i (i)}
           {const chosen = $derived(choices[path]?.[i])}
           {const both = $derived(part.project + part.worktree)}
-          <div class="conflict" role="group" aria-label={`Conflict ${i + 1} in ${path}`}>
+          <div class="conflict" role="group" tabindex="-1" aria-label={`Conflict ${i + 1} in ${path}`} data-unresolved={chosen === undefined || undefined}>
             {#if before}<pre class="around">{before}</pre>{/if}
             {#if editing === path + '\n' + i && Array.isArray(choices[path])}
               <textarea aria-label={`Text for conflict ${i + 1} in ${path}`} spellcheck="false" bind:value={choices[path][i]}
@@ -88,7 +99,7 @@
                 {#each sides as side (side)}
                   <button type="button" class={['side', { selected: chosen === part[side] }]} aria-pressed={chosen === part[side]}
                     aria-label={`${names[side]}: ${part[side].trim() || 'nothing'}`} onclick={() => choose(path, i, part[side])}>
-                    <small>{names[side]}</small>
+                    <small>{names[side]}{#if chosen === part[side]}<Check size={16} />{/if}</small>
                     <pre>{part[side].replace(/\r?\n$/, '') || '(nothing)'}</pre>
                   </button>
                 {/each}
@@ -107,10 +118,10 @@
           </div>
         {/each}
       {:else}
-        <div class="sides">
+        <div class="sides" role="group" tabindex="-1" aria-label={`Conflict in ${path}`} data-unresolved={!settled(conflict) || undefined}>
           {#each sides as side (side)}
-            <button type="button" class={['side', { selected: choices[path] === side }]} aria-pressed={choices[path] === side} onclick={() => choices[path] = side}>
-              <small>{names[side]}</small>
+            <button type="button" class={['side', { selected: choices[path] === side, deletion: conflict[side] === 'deleted' }]} aria-pressed={choices[path] === side} onclick={() => choices[path] = side}>
+              <small>{names[side]}{#if choices[path] === side}<Check size={16} />{/if}</small>
               <span>{conflict[side] === 'deleted' ? (side === 'project' ? 'Leave it deleted' : 'Delete the file') : side === 'project' ? 'Keep this version' : 'Use this version'}</span>
             </button>
           {/each}
@@ -119,54 +130,63 @@
     </section>
   {/each}
   <div class="actions">
-    <small role="status">{resolved} of {all} resolved</small>
-    <button type="button" onclick={oncancel}>Cancel</button>
-    <button type="button" class="primary" disabled={resolved < all || busy} onclick={apply}>Apply to project</button>
+    <div class="progress">
+      <small role="status">{resolved} of {all} resolved</small>
+      <progress value={resolved} max={all} aria-label="Conflicts resolved"></progress>
+    </div>
+    {#if resolved < all}
+      <button type="button" class="jump" onclick={firstUnresolved}><CornerDownRight size={15} />First unresolved</button>
+    {/if}
+    <button type="button" class="ui-button cancel" onclick={oncancel}>Cancel</button>
+    <button type="button" class="ui-button primary" disabled={resolved < all || busy} onclick={apply}>Apply to project</button>
   </div>
 </div>
 
 <style>
-  .conflicts { display: grid; gap: 14px; font-size: 13px; }
+  .conflicts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); font-size: var(--text-sm); }
   .conflicts > p { margin-top: -10px; color: var(--muted); line-height: 1.5; }
-  section { min-width: 0; border: 1px solid var(--line); border-radius: 10px; }
-  h3 { display: flex; align-items: center; gap: 12px; margin: 0; padding: 9px 12px; font-size: 13px; font-weight: 500; border-bottom: 1px solid var(--line); }
-  small { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  section { border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--canvas); }
+  h3 { display: flex; align-items: center; gap: 12px; margin: 0; padding: 9px 12px; font-size: var(--text-body); font-weight: 600; border-bottom: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+  small { font-size: var(--text-sm); white-space: nowrap; }
   h3 small { margin-left: auto; }
   .conflict { padding: 10px 12px 6px; }
-  .conflict + .conflict { border-top: 1px solid var(--line); }
+  .conflict + .conflict { border-top: 1px solid var(--edge); }
   section > .sides { padding: 12px; }
-  .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .side { flex-direction: column; align-items: stretch; gap: 4px; padding: 8px 10px; text-align: left; border: 1px solid var(--edge); border-radius: 8px; }
-  .side:hover { background: var(--hover); border-color: #50545d; }
-  .side.selected { background: #262f42; border-color: var(--accent); }
-  pre { margin: 0; font: 12px/1.55 'Cascadia Code', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; color: #d9dce3; }
-  .side pre { max-height: 32vh; overflow: auto; scrollbar-width: thin; }
-  .around { padding: 4px 11px; color: #7d838d; }
-  .custom { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; }
+  [data-unresolved]:focus { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius-md); }
+  .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .side { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px; text-align: left; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius-md); }
+  .side small { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-weight: 550; }
+  .side:hover { background: var(--surface); border-color: var(--edge-strong); }
+  .side.selected { background: var(--selected); border-color: var(--accent); }
+  .selected small { color: var(--accent); }
+  .deletion span { color: var(--danger); }
+  .deletion.selected { border-color: var(--danger); background: var(--diff-remove); }
+  pre { margin: 0; font: var(--text-sm)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+  .side pre { max-height: 32vh; overflow: auto; }
+  .around { padding: 4px 12px; color: var(--muted); }
+  .custom { margin-top: 8px; padding: 8px 12px; background: var(--selected); border-left: 3px solid var(--accent); }
   textarea {
     display: block;
     width: 100%;
     min-height: 80px;
     max-height: 40vh;
     field-sizing: content;
-    padding: 8px 10px;
-    font: 12px/1.55 'Cascadia Code', Consolas, monospace;
+    padding: 8px 12px;
+    font: var(--text-sm)/1.55 var(--font-mono);
     color: var(--text);
-    background: #111318;
+    background: var(--panel);
     border: 1px solid var(--accent);
-    border-radius: 8px;
-    outline: none;
+    border-radius: var(--radius-md);
     resize: vertical;
     tab-size: 2;
   }
-  .more { display: flex; justify-content: flex-end; gap: 2px; margin-top: 4px; }
-  .more button { height: 26px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--muted); }
-  .more button:hover { color: var(--text); background: #ffffff12; }
-  .more button[aria-pressed="true"] { color: var(--accent); }
-  .actions { position: sticky; bottom: -22px; display: flex; align-items: center; gap: 8px; margin-bottom: -22px; padding: 12px 0 18px; background: #1b1d22; border-top: 1px solid var(--line); }
-  .actions small { margin-right: auto; }
-  .actions button { padding: 7px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); }
-  .actions .primary { color: #131824; background: var(--accent); border-color: transparent; font-weight: 550; }
-  .actions .primary:hover:enabled { background: #bfd0ff; }
-  .actions button:disabled { opacity: .45; cursor: default; }
+  .more { display: flex; justify-content: flex-end; gap: var(--space-1); margin-top: 4px; }
+  .more button, .jump { min-height: 28px; gap: 6px; padding: 0 9px; border-radius: var(--radius-sm); }
+  .more button:hover, .jump:hover { background: var(--hover); }
+  .more button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
+  .actions { position: sticky; bottom: -22px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: -22px; padding: 12px 0 18px; background: var(--panel); border-top: 1px solid var(--edge); }
+  .progress { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+  progress { width: 100%; height: 6px; accent-color: var(--success); }
+  .jump { color: var(--accent); }
+  .cancel { margin-left: auto; }
 </style>
