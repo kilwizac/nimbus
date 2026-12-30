@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, GitBranch, GitBranchPlus, RefreshCw, X } from '@lucide/svelte'
+  import { ArrowDown, ArrowUp, Check, CircleAlert, Copy, GitBranch, GitBranchPlus, RefreshCw, X } from '@lucide/svelte'
   import type { AgentId, Attachment, CleanUpResult, DraftRequest, IssueRef, Wording } from '../../shared/bridge'
   import GitChanges from './GitChanges.svelte'
   import PullRequestView from './PullRequestView.svelte'
@@ -31,6 +31,25 @@
   let closeButton: HTMLButtonElement
   let status = $derived(repository.status?.state === 'ready' ? repository.status : undefined)
   let locked = $derived(busy ? 'Wait for the agent to finish' : working ? 'Working…' : undefined)
+  let copied = $state<{ branch: string; ok: boolean }>()
+  let feedback = $derived(copied?.branch === status?.branch ? copied : undefined)
+
+  async function copyBranch() {
+    const branch = status?.branch
+    if (!branch) return
+    try {
+      await api.copyText(branch)
+      copied = { branch, ok: true }
+    } catch {
+      copied = { branch, ok: false }
+    }
+  }
+
+  $effect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => copied = undefined, 2200)
+    return () => clearTimeout(timer)
+  })
 
   // One thing at a time, because each changes what the next one starts from.
   async function run(action: string, work: () => Promise<unknown>) {
@@ -97,6 +116,14 @@
   <header>
     <GitBranch size={15} />
     <h2 class="truncate" title={status?.branch}>{status ? status.branch ?? 'No branch checked out' : 'Git'}</h2>
+    {#if status?.branch}
+      <button class="icon" aria-label="Copy branch name" title="Copy branch name" onclick={copyBranch}>
+        {#if feedback?.ok}<Check size={16} color="var(--success)" />
+        {:else if feedback}<CircleAlert size={16} color="var(--danger)" />
+        {:else}<Copy size={15} />{/if}
+      </button>
+      <div role="status" class="feedback">{#if feedback}<span class="ui-popover">{feedback.ok ? 'Branch name copied' : 'Couldn’t copy branch name'}</span>{/if}</div>
+    {/if}
     {#if status?.head}
       <button class="icon" aria-label="New branch" title="New branch" disabled={!!locked} onclick={() => {
         name = branchHint ?? ''
@@ -114,7 +141,7 @@
       <form onsubmit={createBranch}>
         <!-- svelte-ignore a11y_autofocus -->
         <input autofocus aria-label="Branch name" placeholder="Name of the new branch" maxlength="200" spellcheck="false" bind:value={name} />
-        <button class="act primary" disabled={!name.trim() || !!locked}>Create branch</button>
+        <button class="ui-button primary" disabled={!name.trim() || !!locked}>Create branch</button>
       </form>
     {/if}
 
@@ -125,14 +152,13 @@
         <p class="hint">This repository has no remote, so there’s nowhere to push to yet.</p>
       {:else if status.branch && (status.ahead || status.behind)}
         <div class="sync">
-          <span>
-            {#if status.ahead}{commits(status.ahead)} to push{/if}{#if status.ahead && status.behind}, {/if}{#if status.behind}{commits(status.behind)} to pull{/if}
-          </span>
           {#if status.behind}
-            <button class="act" disabled={!!locked} title={locked} onclick={() => run('pull', () => api.pull(repository.path))}><ArrowDown size={13} />{working === 'pull' ? 'Pulling…' : 'Pull'}</button>
+            <span><ArrowDown size={15} />{commits(status.behind)} to pull</span>
+            <button class="ui-button" disabled={!!locked} title={locked} onclick={() => run('pull', () => api.pull(repository.path))}>{working === 'pull' ? 'Pulling…' : 'Pull'}</button>
           {/if}
           {#if status.ahead}
-            <button class="act" disabled={!!working} onclick={() => run('push', () => api.push(repository.path))}><ArrowUp size={13} />{working === 'push' ? 'Pushing…' : 'Push'}</button>
+            <span><ArrowUp size={15} />{commits(status.ahead)} to push</span>
+            <button class="ui-button" disabled={!!working} onclick={() => run('push', () => api.push(repository.path))}>{working === 'push' ? 'Pushing…' : 'Push'}</button>
           {/if}
         </div>
       {/if}
@@ -144,47 +170,46 @@
 </aside>
 
 <style>
-  .git { display: flex; flex-direction: column; flex: none; width: 390px; min-height: 0; background: #14161a; border-left: 1px solid var(--line); font-size: 13px; }
-  header { display: flex; align-items: center; gap: 4px; flex: none; height: 62px; padding: 0 12px 0 18px; }
-  header > :global(svg) { margin-right: 6px; color: var(--muted); }
-  h2 { flex: 1; font-size: 14px; font-weight: 550; user-select: text; }
+  .git { display: flex; flex-direction: column; flex: none; width: 390px; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); font-size: var(--text-sm); }
+  header { display: flex; align-items: center; gap: var(--space-1); flex: none; position: relative; height: 62px; padding: 0 12px 0 18px; }
+  header > :global(svg) { margin-right: var(--space-1); color: var(--accent); }
+  h2 { flex: 1; font-size: var(--text-body); font-weight: 600; user-select: text; }
+  .feedback { position: absolute; top: calc(50% + 18px); right: 95px; pointer-events: none; z-index: 1; }
+  .feedback span { display: block; padding: 6px 10px; border-radius: var(--radius-md); }
   .body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 0 8px 20px 18px; }
-  .sync { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; color: var(--muted); }
-  .sync span { flex: 1; }
+  .sync { display: grid; grid-template-columns: 1fr minmax(70px, auto); gap: var(--space-1); margin-bottom: var(--space-3); }
+  .sync span { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; color: var(--muted); }
+  .sync :global(svg) { color: var(--accent); }
   form { display: flex; gap: 6px; margin-bottom: 14px; }
   form input { flex: 1; min-width: 0; }
-  button:disabled { opacity: .45; cursor: default; }
+  button.icon:disabled { opacity: .55; }
   /* Shared with the parts of the panel. */
   .git :global(section) { padding: 14px 0; border-top: 1px solid var(--line); }
-  .git :global(h3) { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 0 0 6px; font-size: 13px; font-weight: 550; }
-  .git :global(h3 small) { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .git :global(p) { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-  .git :global(.hint) { margin-bottom: 12px; color: var(--muted); }
-  .git :global(.problem) { max-height: 220px; margin-bottom: 12px; padding: 8px 11px; overflow-y: auto; white-space: pre-wrap; user-select: text; color: #ffb8b8; background: #2a1d20; border: 1px solid #5b373c; border-radius: 9px; }
+  .git :global(h3) { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; margin: 0 0 var(--space-2); font-size: var(--text-body); font-weight: 600; }
+  .git :global(h3 small) { min-width: 0; font-size: var(--text-sm); font-weight: 450; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .git :global(p) { line-height: 1.5; overflow-wrap: anywhere; }
+  .git :global(.hint) { margin-bottom: var(--space-3); color: var(--muted); }
+  .git :global(.problem) { max-height: 220px; margin-bottom: var(--space-3); padding: 8px 11px; overflow-y: auto; white-space: pre-wrap; user-select: text; color: var(--danger); background: var(--diff-remove); border-radius: var(--radius-md); }
   .git :global(:where(textarea, input:not([type="checkbox"]), select)) {
     padding: 7px 10px;
     font: inherit;
     color: var(--text);
     background: var(--surface);
     border: 1px solid var(--edge);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
   }
   .git :global(textarea) { display: block; width: 100%; field-sizing: content; min-height: 62px; max-height: 260px; line-height: 1.5; resize: none; scrollbar-width: thin; }
   .git :global(form textarea) { min-height: 120px; }
-  .git :global(select) { min-width: 0; max-width: 220px; height: 28px; padding: 0 6px; }
-  .git :global(:is(textarea, input:not([type="checkbox"])):focus-visible) { outline: none; border-color: #798bb6; }
+  .git :global(select) { min-width: 0; max-width: 220px; height: 32px; padding: 0 6px; }
+  .git :global(::placeholder) { color: var(--muted); }
   .git :global(input[type="checkbox"]) { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  .git :global(.act) { flex: none; gap: 5px; height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13px; white-space: nowrap; background: var(--surface); border: 1px solid var(--edge); }
-  .git :global(.act:hover:enabled) { background: #2a2d34; border-color: #4a4f5a; }
-  .git :global(.act.plain) { color: var(--muted); background: none; border-color: transparent; }
-  .git :global(.act.plain:hover:enabled) { color: var(--text); background: #ffffff0f; }
-  .git :global(.act.primary) { font-weight: 550; color: #131824; background: var(--accent); border-color: transparent; }
-  .git :global(.act.primary:hover:enabled) { background: #bfd0ff; }
-  .git :global(.act:disabled) { opacity: .45; cursor: default; }
+  .git :global(.ui-button) { gap: var(--space-1); padding-inline: var(--space-2); white-space: nowrap; }
+  .git :global(.ui-button.plain) { color: var(--muted); background: none; border-color: transparent; box-shadow: none; }
+  .git :global(.ui-button.plain:hover:enabled) { color: var(--text); background: var(--hover); }
   .git :global(.actions) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .git :global(.actions .end) { margin-left: auto; }
   @media (max-width: 900px) {
-    .git { position: absolute; z-index: 2; inset: 0 0 0 auto; box-shadow: -12px 0 40px #0007; }
+    .git { position: absolute; z-index: 2; inset: 0 0 0 auto; box-shadow: var(--shadow-dialog); }
   }
   @media (max-height: 720px) {
     header { height: 50px; }
