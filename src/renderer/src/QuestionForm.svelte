@@ -141,10 +141,10 @@
 </form>
 
 <style>
-  form { display: flex; flex-direction: column; min-height: 0; overflow-wrap: anywhere; }
+  form { display: flex; flex-direction: column; min-height: 0; overflow-wrap: anywhere; font-size: calc(var(--thread-size, 15px) - 1px); }
   .body { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; display: grid; gap: 8px; }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-  legend { font-weight: 550; font-size: 16px; padding: 0; outline: none; max-width: 100%; }
+  legend { font-weight: 550; font-size: calc(1em + 2px); padding: 0; outline: none; max-width: 100%; }
   .compact { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   legend span, p, small, .clear, footer span { font-size: 13px; color: var(--muted); font-weight: 400; }
   .message { color: var(--text); font-size: 14px; }

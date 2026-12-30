@@ -898,9 +898,9 @@
   textarea, .marks {
     padding: 0;
     font: inherit;
-    font-size: 16px;
+    font-size: max(16px, var(--thread-size, 16px));
     letter-spacing: -.01em;
-    line-height: 24px;
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: break-word;
     scrollbar-width: thin;

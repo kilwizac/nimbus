@@ -282,6 +282,74 @@ test('the composer toolbar fits long settings and lines up with the conversation
   }
 })
 
+test('the thread, question picker and composer resize together without losing answers', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(1180, 750)
+      const installed = { source: 'installed' }
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform,
+        launchers: { codex: installed, claude: installed, antigravity: installed }
+      }))
+      for (const name of ['session:preload', 'session:configure']) {
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, () => ({}))
+      }
+      ipcMain.removeHandler('session:prompt')
+      ipcMain.handle('session:prompt', ({ sender }, { id }: Prompt) => new Promise(resolve => {
+        sender.send('session:update', id, { type: 'text', text: 'Choose a target.' })
+        sender.send('session:update', id, {
+          type: 'review', id: 'picker', review: {
+            kind: 'form', message: 'The agent has 2 questions.', form: { fields: [
+              { key: 'target', title: 'Which target?', type: 'array', required: true, options: [{ value: 'ui', title: 'Desktop' }] },
+              { key: 'target_custom', title: 'Other', type: 'string', required: false },
+              { key: 'lint', title: 'Run lint?', type: 'boolean', required: true }
+            ] }
+          }
+        })
+        ipcMain.removeHandler('session:answer')
+        ipcMain.handle('session:answer', (_event, _session, _request, answer) => {
+          sender.send('session:update', id, { type: 'text', text: JSON.stringify(answer) })
+          resolve('completed')
+        })
+      }))
+    })
+    await page.reload()
+    const prompt = page.getByRole('textbox', { name: 'Message' })
+    await prompt.fill('Run tests')
+    await prompt.press('Enter')
+    const picker = page.getByRole('region', { name: 'Agent question' })
+    await expect(picker).toBeVisible()
+    const widths = () => page.locator('.messages, .question, .composer').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().width))
+    const wide = await widths()
+    expect(wide).toHaveLength(3)
+    expect(wide[0]).toBeGreaterThan(690)
+    expect(Math.max(...wide) - Math.min(...wide)).toBeLessThan(1)
+    const next = picker.getByRole('button', { name: 'Next' })
+    await next.click()
+    await expect(picker.getByRole('alert')).toContainText('Answer required')
+    await picker.getByRole('checkbox').check()
+    await picker.getByRole('textbox').fill('include lint')
+    await next.click()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await expect.poll(async () => (await widths())[0]).toBeLessThan(wide[0])
+    const narrow = await widths()
+    expect(Math.max(...narrow) - Math.min(...narrow)).toBeLessThan(1)
+    await picker.getByRole('button', { name: 'Back' }).click()
+    await expect(picker.getByRole('checkbox')).toBeChecked()
+    await expect(picker.getByRole('textbox')).toHaveValue('include lint')
+    await next.click()
+    await picker.getByRole('radio', { name: 'Yes' }).check()
+    await picker.getByRole('button', { name: 'Submit' }).click()
+    await expect(page.getByRole('log')).toContainText('{"answers":{"target":["ui"],"target_custom":"include lint","lint":true}}')
+  } finally {
+    await app.close()
+  }
+})
+
 test('agent settings diagnose missing dependencies and refresh CLI support without losing the draft', async ({}, info) => {
   const bin = info.outputPath('bin')
   const profile = info.outputPath('profile')

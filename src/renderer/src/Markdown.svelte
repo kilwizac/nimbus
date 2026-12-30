@@ -108,7 +108,7 @@
 <div class="markdown" {@attach stream}></div>
 
 <style>
-  .markdown { font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; overflow-x: auto; }
+  .markdown { font-size: var(--thread-size, 15px); line-height: 1.65; overflow-wrap: anywhere; overflow-x: auto; }
   .markdown :global(> :first-child) { margin-top: 0; }
   .markdown :global(> :last-child) { margin-bottom: 0; }
   .markdown :global(p) { margin-block: .75em; }
