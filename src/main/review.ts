@@ -66,13 +66,14 @@ export function reviewPrompt(files: FileChange[]) {
   ].join('\n')
 }
 
-function parse(text: string) {
+// The JSON object an agent was asked to finish its reply with.
+export function parseReply<T extends z.ZodType>(text: string, schema: T): z.infer<T> | undefined {
   const blocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n\s*```/g)].map(match => match[1]).toReversed()
   // Code in a finding can contain a fence of its own.
   for (const candidate of [...blocks, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)]) {
     try {
-      const review = reviewSchema.safeParse(JSON.parse(candidate))
-      if (review.success) return review.data
+      const reply = schema.safeParse(JSON.parse(candidate))
+      if (reply.success) return reply.data
     } catch {
       // Not this one.
     }
@@ -80,7 +81,7 @@ function parse(text: string) {
 }
 
 export function parseReview(agent: AgentId, text: string, project: string, files: FileChange[]): ChangeReview {
-  const review = parse(text)
+  const review = parseReply(text, reviewSchema)
   if (!review) throw new AgentProblem(agents[agent].name + ' didn’t return a review that Nimbus can read. Try again.')
   const known = new Set(files.map(file => file.path))
   const findings = review.findings.slice(0, 100).flatMap((item): Finding[] => {

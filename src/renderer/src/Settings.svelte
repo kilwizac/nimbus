@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, History, Info, Keyboard, ShieldCheck, SlidersHorizontal, TextQuote
+    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, CircleDot, History, Info, Keyboard, ShieldCheck, SlidersHorizontal, TextQuote
   } from '@lucide/svelte'
   import type { Snippet } from 'svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
@@ -9,15 +9,17 @@
   import { setClaudeLimits } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
+  import IssueSettings from './IssueSettings.svelte'
   import PromptList from './PromptList.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  let { workspace, checkingClis = false, modifier, setupAgent, showPrompts = false, ondefaultagent, onchecked, onaccount, onterminal, onrestart, onforget }: {
+  let { workspace, checkingClis = false, modifier, setupAgent, section, ondefaultagent, onchecked, onaccount, onterminal, onrestart, onforget }: {
     workspace: Workspace
     checkingClis?: boolean
     modifier: string
     setupAgent?: AgentId
-    showPrompts?: boolean
+    // The tab to open first.
+    section?: 'prompts' | 'connections'
     ondefaultagent: (agent: AgentId) => void
     onchecked?: (setup: AgentSetup) => void
     onaccount?: (agent: AgentId, state: AccountState) => void
@@ -29,6 +31,7 @@
   const tabs = [
     { id: 'general', name: 'General', icon: SlidersHorizontal },
     { id: 'agents', name: 'Agents', icon: Bot },
+    { id: 'connections', name: 'Issues', icon: CircleDot },
     { id: 'prompts', name: 'Saved prompts', icon: TextQuote },
     { id: 'shortcuts', name: 'Keyboard shortcuts', icon: Keyboard },
     { id: 'about', name: 'About', icon: Info }
@@ -44,7 +47,7 @@
   // Everything else in a shortcut is a key.
   const connectors = new Set(['Hold', 'Release', 'or', 'while', 'peeking', 'cycling', '/'])
 
-  let tab = $derived<(typeof tabs)[number]['id']>(setupAgent ? 'agents' : showPrompts ? 'prompts' : 'general')
+  let tab = $derived<(typeof tabs)[number]['id']>(setupAgent ? 'agents' : section ?? 'general')
   let error = $state('')
   let shortcuts = $derived([
     { name: 'Sessions', keys: [
@@ -54,6 +57,7 @@
       ['Rename session', 'F2'],
       ['Find in conversation', modifier + ' F'],
       ['Show changes', modifier + ' Shift D'],
+      ['Git panel', modifier + ' Shift G'],
       ['Search threads', modifier + ' K'],
       ['Open project', modifier + ' O'],
       ['Toggle sidebar', modifier + ' B'],
@@ -272,6 +276,8 @@
             if (onchecked) onchecked(setup)
             else Object.assign(workspace, setup)
           }} {onaccount} {onterminal} />
+      {:else if id === 'connections'}
+        <IssueSettings />
       {:else if id === 'prompts'}
         <PromptList />
       {:else if id === 'shortcuts'}

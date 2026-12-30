@@ -12,7 +12,9 @@ const keys = {
   terminalSize: 'terminal-size',
   claudeLimits: 'claude-limits',
   groupThreads: 'group-threads',
-  splitDiff: 'split-diff'
+  splitDiff: 'split-diff',
+  gitPanel: 'git-panel',
+  cleanUp: 'clean-up'
 }
 
 const saved = (key: keyof typeof keys) => localStorage.getItem(keys[key])
@@ -32,7 +34,10 @@ export const preferences = $state({
   terminalSize: terminalSizes.find(size => String(size) === saved('terminalSize')) ?? 14,
   claudeLimits: saved('claudeLimits') === 'true',
   groupThreads: saved('groupThreads') !== 'false',
-  splitDiff: saved('splitDiff') === 'true'
+  splitDiff: saved('splitDiff') === 'true',
+  gitPanel: saved('gitPanel') === 'true',
+  // Delete a branch and its worktree once they're merged.
+  cleanUp: saved('cleanUp') !== 'false'
 })
 
 export function setPreference<K extends keyof typeof keys>(key: K, value: (typeof preferences)[K]) {

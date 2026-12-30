@@ -36,6 +36,10 @@ When an agent asks for permission, Nimbus shows you the request first. Read the 
 
 See everything a thread changed, comment on a line, and keep or reject each part. You can undo any turn, or ask a second agent to review the whole change.
 
+### Take an issue all the way to a merge
+
+Start from a GitHub, Linear or Jira issue, on a branch of its own. Commit, push and open the pull request without leaving Nimbus, then send failed checks and review comments back to the agent. The title bar always shows your branch and how its checks are doing.
+
 ### Keep several agents going
 
 Each conversation gets its own spot in the sidebar. A blue dot means the agent is working, and an amber dot means it needs you. Hold **Ctrl+Space** to peek at any thread without leaving the one you're in. Your threads are still there after a restart, and you can bring in past Codex and Claude sessions from **Threads**.

@@ -5,12 +5,13 @@
   } from '@lucide/svelte'
   import {
     agentIds, agentInstalled, chatAvailable, maxAttachments,
-    type AgentId, type AgentSetupUpdate, type ApplyResult, type Configuration, type ContextMode, type HandoffCapsule,
-    type PastSession, type PromptContextPayload, type PromptOutcome, type Resolution, type Workspace, type WorktreeInfo
+    type AgentId, type AgentSetupUpdate, type ApplyResult, type Attachment, type CleanUpResult, type Configuration, type ContextMode,
+    type HandoffCapsule, type IssueDetails, type PastSession, type PromptContextPayload, type PromptOutcome, type Resolution, type Settings as AgentSettings,
+    type UnsavedWork, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
     activeSession, agents, append, canArchive, contextModes, editPoint, ensureSessions, errorText, findThreadBySession,
-    formatCapsuleMarkdown, hasContent, highestAttention, isRunning, messageText, needsContextBridge, nextContextMode, plainOutput,
+    formatCapsuleMarkdown, hasContent, highestAttention, isRunning, messageText, moveThread, needsContextBridge, nextContextMode, plainOutput,
     restoreThread, startsOver, summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState, titleFrom, turnCount,
     type Draft, type QueuedMessage, type Thread, type ThreadNavigation
   } from './workspace'
@@ -25,10 +26,14 @@
   import ConflictsPanel from './ConflictsPanel.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
+  import GitButton from './GitButton.svelte'
+  import GitPanel from './GitPanel.svelte'
   import HandoffDialog, { type HandoffConfirmOptions } from './HandoffDialog.svelte'
   import ImportPanel from './ImportPanel.svelte'
+  import IssueDialog from './IssueDialog.svelte'
   import ProjectPicker from './ProjectPicker.svelte'
   import { preferences, setPreference } from './preferences.svelte'
+  import { repositoryAt } from './repository.svelte'
   import ReviewCard from './ReviewCard.svelte'
   import SaveThread from './SaveThread.svelte'
   import SessionMenu from './SessionMenu.svelte'
@@ -42,7 +47,7 @@
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Tags' | 'Past sessions' | 'Resolve conflicts'
+  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Tags' | 'Past sessions' | 'Resolve conflicts' | 'Discard worktree' | 'Start from an issue'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -53,7 +58,7 @@
   let sidebar = $state(true)
   let panel = $state<Panel>()
   let setupAgent = $state<AgentId>()
-  let showPrompts = $state(false)
+  let settingsSection = $state<'prompts' | 'connections'>()
   let query = $state('')
   let error = $state('')
   let workspace = $state<Workspace>()
@@ -70,6 +75,8 @@
   let terminalCount = 0
   let active = $state<Thread>()
   let closing = $state<Thread>()
+  // What closing a thread or discarding its worktree would delete for good.
+  let losing = $state.raw<UnsavedWork>()
   let windowFocused = $state(typeof document !== 'undefined' ? document.hasFocus() : true)
   let undoArchive = $state<{ threads: Thread[]; message: string }>()
   let undoTimer: ReturnType<typeof setTimeout> | undefined
@@ -99,6 +106,13 @@
   let threadTitle = $state<ThreadTitle>()
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
+  let repository = $derived(project && repositoryAt(project.path))
+  let working = $derived(!!project && threads.some(t => t.project.path === project.path && isRunning(t) && !t.terminal))
+  let writer = $derived.by(() => {
+    if (!workspace) return
+    const { launchers } = workspace
+    return [current.agent, ...agentIds].find(agent => chatAvailable(launchers[agent]))
+  })
   let running = $derived(activeThreads.filter(t => t.busy).length)
   let waiting = $derived(activeThreads.filter(t => threadState(t) === 'waiting').length)
   let hiddenAttention = $derived(!sidebar ? highestAttention(activeThreads) : undefined)
@@ -113,6 +127,7 @@
   let handoffCapsule = $state<HandoffCapsule>()
   let handoffLoading = $state(false)
   let handoffError = $state('')
+  let cleanUpMessage = $state('')
   let worktreeBusy = $state(false)
   let worktreeMessage = $state<{ text: string; tone: 'ok' | 'warn' }>()
   let conflicts = $state.raw<ApplyResult>()
@@ -432,7 +447,7 @@
     if (name !== 'Hand off') clearHandoff()
     panel = name
     setupAgent = agent
-    showPrompts = false
+    settingsSection = undefined
     query = ''
   }
 
@@ -652,7 +667,9 @@
     worktreeMessage = undefined
     active = thread
     settleAttention(thread)
-    if (!hasContent(draft)) path = thread.project.path
+    // A worktree isn't a project to start other sessions in.
+    const home = thread.worktree?.parentProject ?? thread.project.path
+    if (!hasContent(draft) && workspace?.projects.some(p => p.path === home)) path = home
     if (dormant.delete(thread.id) && !thread.terminal && !thread.archived) connect(thread)
     tick().then(() => composer?.focus())
   }
@@ -746,10 +763,33 @@
     catch (e) { error = errorText(e) }
   }
 
-  function confirmClose(thread: Thread) {
-    if (!isRunning(thread) && !preferences.confirmIdleClose) return closeSession(thread)
+  // Another thread can carry on in the same worktree, and keeps it.
+  function heirOf(thread: Thread) {
+    return thread.worktree && threads.find(t => t !== thread && t.project.path === thread.worktree?.path)
+  }
+
+  // Undefined when nothing would be lost.
+  async function unsavedWork(worktree: WorktreeInfo): Promise<UnsavedWork | undefined> {
+    const work = await api.worktreeWork(worktree.path)
+    return work.files || work.commits ? work : undefined
+  }
+
+  async function confirmClose(thread: Thread) {
+    losing = undefined
+    if (thread.worktree && !heirOf(thread)) {
+      try { losing = await unsavedWork(thread.worktree) }
+      catch (e) { return void (error = 'Couldn’t check this thread’s worktree, so it’s still open. ' + errorText(e)) }
+    }
+    if (!isRunning(thread) && !preferences.confirmIdleClose && !losing) return closeSession(thread)
     closing = thread
     show('Close session')
+  }
+
+  function describeWork({ files, commits }: UnsavedWork) {
+    return [
+      files ? files + (files === 1 ? ' file that isn’t committed' : ' files that aren’t committed') : '',
+      commits ? commits + (commits === 1 ? ' commit that isn’t' : ' commits that aren’t') + ' pushed or on another branch' : ''
+    ].filter(Boolean).join(' and ')
   }
 
   function archiveThreads(batch: Thread[]) {
@@ -937,9 +977,9 @@
               parentTitle: source.title,
               parentAgents,
               mode: 'fork',
-              fromMessageId,
-              worktree
-            }
+              fromMessageId
+            },
+            worktree
           }
           ensureSessions(forked)
           append(forked, {
@@ -1002,9 +1042,9 @@
         parentTitle: source.title,
         parentAgents,
         mode: modeToUse,
-        fromMessageId,
-        worktree
-      }
+        fromMessageId
+      },
+      worktree
     }
     const sessions = ensureSessions(handedOff)
     if (contextMode === 'cold-read' && sessions[targetAgent]) {
@@ -1026,7 +1066,7 @@
 
   async function applyActiveWorktree(resolution?: Resolution) {
     const thread = active
-    const wt = thread?.handoff?.worktree
+    const wt = thread?.worktree
     if (!wt || worktreeBusy) return
     worktreeBusy = true
     worktreeMessage = undefined
@@ -1045,21 +1085,119 @@
     }
   }
 
-  async function discardActiveWorktree() {
-    const thread = active
-    const wt = thread?.handoff?.worktree
-    if (!thread || !wt || worktreeBusy) return
+  // Every thread that was in it carries on in the project.
+  function leaveWorktree({ path: folder, parentProject }: WorktreeInfo) {
+    for (const thread of threads) {
+      if (thread.worktree?.path === folder) thread.worktree = undefined
+      if (thread.worktree?.parentProject === folder) thread.worktree.parentProject = parentProject
+      if (thread.project.path !== folder) continue
+      moveThread(thread, workspace?.projects.find(p => p.path === parentProject) ?? { name: thread.project.name, path: parentProject })
+    }
+  }
+
+  async function discardActiveWorktree(confirmed = false) {
+    const wt = active?.worktree
+    if (!wt || worktreeBusy) return
     worktreeBusy = true
     worktreeMessage = undefined
     try {
+      losing = confirmed ? undefined : await unsavedWork(wt)
+      if (losing) return show('Discard worktree')
       await api.discardWorktree(wt.path)
-      const parentProj = workspace?.projects.find(p => p.path === wt.parentProject)
-      thread.project = parentProj ?? { name: thread.project.name, path: wt.parentProject }
-      if (thread.handoff) thread.handoff.worktree = undefined
+      leaveWorktree(wt)
     } catch (e) {
       worktreeMessage = { text: errorText(e), tone: 'warn' }
     } finally {
       worktreeBusy = false
+    }
+  }
+
+  // Why the changes were made, for an agent that only sees the changes.
+  function aboutThread(thread: Thread) {
+    const first = thread.messages.find(m => m.type === 'user')
+    return [thread.title, first && messageText(first).slice(0, 4_000)].filter(Boolean).join('\n\n')
+  }
+
+  function cleanedUp({ message, removed }: CleanUpResult) {
+    if (removed) leaveWorktree(removed)
+    cleanUpMessage = message
+  }
+
+  function toggleGit() {
+    setPreference('gitPanel', !preferences.gitPanel)
+  }
+
+  // Sends something from the Git panel. Whatever is in the message box stays there.
+  function sendToAgent(text: string, attachments?: Attachment[]) {
+    const message: QueuedMessage = { id: crypto.randomUUID(), text, attachments }
+    if (active && !active.terminal && !active.closed) {
+      showConversation()
+      if (active.busy) queueMessage(active, message)
+      else void deliver(active, message)
+      return
+    }
+    // There's nobody to send it to yet, so it waits for the person to pick an agent.
+    if (active) newSession()
+    draft.draft = [draft.draft.trim(), text].filter(Boolean).join('\n\n')
+    draft.attachments = [...draft.attachments ?? [], ...attachments ?? []].slice(0, maxAttachments)
+    tick().then(() => composer?.focus())
+  }
+
+  async function startFromIssue(details: IssueDetails, branch?: string) {
+    if (!project || active) return
+    const { text: body, branch: _branch, ...issue } = details
+    const title = issue.key + ' ' + issue.title
+    const message: QueuedMessage = {
+      id: crypto.randomUUID(),
+      // Anything already written says more about the task.
+      text: draft.draft.trim() || 'Work on this issue.',
+      attachments: [
+        { id: crypto.randomUUID(), kind: 'issue' as const, name: title.slice(0, 300), text: body, url: issue.url }, ...draft.attachments ?? []
+      ].slice(0, maxAttachments)
+    }
+    if (!branch) {
+      draft.draft = message.text
+      draft.attachments = message.attachments
+      panel = undefined
+      const sent = send()
+      const started = active as Thread | undefined
+      if (started) Object.assign(started, { title, titled: 'user', issue })
+      return void sent
+    }
+    const { agent, settings, customized } = draft
+    const worktree = await api.createWorktree(project.path, title.slice(0, 100), { branch, latest: true })
+    draft.draft = ''
+    draft.attachments = undefined
+    const thread = addThread({
+      id: crypto.randomUUID(), project: { name: project.name, path: worktree.path }, agent, title, titled: 'user', issue, worktree,
+      messages: [], busy: false, closed: false, draft: '', participants: [agent]
+    })
+    select(thread)
+    try {
+      if (customized && settings) await copySettings(thread, settings)
+    } catch (e) {
+      thread.draft = message.text
+      thread.attachments = message.attachments
+      error = 'Couldn’t use your settings in the worktree, so nothing was sent yet. ' + errorText(e)
+      return
+    }
+    void deliver(thread, message)
+  }
+
+  // A worktree gets a new session, which would start with the agent's own defaults.
+  async function copySettings(thread: Thread, settings: AgentSettings) {
+    const session = activeSession(thread)
+    const request = { id: session.sessionId, agent: thread.agent, project: thread.project.path, threadId: thread.id }
+    session.configuring = thread.configuring = true
+    try {
+      let current = await api.configure(request)
+      for (const setting of ['model', 'thought_level', 'mode'] as const) {
+        const value = settings[setting]?.current
+        if (value && value !== current[setting]?.current) current = await api.configure({ ...request, change: { setting, value } })
+      }
+      session.settings = thread.settings = current
+    } finally {
+      session.configuring = thread.configuring = false
     }
   }
 
@@ -1151,6 +1289,11 @@
     runQueue(thread)
   }
 
+  function queueMessage(thread: Thread, message: QueuedMessage) {
+    thread.queue = [...thread.queue ?? [], message]
+    thread.queuePaused = false
+  }
+
   async function send(steer = false) {
     if (!hasContent(current) || current.configuring || active?.closed) return
     if (!project) return openProject()
@@ -1171,8 +1314,7 @@
       showConversation()
     }
     if (active?.busy) {
-      active.queue = [...active.queue ?? [], message]
-      active.queuePaused = false
+      queueMessage(active, message)
       if (steer && active.steerable) await steerMessage(active, message.id)
       return
     }
@@ -1425,12 +1567,12 @@
   }
 
   async function closeSession(thread: Thread) {
-    const { id } = thread
+    const { id, worktree } = thread
+    const heir = heirOf(thread)
     stopReview(thread)
     await Promise.allSettled(threadSessionIds(thread).map(sid => api.closeSession(sid)))
-    if (thread.handoff?.worktree) {
-      void api.discardWorktree(thread.handoff.worktree.path).catch(() => {})
-    }
+    if (heir) heir.worktree ??= worktree
+    else if (worktree) void api.discardWorktree(worktree.path).catch(e => error = `Couldn’t delete the worktree in ${worktree.path}. ` + errorText(e))
     clearUndoFor(id)
     threads = threads.filter(t => t.id !== id)
     stored.delete(id)
@@ -1508,6 +1650,9 @@
       } else if (lower === 'd' && active && !active.terminal) {
         toggleChanges()
         event.preventDefault()
+      } else if (lower === 'g' && repository?.status?.state === 'ready') {
+        toggleGit()
+        event.preventDefault()
       }
       return
     }
@@ -1546,6 +1691,7 @@
     </button>
     {#if workspace}
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
+      {#if repository}<GitButton {repository} busy={working} open={preferences.gitPanel} {modifier} onclick={toggleGit} />{/if}
       {#if workspace.update?.state === 'ready'}
         <UpdateButton bind:this={updateButton} version={workspace.update.version}
           ask={threads.length > 0 || agentIds.some(agent => hasContent(drafts[agent]))}
@@ -1566,6 +1712,10 @@
             {const thread = $derived(active)}
             <ThreadTitle bind:this={threadTitle} title={thread.title} onrename={title => rename(thread, title)} />
           {/key}
+          {#if active.issue}
+            {const { key, title, url } = $derived(active.issue)}
+            <button class="badge issue" title={title} aria-label={'Open issue ' + key} onclick={() => api.openPage(url).catch(e => error = errorText(e))}>{key}</button>
+          {/if}
           {#each active.tags ?? [] as tag (tag)}<span class="badge truncate">{tag}</span>{/each}
           {#if active.archived}
             <span class="badge">Archived</span>
@@ -1591,8 +1741,8 @@
           <button class="icon" title={active.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
-        {#if active.handoff?.worktree}
-          {@const wt = active.handoff.worktree}
+        {#if active.worktree}
+          {@const wt = active.worktree}
           <div class="worktree-bar" role="region" aria-label="Isolated worktree">
             <GitBranch size={13} />
             <span class="wt-branch truncate" title={wt.path}>{wt.branch}</span>
@@ -1602,7 +1752,7 @@
             <button class="wt-action apply" disabled={worktreeBusy} onclick={() => applyActiveWorktree()}>
               Apply to project
             </button>
-            <button class="wt-action discard" disabled={worktreeBusy} onclick={discardActiveWorktree}>
+            <button class="wt-action discard" disabled={worktreeBusy} onclick={() => discardActiveWorktree()}>
               Discard worktree
             </button>
           </div>
@@ -1613,7 +1763,9 @@
         <div class="error" role="alert">{error}<button class="icon" aria-label="Dismiss" onclick={() => error = ''}><X size={16} /></button></div>
       {/if}
 
-      {#if undoArchive && !panel}
+      {#if cleanUpMessage}
+        <div class="undo" role="status"><span>{cleanUpMessage}</span><button class="icon" aria-label="Dismiss" onclick={() => cleanUpMessage = ''}><X size={15} /></button></div>
+      {:else if undoArchive && !panel}
         <div class="undo" role="status"
           onpointerenter={() => { undoPaused = true; clearTimeout(undoTimer) }}
           onpointerleave={() => { undoPaused = false; scheduleUndoHide() }}
@@ -1667,7 +1819,7 @@
               {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
               {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
               launchers={workspace.launchers} agent={current.agent} bind:value={current.draft} bind:attachments={current.attachments}
-              {history} {listOutputs} onprompts={() => { show('Settings'); showPrompts = true }}
+              {history} {listOutputs} onprompts={() => { show('Settings'); settingsSection = 'prompts' }}
               onsteer={id => active && steerMessage(active, id)}
               onedit={id => active && editQueued(active, id)}
               onremove={id => active && removeQueued(active, id)}
@@ -1690,6 +1842,7 @@
               onhandoff={active && !active.busy ? () => openHandoff() : undefined}
               oncontinuewith={active ? (agent => switchThreadAgent(agent, 'relay')) : undefined}
               otherAvailableAgents={active ? otherAvailableAgents : undefined}
+              onissue={!active && project ? () => show('Start from an issue') : undefined}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
               modifiedEnter={preferences.modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
@@ -1698,6 +1851,13 @@
         </div>
       {/if}
     </main>
+    {#if repository?.status?.state === 'ready' && preferences.gitPanel}
+      {#key repository}
+        <GitPanel {repository} busy={working} {writer} issue={active?.issue} isolated={!!project && active?.worktree?.path === project.path}
+          about={active && !active.terminal ? aboutThread(active) : undefined}
+          onsend={sendToAgent} oncleaned={cleanedUp} onclose={toggleGit} />
+      {/key}
+    {/if}
   </div>
 </div>
 
@@ -1712,7 +1872,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
-    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Resolve conflicts' ? '860px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
+    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Resolve conflicts' ? '860px' : panel === 'Start from an issue' ? '660px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
     {#if panel === 'Threads'}
       <ThreadsPanel {threads} {active} bind:query hasOther={matchingStarters.length > 0}
         onselect={select} onclose={confirmClose} onarchive={archiveThreads}
@@ -1732,7 +1892,7 @@
         </div>
       {/if}
     {:else if panel === 'Settings'}
-      <Settings {workspace} {checkingClis} {modifier} {setupAgent} {showPrompts} ondefaultagent={changeDefaultAgent} onforget={forgetProject}
+      <Settings {workspace} {checkingClis} {modifier} {setupAgent} section={settingsSection} ondefaultagent={changeDefaultAgent} onforget={forgetProject}
         onchecked={setup => {
           if (!workspace) return
           Object.assign(workspace, setup)
@@ -1763,13 +1923,24 @@
       <ConflictsPanel result={conflicts} busy={worktreeBusy} onapply={applyActiveWorktree} oncancel={() => panel = undefined} />
     {:else if panel === 'Tags' && active}
       <TagsPanel thread={active} known={knownTags} />
+    {:else if panel === 'Start from an issue' && project && workspace}
+      <IssueDialog project={project.path} agent={draftAgent} available={chatAvailable(workspace.launchers[draftAgent])}
+        canIsolate={repository?.status?.state === 'ready' && !!repository.status.head} onstart={startFromIssue}
+        onsettings={() => { show('Settings'); settingsSection = 'connections' }} />
+    {:else if panel === 'Discard worktree' && losing}
+      <p>This deletes {describeWork(losing)}. You can’t get this work back.</p>
+      <div class="actions">
+        <button onclick={() => panel = undefined}>Cancel</button>
+        <button onclick={() => { panel = undefined; void discardActiveWorktree(true) }}>Discard worktree</button>
+      </div>
     {:else if panel === 'Close session'}
       <p>{closing?.terminal
         ? 'This will close the terminal and stop any work still running in it.'
         : 'This will stop the agent and remove the conversation from Nimbus.'}</p>
+      {#if losing}<p class="losing">Its worktree goes too, with {describeWork(losing)}. You can’t get this work back.</p>{/if}
       <div class="actions">
         <button onclick={() => panel = undefined}>Cancel</button>
-        <button onclick={() => closing && closeSession(closing)}>Close session</button>
+        <button onclick={() => closing && closeSession(closing)}>{losing ? 'Close and delete work' : 'Close session'}</button>
       </div>
     {/if}
   </Dialog>
@@ -1879,6 +2050,9 @@
     border: 1px solid var(--edge);
     white-space: nowrap;
   }
+  .issue { flex: none; color: #cfd6e3; }
+  .issue:hover { border-color: #50545d; }
+  .losing { margin-top: 10px; color: #f6c676; }
   .usage { font-size: 12px; color: #f6c676; white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }

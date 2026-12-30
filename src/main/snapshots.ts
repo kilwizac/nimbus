@@ -18,7 +18,7 @@ const settings = [
   'core.fsmonitor=false', 'core.splitIndex=false', 'core.hooksPath=/dev/null', 'core.safecrlf=false', 'core.quotePath=false',
   'submodule.recurse=false', 'merge.conflictStyle=merge'
 ].flatMap(setting => ['-c', setting])
-const inherited = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/i
+export const inherited = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/i
 
 export interface Entry { mode: string; id: string }
 // Paths here start at the root of the repository, which can be above the project.

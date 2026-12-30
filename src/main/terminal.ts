@@ -14,8 +14,14 @@ export class ClaudeTerminal {
   private pty?: IPty
   private closed = false
 
+  constructor(readonly project: string) {}
+
+  get running() {
+    return !this.closed
+  }
+
   async open(
-    { project, cols, rows }: z.infer<typeof terminalRequest>,
+    { cols, rows }: z.infer<typeof terminalSize>,
     send: (data: string | null) => void
   ) {
     const launch = getLaunch('claude-terminal')
@@ -24,7 +30,7 @@ export class ClaudeTerminal {
     const { spawn } = await import('@lydell/node-pty')
     if (this.closed) return
     const pty = spawn(launch.file, [], {
-      name: 'xterm-256color', cols, rows, cwd: project,
+      name: 'xterm-256color', cols, rows, cwd: this.project,
       env: { ...launch.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
     })
     this.pty = pty

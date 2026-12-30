@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, rename, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -12,7 +12,7 @@ import type {
   NegativeSpaceItem, PromptContextPayload, PromptOutcome, Resolution, ReviewAuditResult, SessionUpdate,
   Tool, WorktreeDiffResult, WorktreeInfo
 } from '../shared/bridge'
-import { agentFailure, connect, initializeChat } from './acp'
+import { agentFailure, agentsGone, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { isReadOnly, SessionSettings } from './settings'
 import { Snapshots } from './snapshots'
@@ -769,7 +769,8 @@ export class WorktreeManager {
     return this.worktrees.has(worktreePath)
   }
 
-  async createWorktree(parentProject: string, label: string): Promise<WorktreeInfo> {
+  // Starts from the commit that's checked out unless there's a start, and names the branch after the label unless there's a name.
+  async createWorktree(parentProject: string, label: string, options: { branch?: string; start?: string } = {}): Promise<WorktreeInfo> {
     const inside = await execGit(parentProject, ['rev-parse', '--is-inside-work-tree'])
     if (!inside.ok || inside.stdout.trim() !== 'true') {
       throw new Error('This project is not a git repository.')
@@ -779,18 +780,18 @@ export class WorktreeManager {
       throw new Error('Create an initial git commit before creating a worktree.')
     }
 
-    const shortId = randomUUID().slice(0, 8)
-    const branch = `nimbus/${sanitizeLabel(label)}-${shortId}`
+    const base = options.start ?? head.stdout.trim()
+    const branch = options.branch ?? `nimbus/${sanitizeLabel(label)}-${randomUUID().slice(0, 8)}`
     const worktreePath = join(this.root, randomUUID())
     await mkdir(this.root, { recursive: true })
 
-    const result = await execGit(parentProject, ['worktree', 'add', '-b', branch, worktreePath, head.stdout.trim()], 15_000)
+    const result = await execGit(parentProject, ['worktree', 'add', '--no-track', '-b', branch, worktreePath, base], 60_000)
     if (!result.ok) {
       await rm(worktreePath, { recursive: true, force: true }).catch(() => {})
       throw new Error('Could not create git worktree.')
     }
 
-    const info: WorktreeInfo = { path: worktreePath, branch, parentProject, base: head.stdout.trim() }
+    const info: WorktreeInfo = { path: worktreePath, branch, parentProject, base }
     this.worktrees.set(worktreePath, info)
     this.save([...this.worktrees.values()])
     return info
@@ -869,15 +870,32 @@ export class WorktreeManager {
     return { applied: true, message: `Applied ${paths.length === 1 ? '1 file' : paths.length + ' files'} to the project.` + left }
   }
 
+  // Everything in the worktree is in the project too.
+  async isApplied(worktreePath: string): Promise<boolean> {
+    const info = this.get(worktreePath)
+    return !!info.applied && (await this.snapshots(info).take(worktreePath)).tree === info.applied
+  }
+
   async discardWorktree(worktreePath: string): Promise<void> {
     const info = this.worktrees.get(worktreePath)
     if (!info) return
+    await agentsGone(worktreePath)
+    // Windows can't move a folder that's in use. Finding out this way leaves everything in it alone.
+    const removed = worktreePath + '.removed'
+    for (let attempt = 1; ; attempt++) {
+      const error = await rename(worktreePath, removed).then(() => undefined, (error: NodeJS.ErrnoException) => error)
+      if (!error || error.code === 'ENOENT') break
+      if (attempt === 10) throw new Error('The worktree’s folder is still in use by another program. Close it there and try again.')
+      await new Promise(resolve => setTimeout(resolve, 300))
+    }
     this.worktrees.delete(worktreePath)
+    for (const other of this.worktrees.values()) if (other.parentProject === worktreePath) other.parentProject = info.parentProject
     this.save([...this.worktrees.values()])
     await this.snapshots(info).remove().catch(() => {})
     this.stores.delete(worktreePath)
-    await execGit(info.parentProject, ['worktree', 'remove', '--force', info.path], 10_000)
+    // The folder is already gone. This removes Git's record of it.
+    await execGit(info.parentProject, ['worktree', 'remove', '--force', worktreePath], 10_000)
     await execGit(info.parentProject, ['branch', '-D', info.branch], 10_000)
-    await rm(info.path, { recursive: true, force: true }).catch(() => {})
+    await rm(removed, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
   }
 }

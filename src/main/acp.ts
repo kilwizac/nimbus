@@ -52,12 +52,26 @@ export function agentFailure(error: unknown, connection?: ClientConnection, star
     ?? (connection && (starting || connection.signal.aborted) ? knownCause(stderr.get(connection)) : undefined)
 }
 
+// Agents that haven't exited yet, by the folder they run in. Windows can't remove a folder before that.
+const processes = new Map<string, Set<Promise<void>>>()
+
+export async function agentsGone(cwd: string) {
+  await Promise.race([Promise.all(processes.get(cwd) ?? []), new Promise(resolve => setTimeout(resolve, 8_000))])
+}
+
 // Each conversation or account operation owns a separate stdio connection. Only chat passes in a client
 // with draft ACP features, for cursors. The draft schema also drops usage limits it finds incomplete.
 export function connect(launch: Launch, cwd: string, app = client({ name: 'Nimbus' }) as unknown as ClientApp) {
   const child = spawn(launch.file, launch.args, {
     cwd, env: launch.env, windowsHide: true, stdio: 'pipe'
   })
+  const running = processes.get(cwd) ?? new Set()
+  processes.set(cwd, running)
+  const gone = new Promise<void>(resolve => child.once('close', () => resolve()).once('error', () => resolve())).then(() => {
+    running.delete(gone)
+    if (!running.size && processes.get(cwd) === running) processes.delete(cwd)
+  })
+  running.add(gone)
   const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))
   const connection = app.connect(stream)
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {

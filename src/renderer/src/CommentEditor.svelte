@@ -2,9 +2,10 @@
   import { untrack } from 'svelte'
   import { preferences } from './preferences.svelte'
 
-  let { label, text = '', action, onsave, oncancel }: {
+  let { label, text = '', placeholder = 'What should change here?', action, onsave, oncancel }: {
     label: string
     text?: string
+    placeholder?: string
     action: string
     onsave: (text: string) => void
     oncancel: () => void
@@ -36,7 +37,7 @@
 </script>
 
 <div class="note">
-  <textarea aria-label={label} maxlength="5000" rows="2" placeholder="What should change here?" bind:value onkeydown={key} {@attach focus}></textarea>
+  <textarea aria-label={label} maxlength="5000" rows="2" {placeholder} bind:value onkeydown={key} {@attach focus}></textarea>
   <div class="actions">
     <button type="button" onclick={oncancel}>Cancel</button>
     <button type="button" class="primary" disabled={!value.trim()} onclick={save}>{action}</button>

@@ -1,26 +1,33 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, safeStorage, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
-  agentIds, agents, links, scales,
-  type AgentId, type AgentSetup, type ForkSessionResult, type ImportedSession, type Limits, type PastSession,
+  agentIds, agents, links, mergeMethods, scales, trackers,
+  type AgentId, type AgentSetup, type CleanUpResult, type Connections, type ForkSessionResult, type ImportedSession, type Limits, type PastSession,
   type PastSessions, type SavedHistory, type SavedThread, type SessionKey, type SessionUpdate, type Project,
-  type Tool, type Workspace
+  type Tool, type Tracker, type UnsavedWork, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
 import { attachmentsSchema, readDiff, readLink, searchFiles } from './attachments'
 import { Checkpoints } from './checkpoints'
+import { writeDraft } from './draft'
+import {
+  commentOnPull, createPull, deleteMergedBranch, findLeftovers, githubAccount, listIssues, markReady, mergePull, readCheck, readIssue, readPull,
+  replyToThread, resolveThread
+} from './github'
 import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
 import { History, homeDraft, type SavedSession } from './history'
 import { listPastSessions } from './past'
+import * as repository from './repository'
 import { reviewChanges } from './review'
 import { applyScale, getScale, rememberBounds, savedBounds, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
+import { Trackers } from './trackers'
 import { checkForUpdate, getUpdate, installUpdate, startUpdates } from './updates'
 import { readLimits } from './usage'
 import icon from '../../resources/nimbus.png?asset'
@@ -123,6 +130,30 @@ const changesSchema = z.object({ threadId: z.uuid(), project: z.string() })
 const changedFileSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), oldPath: z.string().max(4_000).optional() })
 const rejectSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), hunk: z.string().max(100).optional() })
 const changeReviewSchema = changesSchema.extend({ ...versions, id: z.uuid(), reviewer: z.enum(agentIds) })
+const gitFileState = z.enum(['added', 'modified', 'deleted', 'renamed', 'conflicted']).optional()
+const pathSchema = z.string().min(1).max(4_000).refine(path => !path.includes('\0'))
+const pathsSchema = z.array(pathSchema).min(1).max(50_000)
+const gitFileSchema = z.object({ path: pathSchema, oldPath: pathSchema.optional(), staged: gitFileState, unstaged: gitFileState })
+const branchSchema = z.string().trim().min(1).max(200)
+const draftRequestSchema = z.object({
+  id: z.uuid(), project: z.string(), agent: z.enum(agentIds), kind: z.enum(['commit', 'pull']), about: z.string().max(20_000).optional()
+})
+const newPullSchema = z.object({
+  project: z.string(), title: z.string().trim().min(1).max(256), body: z.string().max(65_000), base: branchSchema, draft: z.boolean()
+})
+const pullNumber = z.int().positive()
+const mergeSchema = z.object({ project: z.string(), number: pullNumber, head: z.string().regex(/^[0-9a-f]{40,64}$/), method: z.enum(mergeMethods) })
+const checkSchema = z.object({
+  name: z.string().max(1_000), job: z.string().regex(/^\d+$/).optional(), detail: z.string().max(10_000).optional(), url: z.string().max(4_000).optional()
+})
+const nodeId = z.string().min(1).max(300)
+const replySchema = z.string().trim().min(1).max(65_000)
+const trackerSchema = z.enum(Object.keys(trackers) as [Tracker, ...Tracker[]])
+const tokenSchema = z.string().trim().min(1).max(2_000).regex(/^[\x21-\x7e]+$/)
+const connectionSchema = z.discriminatedUnion('tracker', [
+  z.object({ tracker: z.literal('linear'), token: tokenSchema }),
+  z.object({ tracker: z.literal('jira'), token: tokenSchema, site: z.string().max(300), email: z.string().trim().min(1).max(320) })
+])
 const resolutionSchema = z.object({
   version: z.string().max(200),
   files: z.record(z.string(), z.union([z.enum(['project', 'worktree']), z.array(z.string().max(2_000_000)).max(10_000)]))
@@ -139,7 +170,15 @@ function setupBridge(window: BrowserWindow) {
   const worktrees = new WorktreeManager(join(app.getPath('userData'), 'worktrees'), history.worktrees,
     saved => history.saveWorktrees(saved))
   const checkpoints = new Checkpoints(join(app.getPath('userData'), 'checkpoints'))
-  const changeReviews = new Map<string, AbortController>()
+  // Reviews and drafts, which each run an agent of their own.
+  const asking = new Map<string, { project: string; controller: AbortController }>()
+  const connections = new Trackers(join(app.getPath('userData'), 'connections.json'), {
+    encrypt(text) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer has no secure place to keep the token.')
+      return safeStorage.encryptString(text).toString('base64')
+    },
+    decrypt: text => safeStorage.decryptString(Buffer.from(text, 'base64'))
+  }, (url, init) => net.fetch(url, init))
   // How to pick up each session that was saved in an earlier run.
   const savedSessions = new Map<string, SavedSession>()
   // What each agent last listed. Only these can be imported.
@@ -185,6 +224,36 @@ function setupBridge(window: BrowserWindow) {
       throw new Error('An agent is working in this folder. Wait for it to finish, or stop it first.')
     }
   }
+
+  // Ends whatever is using a worktree and removes it. Its sessions start over in the project with the same settings.
+  async function removeWorktree(path: string) {
+    const { parentProject } = worktrees.get(path)
+    requireIdle(path)
+    if ([...terminals.values()].some(terminal => terminal.project === path && terminal.running)) throw new Error('Close the terminal that’s open in this worktree first.')
+    for (const { project, controller } of asking.values()) if (project === path) controller.abort()
+    for (const [id, session] of sessions) {
+      if (session.project !== path) continue
+      savedSessions.set(id, session.saved)
+      sessions.delete(id)
+      session.close()
+    }
+    await worktrees.discardWorktree(path)
+    for (const [id, { agent, choices, project }] of savedSessions) {
+      if (project === path) savedSessions.set(id, { agent, choices, project: parentProject })
+    }
+  }
+
+  // Runs an agent that isn't part of a thread, until it's done or stopped.
+  async function ask<T>(id: string, project: string, action: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController()
+    asking.set(id, { project, controller })
+    try {
+      return await action(controller.signal)
+    } finally {
+      asking.delete(id)
+    }
+  }
+  const stopAsking = (id: unknown) => asking.get(z.uuid().parse(id))?.controller.abort()
 
   const channels: string[] = []
   function handle<T extends unknown[]>(name: string, action: (...args: T) => unknown) {
@@ -319,7 +388,7 @@ function setupBridge(window: BrowserWindow) {
     const { id, project } = request
     projectPath(project)
     if (sessions.has(id) || terminals.has(id)) throw new Error('Session already exists.')
-    const terminal = new ClaudeTerminal()
+    const terminal = new ClaudeTerminal(project)
     terminals.set(id, terminal)
     try {
       await terminal.open(request, data => {
@@ -675,9 +744,12 @@ function setupBridge(window: BrowserWindow) {
     await writeFile(filePath, content, 'utf8')
     return true
   })
-  handle('worktree:create', async (project: unknown, label: unknown) => {
+  handle('worktree:create', async (project: unknown, label: unknown, options: unknown) => {
     const parentProject = projectPath(project)
-    return worktrees.createWorktree(parentProject, z.string().max(100).parse(label))
+    const { branch, latest } = z.object({ branch: branchSchema.optional(), latest: z.boolean().optional() }).optional().parse(options) ?? {}
+    if (branch) await repository.checkBranch(parentProject, branch)
+    const start = latest ? await repository.latestBase(parentProject) : undefined
+    return worktrees.createWorktree(parentProject, z.string().max(100).parse(label), { branch, start })
   })
   handle('worktree:diff', async (worktreePath: unknown) => {
     const path = z.string().max(1_000).parse(worktreePath)
@@ -689,10 +761,14 @@ function setupBridge(window: BrowserWindow) {
     requireIdle(parentProject)
     return worktrees.applyWorktree(path, resolutionSchema.optional().parse(resolution))
   })
+  handle('worktree:work', async (worktreePath: unknown): Promise<UnsavedWork> => {
+    const path = z.string().max(1_000).parse(worktreePath)
+    if (!worktrees.has(path) || !existsSync(path) || await worktrees.isApplied(path)) return { files: 0, commits: 0 }
+    return repository.unsavedWork(path, worktrees.get(path).branch)
+  })
   handle('worktree:discard', async (worktreePath: unknown) => {
     const path = z.string().max(1_000).parse(worktreePath)
-    if (!worktrees.has(path)) return
-    await worktrees.discardWorktree(path)
+    if (worktrees.has(path)) await removeWorktree(path)
   })
   handle('changes:read', async (value: unknown) => {
     const request = changesSchema.extend({ turn: z.uuid().optional() }).parse(value)
@@ -715,17 +791,103 @@ function setupBridge(window: BrowserWindow) {
     projectPath(project)
     const launch = getLaunch(reviewer)
     if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
-    const controller = new AbortController()
-    changeReviews.set(id, controller)
-    try {
+    return ask(id, project, async signal => {
       const files = await checkpoints.show(threadId, project, from, to)
-      return await reviewChanges(launch, reviewer, project, files, controller.signal)
-    } finally {
-      changeReviews.delete(id)
-      void updateLimits(reviewer, 30_000)
-    }
+      return reviewChanges(launch, reviewer, project, files, signal)
+    }).finally(() => void updateLimits(reviewer, 30_000))
   })
-  handle('changes:cancel-review', (id: unknown) => changeReviews.get(z.uuid().parse(id))?.abort())
+  handle('changes:cancel-review', stopAsking)
+
+  handle('git:status', (project: unknown) => repository.readStatus(projectPath(project)))
+  handle('git:fetch', (project: unknown) => repository.fetchRemote(projectPath(project)))
+  handle('git:stage', (project: unknown, paths: unknown, on: unknown) =>
+    repository.stage(projectPath(project), pathsSchema.parse(paths), z.boolean().parse(on)))
+  handle('git:diff', (project: unknown, file: unknown) => repository.fileDiff(projectPath(project), gitFileSchema.parse(file)))
+  handle('git:commit', (value: unknown, message: unknown, files: unknown) => {
+    const project = projectPath(value)
+    requireIdle(project)
+    return repository.commit(project, z.string().trim().min(1).max(100_000).parse(message), pathsSchema.optional().parse(files))
+  })
+  handle('git:push', (project: unknown) => repository.push(projectPath(project)))
+  handle('git:pull', (value: unknown) => {
+    const project = projectPath(value)
+    requireIdle(project)
+    return repository.pull(project)
+  })
+  handle('git:branch', (value: unknown, name: unknown) => {
+    const project = projectPath(value)
+    requireIdle(project)
+    return repository.createBranch(project, branchSchema.parse(name))
+  })
+  handle('git:draft', (value: unknown) => {
+    const { id, agent, ...request } = draftRequestSchema.parse(value)
+    projectPath(request.project)
+    const launch = getLaunch(agent)
+    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    return ask(id, request.project, signal => writeDraft(launch, agent, request, signal)).finally(() => void updateLimits(agent, 30_000))
+  })
+  handle('git:cancel-draft', stopAsking)
+
+  handle('pull:status', (project: unknown) => readPull(projectPath(project)))
+  handle('pull:defaults', (project: unknown) => repository.pullDefaults(projectPath(project)))
+  handle('pull:create', (value: unknown) => {
+    const { project, ...pull } = newPullSchema.parse(value)
+    return createPull(projectPath(project), pull)
+  })
+  handle('pull:ready', (project: unknown, number: unknown) => markReady(projectPath(project), pullNumber.parse(number)))
+  handle('pull:check', (project: unknown, check: unknown) => readCheck(projectPath(project), checkSchema.parse(check)))
+  handle('pull:reply', (project: unknown, thread: unknown, text: unknown) =>
+    replyToThread(projectPath(project), nodeId.parse(thread), replySchema.parse(text)))
+  handle('pull:resolve', (project: unknown, thread: unknown, resolved: unknown) =>
+    resolveThread(projectPath(project), nodeId.parse(thread), z.boolean().parse(resolved)))
+  handle('pull:comment', (project: unknown, pull: unknown, text: unknown) =>
+    commentOnPull(projectPath(project), nodeId.parse(pull), replySchema.parse(text)))
+  handle('pull:merge', (value: unknown) => {
+    const { project, ...merge } = mergeSchema.parse(value)
+    return mergePull(projectPath(project), merge)
+  })
+  handle('pull:clean-up', async (value: unknown): Promise<CleanUpResult> => {
+    const project = projectPath(value)
+    requireIdle(project)
+    const left = await findLeftovers(project)
+    const { base, branch, number } = left
+    const removed = worktrees.has(project) ? worktrees.get(project) : undefined
+    const home = removed?.parentProject ?? project
+    if (removed) await removeWorktree(project)
+    else await repository.switchTo(project, base)
+    if (branch && branch !== base && branch !== removed?.branch) await repository.deleteBranch(home, branch)
+    // The branch is merged and gone from here. What's left can fail without losing anything.
+    const busy = [...sessions.values()].some(session => session.project === home && session.running)
+    const notes = [
+      await deleteMergedBranch(home, left).catch(() => `${left.target} may still be on GitHub.`),
+      busy ? `${base} wasn’t updated, because an agent is working in the project.` : await repository.updateBase(home, base).catch(() => `${base} wasn’t updated.`)
+    ]
+    return { message: [`Cleaned up after #${number}.`, ...notes.filter(Boolean)].join(' '), removed }
+  })
+
+  handle('issue:list', (project: unknown, value: unknown, query: unknown) => {
+    const cwd = projectPath(project)
+    const tracker = trackerSchema.parse(value)
+    const text = z.string().trim().max(500).parse(query)
+    return tracker === 'github' ? listIssues(cwd, text) : connections.list(tracker, text)
+  })
+  handle('issue:read', (project: unknown, value: unknown, key: unknown) => {
+    const cwd = projectPath(project)
+    const tracker = trackerSchema.parse(value)
+    const id = z.string().regex(/^#?[\w-]{1,100}$/).parse(key)
+    return tracker === 'github' ? readIssue(cwd, id) : connections.read(tracker, id)
+  })
+  const readConnections = async (): Promise<Connections> => ({ github: await githubAccount(app.getPath('userData')), ...connections.connected })
+  handle('issue:connections', readConnections)
+  handle('issue:connect', async (value: unknown) => {
+    await connections.connect(connectionSchema.parse(value))
+    return readConnections()
+  })
+  handle('issue:disconnect', (value: unknown) => {
+    connections.disconnect(z.enum(['linear', 'jira']).parse(value))
+    return readConnections()
+  })
+  handle('app:page', (value: unknown) => shell.openExternal(z.url({ protocol: /^https$/ }).max(4_000).parse(value)))
   handle('session:notify', (value: unknown) => {
     const { id, title, body } = alertSchema.parse(value)
     if ((!sessions.has(id) && !terminals.has(id) && !knownThreads.has(id)) || window.isFocused() || !Notification.isSupported()) return
@@ -778,8 +940,8 @@ function setupBridge(window: BrowserWindow) {
     cliCheck = undefined
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
-    for (const controller of changeReviews.values()) controller.abort()
-    changeReviews.clear()
+    for (const { controller } of asking.values()) controller.abort()
+    asking.clear()
     for (const { cancel } of limitReads.values()) cancel.abort()
     limitReads.clear()
     limitsReadAt.clear()

@@ -208,7 +208,7 @@ export const maxAttachmentText = 100_000
 export type Attachment =
   // Image data is base64.
   | { id: string; kind: 'image'; name: string; mimeType: ImageType; data: string }
-  | { id: string; kind: 'text' | 'diff' | 'output' | 'link' | 'comments'; name: string; text: string; url?: string }
+  | { id: string; kind: 'text' | 'diff' | 'output' | 'link' | 'comments' | 'issue' | 'checks' | 'feedback'; name: string; text: string; url?: string }
 
 export interface Prompt extends SessionKey {
   text: string
@@ -386,6 +386,190 @@ export interface ChangeReview {
   findings: Finding[]
 }
 
+export type GitFileState = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflicted'
+// Paths start at the root of the repository, which can be above the project.
+export interface GitFile {
+  path: string
+  oldPath?: string
+  staged?: GitFileState
+  unstaged?: GitFileState
+}
+
+export type GitStatus =
+  // The folder isn't in a Git repository.
+  | { state: 'none' }
+  | {
+    state: 'ready'
+    files: GitFile[]
+    // Missing when no branch is checked out.
+    branch?: string
+    // Missing before the first commit.
+    head?: string
+    remote?: string
+    // What the branch is called on the remote, and whether it's there yet.
+    target?: string
+    published: boolean
+    // Commits to push and to pull.
+    ahead: number
+    behind: number
+    // The branch that work is merged into, and how many commits this one adds to it.
+    base?: string
+    commits: number
+    operation?: 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+  }
+
+export interface CheckRun {
+  id: string
+  name: string
+  state: 'passed' | 'failed' | 'running' | 'skipped'
+  url?: string
+  // Set when GitHub Actions has a log for it.
+  job?: string
+  detail?: string
+}
+
+export interface PullComment {
+  id: string
+  author: string
+  text: string
+  at: number
+  verdict?: 'approved' | 'changes'
+}
+
+export interface ReviewThread {
+  id: string
+  path: string
+  line?: number
+  url: string
+  resolved: boolean
+  // The code has changed since.
+  outdated: boolean
+  // The last lines of the diff it was written on.
+  code: string[]
+  comments: PullComment[]
+}
+
+export const mergeMethods = ['squash', 'merge', 'rebase'] as const
+export type MergeMethod = (typeof mergeMethods)[number]
+
+export interface PullRequest {
+  id: string
+  number: number
+  title: string
+  url: string
+  state: 'open' | 'draft' | 'merged'
+  base: string
+  // The newest commit GitHub has for it.
+  head: string
+  merge: 'ready' | 'unstable' | 'blocked' | 'behind' | 'conflicts' | 'checking'
+  review?: 'approved' | 'changes' | 'required'
+  threads: ReviewThread[]
+  // Reviews and comments that aren't on a line.
+  comments: PullComment[]
+}
+
+export type GitHubSetup = 'no-cli' | 'signed-out' | 'no-repo'
+export type PullStatus =
+  | { state: GitHubSetup }
+  | {
+    state: 'ready'
+    repo: string
+    methods: MergeMethod[]
+    checks: CheckRun[]
+    // How the checks are doing as a whole. Missing when there are none.
+    result?: 'passed' | 'failed' | 'running'
+    pull?: PullRequest
+  }
+
+export interface Wording {
+  title: string
+  body: string
+}
+
+export interface DraftRequest {
+  id: string
+  project: string
+  agent: AgentId
+  kind: 'commit' | 'pull'
+  // What the thread is about.
+  about?: string
+}
+
+export interface PullDefaults extends Wording {
+  // Branches it can be merged into.
+  bases: string[]
+}
+
+export interface NewPull extends Wording {
+  project: string
+  base: string
+  draft: boolean
+}
+
+export interface MergeRequest {
+  project: string
+  number: number
+  // Nothing is merged if there are newer commits than the ones on screen.
+  head: string
+  method: MergeMethod
+}
+
+export interface CleanUpResult {
+  message: string
+  // The worktree that's gone.
+  removed?: WorktreeInfo
+}
+
+export const trackers = { github: 'GitHub', linear: 'Linear', jira: 'Jira' } as const
+export type Tracker = keyof typeof trackers
+
+export interface IssueRef {
+  tracker: Tracker
+  // Such as #12 or ENG-12.
+  key: string
+  title: string
+  url: string
+}
+
+export interface IssueSummary extends IssueRef {
+  status: string
+  mine: boolean
+}
+
+export type IssueList =
+  | { state: 'ready'; issues: IssueSummary[] }
+  | { state: GitHubSetup | 'not-connected' }
+
+export interface IssueDetails extends IssueRef {
+  text: string
+  // A name for the branch to work on it in.
+  branch: string
+}
+
+export type Connection =
+  | { tracker: 'linear'; token: string }
+  | { tracker: 'jira'; site: string; email: string; token: string }
+
+// Tokens stay in the main process.
+export interface Connections {
+  github: { state: 'ready'; name: string } | { state: 'no-cli' | 'signed-out' }
+  linear?: { name: string }
+  jira?: { name: string; site: string }
+}
+
+// What closing a thread would delete along with its worktree.
+export interface UnsavedWork {
+  files: number
+  // Commits that no other branch has.
+  commits: number
+}
+
+export interface WorktreeOptions {
+  branch?: string
+  // Starts from the newest commit on the default branch instead of the one that's checked out.
+  latest?: boolean
+}
+
 export interface Command {
   name: string
   description: string
@@ -524,9 +708,11 @@ export interface Nimbus {
   renameSession(id: string, title: string): Promise<void>
   auditReview(request: ReviewAuditRequest): Promise<ReviewAuditResult>
   copyText(text: string): Promise<void>
-  createWorktree(project: string, label: string): Promise<WorktreeInfo>
+  createWorktree(project: string, label: string, options?: WorktreeOptions): Promise<WorktreeInfo>
   diffWorktree(worktreePath: string): Promise<WorktreeDiffResult>
   applyWorktree(worktreePath: string, resolution?: Resolution): Promise<ApplyResult>
+  worktreeWork(worktreePath: string): Promise<UnsavedWork>
+  // Ends the sessions in it first. Their threads carry on in the project it was made from.
   discardWorktree(worktreePath: string): Promise<void>
   changes(request: ChangeRequest): Promise<Changes>
   changedFile(request: FileRequest): Promise<{ old: string; new: string }>
@@ -536,5 +722,37 @@ export interface Nimbus {
   rejectChange(request: RejectRequest): Promise<string>
   reviewChanges(request: ChangeReviewRequest): Promise<ChangeReview>
   cancelReview(id: string): Promise<void>
+  gitStatus(project: string): Promise<GitStatus>
+  // Asks the remote what's new. Changes nothing in the project's files.
+  fetchRemote(project: string): Promise<void>
+  stageFiles(project: string, paths: string[], on: boolean): Promise<void>
+  fileDiff(project: string, file: GitFile): Promise<string>
+  // Stages the files first, if there are any. Returns the short name of the commit.
+  commit(project: string, message: string, files?: string[]): Promise<string>
+  push(project: string): Promise<void>
+  pull(project: string): Promise<void>
+  createBranch(project: string, name: string): Promise<void>
+  writeDraft(request: DraftRequest): Promise<Wording>
+  cancelDraft(id: string): Promise<void>
+  pullStatus(project: string): Promise<PullStatus>
+  pullDefaults(project: string): Promise<PullDefaults>
+  // Pushes the branch first.
+  createPull(request: NewPull): Promise<void>
+  markReady(project: string, number: number): Promise<void>
+  // The end of a failed check's log.
+  readCheck(project: string, check: CheckRun): Promise<string>
+  replyToThread(project: string, thread: string, text: string): Promise<void>
+  resolveThread(project: string, thread: string, resolved: boolean): Promise<void>
+  commentOnPull(project: string, pull: string, text: string): Promise<void>
+  mergePull(request: MergeRequest): Promise<void>
+  // Removes what a merged pull request leaves behind, unless that would lose work.
+  cleanUp(project: string): Promise<CleanUpResult>
+  issues(project: string, tracker: Tracker, query: string): Promise<IssueList>
+  issue(project: string, tracker: Tracker, key: string): Promise<IssueDetails>
+  connections(): Promise<Connections>
+  connect(connection: Connection): Promise<Connections>
+  disconnect(tracker: 'linear' | 'jira'): Promise<Connections>
+  // Opens a web page in the browser.
+  openPage(url: string): Promise<void>
   onUpdate(callback: (id: string, update: SessionUpdate) => void): () => void
 }

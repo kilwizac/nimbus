@@ -45,7 +45,7 @@
     const notes: Note[] = [...(review?.findings ?? []).map(finding => ({ finding })), ...(thread.comments ?? []).map(comment => ({ comment }))]
     return ready ? notes.filter(note => !paths.has((note.comment ?? note.finding).path)) : []
   })
-  let isolated = $derived(!!thread.handoff?.worktree)
+  let isolated = $derived(!!thread.worktree)
   let shared = $derived(shown ? shown.shared : !isolated && turns.some(item => item.shared && !item.undone))
 
   async function load() {

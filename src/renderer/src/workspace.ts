@@ -8,6 +8,7 @@ import {
   type Cursor,
   type HandoffCapsule,
   type HandoffMode,
+  type IssueRef,
   type Project,
   type PromptContextPayload,
   type PromptOutcome,
@@ -46,7 +47,6 @@ export interface ThreadHandoffMeta {
   parentAgents: AgentId[]
   mode: HandoffMode
   fromMessageId?: string
-  worktree?: WorktreeInfo
 }
 
 export interface AttachedThreadRef {
@@ -136,6 +136,10 @@ export interface Thread extends Draft {
   // What a hand-off prepared for the first message.
   pendingContext?: PromptContextPayload
   handoff?: ThreadHandoffMeta
+  // The copy of the project it works in, if it has one of its own.
+  worktree?: WorktreeInfo
+  // What it was started from.
+  issue?: IssueRef
   attachedThreads?: AttachedThreadRef[]
   // Messages to send once the current turn finishes.
   queue?: QueuedMessage[]
@@ -664,6 +668,12 @@ export function threadRecord(thread: Thread) {
 
 export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
   const thread = saved as Thread
+  // Only a hand-off could make a worktree before, so it was kept there.
+  const handoff = thread.handoff as (ThreadHandoffMeta & { worktree?: WorktreeInfo }) | undefined
+  if (handoff?.worktree) {
+    thread.worktree ??= handoff.worktree
+    delete handoff.worktree
+  }
   const interrupted = anySessionBusy(thread)
   for (const message of thread.messages) {
     if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
@@ -695,6 +705,13 @@ export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
 export function startsOver(thread: Thread) {
   return thread.sessions?.[thread.agent]?.lastSeenTurnIndex === 0 && thread.sessions[thread.agent]?.role !== 'cold-read' &&
     thread.messages.some(m => m.type === 'user' && (m.agent ?? thread.agent) === thread.agent)
+}
+
+// The folder a thread worked in is gone, along with its agents' sessions. It carries on in another one.
+export function moveThread(thread: Thread, project: Project) {
+  thread.project = project
+  for (const session of Object.values(ensureSessions(thread))) session.lastSeenTurnIndex = 0
+  if (startsOver(thread)) thread.pendingContextMode ??= 'full'
 }
 
 // The end of a command's output is the useful part, and the page has to lay all of it out.

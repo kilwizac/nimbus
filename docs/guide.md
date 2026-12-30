@@ -3,6 +3,7 @@
 This guide covers everyday use. To connect an agent for the first time, start with [Connect your agents](agents.md).
 
 - [Start a session](#start-a-session)
+- [Start from an issue](#start-from-an-issue)
 - [Add context to a message](#add-context-to-a-message)
 - [Send follow-ups while an agent works](#send-follow-ups-while-an-agent-works)
 - [Save prompts you reuse](#save-prompts-you-reuse)
@@ -11,6 +12,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Follow an agent's work](#follow-an-agents-work)
 - [Review and undo changes](#review-and-undo-changes)
 - [Apply work from a worktree](#apply-work-from-a-worktree)
+- [Commit, push and open pull requests](#commit-push-and-open-pull-requests)
 - [Check your usage](#check-your-usage)
 - [Switch between threads](#switch-between-threads)
 - [Organize your threads](#organize-your-threads)
@@ -31,6 +33,14 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
 
 Your Claude subscription works directly in **Claude Agent** chat (sign in from **Settings → Agents** or run `claude auth login`). Select **Claude Agent → Open terminal** when you want the interactive Claude Code TUI directly. See [Claude Agent](agents.md#claude-agent).
+
+## Start from an issue
+
+Choose **Start from an issue** under the message box to hand an agent an issue from GitHub, Linear or Jira. Search for it, read it, then choose **Start with** your agent. If you've already written something in the message box, that goes along with the issue.
+
+**Work in a new worktree** is on by default. The agent then works on a new branch in a separate copy of the project, starting from the newest version of your default branch. Turn it off to work in the project itself. When you open a pull request from that thread, Nimbus adds a line to the description that links the issue.
+
+GitHub issues come through the [GitHub CLI](https://cli.github.com/), so install it and run `gh auth login` once. For Linear and Jira Cloud, add an API key under **Settings → Issues**. Nimbus only reads issues and never changes them.
 
 ## Add context to a message
 
@@ -99,7 +109,20 @@ When you hand off a session, open **Options** and choose **Isolate in Git worktr
 
 If you both changed the same lines, Nimbus asks which version to use before it applies anything. Pick a side, keep both or edit the text.
 
-**Discard worktree** deletes the copy and everything in it that you haven't applied.
+**Discard worktree** deletes the copy and everything in it that you haven't applied. The thread carries on in the project, where the agent starts a new session with the recent messages. Closing the session deletes the worktree too, unless another thread still uses it. Nimbus asks first if that would lose files you haven't committed, or commits that aren't pushed or on another branch.
+
+## Commit, push and open pull requests
+
+The title bar shows the branch you're on, how many files changed, what's left to push or pull, and how the checks on GitHub are doing. Click it or press **Ctrl+Shift+G** to open the Git panel. In a thread with its own worktree, both show that worktree.
+
+- **Commit.** Check the files you want, or leave them all unchecked to commit everything. Click a file to see its changes. **Draft** asks an agent to suggest the message, which you can edit first. You can't commit while an agent is working in the folder.
+- **Push and pull.** **Pull** only moves your branch forward. If you and the remote both have new commits, merge or rebase them in a terminal or ask the agent to.
+- **Open a pull request.** **Draft** fills in the title and description from your commits and follows the repository's template if it has one. **Push and open** pushes the branch and opens it.
+- **Fix failed checks.** **Send to agent** gives the agent the end of the failed check's log. Logs are only available for GitHub Actions. For other checks, the agent gets a link.
+- **Work through a review.** Send comments to the agent, reply to them or resolve them. Replies are posted under your GitHub account.
+- **Merge.** Choose how to merge, then confirm. With **Then delete the branch** checked, Nimbus also removes the branch here and on GitHub, along with its worktree, and brings your default branch up to date. It leaves everything in place if you have uncommitted files or commits that aren't in the merged pull request.
+
+Pull requests, checks and reviews need the [GitHub CLI](https://cli.github.com/) and a repository on GitHub. Committing and pushing work with any remote. While you're using the window, Nimbus runs `git fetch` about every five minutes to see what others have pushed.
 
 ## Check your usage
 
@@ -160,6 +183,7 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | **Ctrl+K** | List and search threads |
 | **Ctrl+F** | Find in the conversation |
 | **Ctrl+Shift+D** | Show the thread's changes |
+| **Ctrl+Shift+G** | Show or hide the Git panel |
 | **F2** | Rename session |
 | **Ctrl+B** | Show or hide the sidebar |
 | **Ctrl+,** | Settings |
@@ -181,6 +205,7 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 - **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, turn off the confirmation for closing idle sessions, and remove folders you no longer want agents to start in. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
+- **Issues.** See whether the GitHub CLI is signed in, and connect Linear or Jira to [start from their issues](#start-from-an-issue).
 - **Saved prompts.** Add, edit or delete [prompts you reuse](#save-prompts-you-reuse).
 - **Keyboard shortcuts** and **About.** Look up a shortcut, find your version, check for updates or report a bug.
 
@@ -192,7 +217,7 @@ If you used the Windows installer, Nimbus checks GitHub for a new version when i
 
 ## What Nimbus keeps
 
-Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer, along with copies of your project's files from before and after each turn. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
+Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer, along with copies of your project's files from before and after each turn. The files aren't encrypted, except for your Linear and Jira keys. [Security](../SECURITY.md) says where they are.
 
 Closing the window stops every agent and terminal. When you send your next message in a saved thread, the agent picks up its session where it left off, in the permission mode you chose. If the agent doesn't support that, Nimbus starts a new session and gives it the recent messages. A queue comes back paused, so nothing is sent until you choose **Resume**. Terminals aren't saved.
 

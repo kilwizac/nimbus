@@ -10,7 +10,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import {
-    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, FileText, Folder, LoaderCircle, MessageSquareText, MessagesSquare, Paperclip,
+    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, CircleDot, FileText, Folder, LoaderCircle, MessageSquareText, MessagesSquare, Paperclip,
     Shield, Square, Terminal
   } from '@lucide/svelte'
   import {
@@ -53,7 +53,7 @@
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [], comments = 0, oncomments, onclearcomments,
-    onhandoff, oncontinuewith, otherAvailableAgents = []
+    onhandoff, oncontinuewith, otherAvailableAgents = [], onissue
   }: {
     id: string
     thread?: Thread
@@ -96,6 +96,7 @@
     onhandoff?: () => void
     oncontinuewith?: (agent: AgentId) => void
     otherAvailableAgents?: AgentId[]
+    onissue?: () => void
   } = $props()
 
   let input = $state<HTMLTextAreaElement>()
@@ -828,6 +829,9 @@
         {/if}
         <button popovertarget="usage">View usage</button>
       </div>
+    {/if}
+    {#if onissue}
+      <div class="terminal"><button onclick={onissue}><CircleDot size={15} />Start from an issue</button></div>
     {/if}
     {#if agent === 'claude' && !thread && (onterminal || available)}
       <div class="terminal">
