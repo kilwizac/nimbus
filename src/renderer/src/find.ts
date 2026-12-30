@@ -1,9 +1,10 @@
 const blocks = 'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, summary, .notice, .step, .divider-line'
 
 // Matches in what's on screen. Words can cross bold or code, but not from one paragraph to the next.
-export function findRanges(root: HTMLElement, query: string) {
+export function findRanges(root: HTMLElement, query: string, matchCase = false) {
   const ranges: Range[] = []
-  const needle = query.toLowerCase()
+  if (!query) return ranges
+  const needle = matchCase ? query : query.toLowerCase()
   let block: Element | null = null
   let text = ''
   let parts: { node: Text; start: number }[] = []
@@ -14,7 +15,7 @@ export function findRanges(root: HTMLElement, query: string) {
   }
 
   function finish() {
-    const lower = text.toLowerCase()
+    const lower = matchCase ? text : text.toLowerCase()
     // A few letters change length in lower case, which would shift every match after them.
     const source = lower.length === text.length ? lower : text
     for (let at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + needle.length)) {
