@@ -263,6 +263,78 @@ test('closing a thread warns before its worktree takes unmerged commits with it'
   }
 })
 
+test('large Git changes can be browsed and filtered without narrowing the commit', async ({}, info) => {
+  const fixture = setup(info, [])
+  try {
+    for (let i = 0; i < 200; i++) writeFileSync(join(fixture.cwd, `change-${i}.ts`), '')
+    mkdirSync(join(fixture.cwd, 'src'))
+    writeFileSync(join(fixture.cwd, 'src', 'target.ts'), 'export const two = 2\n')
+    fixture.git('mv', 'a.ts', 'renamed.ts')
+    const page = await fixture.open()
+    await fixture.app().evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await page.keyboard.press('Control+Shift+G')
+    const changes = section(page, 'Uncommitted changes')
+    const filter = changes.getByRole('searchbox', { name: 'Filter changed files' })
+    const target = changes.getByRole('checkbox', { name: 'Stage src/target.ts' })
+    const message = changes.getByRole('textbox', { name: 'Commit message' })
+    await expect(changes.getByRole('listitem')).toHaveCount(200)
+    await expect(target).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('large-changes.png') })
+    await filter.fill('A.TS')
+    await expect(changes.getByRole('checkbox', { name: 'Stage renamed.ts' })).toBeChecked()
+    await filter.fill('SRC/tar')
+    await expect(changes.getByRole('checkbox', { name: 'Stage everything' })).toHaveCount(0)
+    await changes.getByRole('button', { name: 'target.ts' }).press('Enter')
+    await expect(page.getByRole('dialog', { name: 'src/target.ts' })).toContainText('+export const two = 2')
+    await page.keyboard.press('Escape')
+    await target.press('Space')
+    await expect(target).toBeChecked()
+    await expect(message).toHaveAccessibleDescription('Next commit: staged changes in 2 files (1 hidden).')
+    await page.screenshot({ path: info.outputPath('filtered-changes.png') })
+    await filter.press('Escape')
+    await expect(filter).toHaveValue('')
+    await changes.getByRole('button', { name: 'Show more (2)' }).press('Enter')
+    await expect(changes.getByRole('button', { name: 'renamed.ts' })).toBeFocused()
+    await expect(target).toBeChecked()
+    await filter.fill('target.ts')
+    await message.fill('Rename and add')
+    await page.keyboard.press('Control+Enter')
+    await expect(changes).toContainText('No matching files.')
+    expect(fixture.git('diff', '-M', '--name-only', 'HEAD~', 'HEAD').split(/\r?\n/)).toEqual(['renamed.ts', 'src/target.ts'])
+    await filter.fill('change-42.ts')
+    const all = changes.getByRole('button', { name: 'Commit all' })
+    await expect(all).toHaveAccessibleDescription('Next commit: all changes in 200 files (199 hidden).')
+    await message.fill('Add the rest')
+    await all.click()
+    await expect(changes).toContainText('Nothing to commit.')
+  } finally {
+    await fixture.end()
+  }
+})
+
+test('Escape clears the Git file filter without stopping the agent', async ({}, info) => {
+  const fixture = setup(info, [{ when: 'wait', reply: 'Waiting.', hang: true }])
+  try {
+    for (let i = 0; i < 12; i++) writeFileSync(join(fixture.cwd, `change-${i}.ts`), '')
+    const page = await fixture.open()
+    await send(page, 'wait')
+    await expect(log(page)).toContainText('Waiting.')
+    await page.keyboard.press('Control+Shift+G')
+    const changes = section(page, 'Uncommitted changes')
+    const filter = changes.getByRole('searchbox', { name: 'Filter changed files' })
+    await filter.fill('missing')
+    await expect(changes).toContainText('No matching files.')
+    await filter.press('Escape')
+    await expect(filter).toHaveValue('')
+    await expect(filter).toBeFocused()
+    await expect(changes.getByRole('checkbox', { name: 'Stage everything' })).toBeDisabled()
+    await page.keyboard.press('Control+Shift+G')
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('the Git panel opens even if its shortcut comes before Git has answered', async ({}, info) => {
   const fixture = setup(info, [{ when: 'try it', reply: 'Tried it.' }])
   try {

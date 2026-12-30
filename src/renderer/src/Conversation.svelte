@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Check, ChevronDown, CircleAlert, FileDiff, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
+  import { ArrowDown, Check, ChevronDown, CircleAlert, Copy, FileDiff, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Attachments from './Attachments.svelte'
@@ -36,6 +36,7 @@
   onMount(() => { opened = true })
 
   let content = $state<HTMLDivElement>()
+  let jumpToLatest = $state<() => void>()
   let finding = $state(false)
   let findBar = $state<FindBar>()
 
@@ -46,6 +47,22 @@
 
   let editing = $state<{ id: string; text: string }>()
   let toggling = $state(false)
+  let copyResult = $state<{ id: string; failed: boolean }>()
+
+  async function copyReply({ id, text }: Message) {
+    try {
+      await window.nimbus.copyText(text)
+      copyResult = { id, failed: false }
+    } catch {
+      copyResult = { id, failed: true }
+    }
+  }
+
+  $effect(() => {
+    if (!copyResult) return
+    const timer = setTimeout(() => copyResult = undefined, 2000)
+    return () => clearTimeout(timer)
+  })
 
   async function toggleTurn(turn: string) {
     toggling = true
@@ -84,14 +101,21 @@
     return plainOutput(output.slice(-4000)).split('\n').slice(-8).join('\n')
   }
 
-  function watchSize(content: HTMLElement) {
-    const log = content.parentElement!
+  function watchSize(node: HTMLElement) {
+    const log = node.parentElement!
     let follow = true
     let previous = 0
     let height = log.clientHeight
     let length = log.scrollHeight
     let scrolledAt = -Infinity
     const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
+    function updateJump() {
+      if (node === content) jumpToLatest = follow ? undefined : jump
+    }
+    function jump() {
+      follow = true
+      resize()
+    }
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
@@ -104,6 +128,7 @@
       if (atEnd()) follow = true
       else if (!resized && chosen && log.scrollTop < previous) follow = false
       previous = log.scrollTop
+      updateJump()
     }
     function onscrollup(event: WheelEvent | KeyboardEvent) {
       if ('deltaY' in event ? event.deltaY < 0 : /^(PageUp|Home|ArrowUp)$/.test(event.key)) scrolledAt = performance.now()
@@ -112,11 +137,7 @@
       // Keep the row under the pointer when it opens. Following would scroll it away.
       if (event.target instanceof Element && event.target.closest('summary')) follow = false
     }
-    log.addEventListener('scroll', onscroll)
-    log.addEventListener('wheel', onscrollup, { passive: true })
-    window.addEventListener('keydown', onscrollup)
-    content.addEventListener('click', onclick)
-    const observer = new ResizeObserver(() => {
+    function resize() {
       // Hidden behind the changes, it has no size and is at no particular place.
       if (!log.clientHeight) return
       if (follow) {
@@ -127,14 +148,20 @@
         follow = true
       }
       length = log.scrollHeight
-    })
-    observer.observe(content)
+      updateJump()
+    }
+    log.addEventListener('scroll', onscroll)
+    log.addEventListener('wheel', onscrollup, { passive: true })
+    window.addEventListener('keydown', onscrollup)
+    node.addEventListener('click', onclick)
+    const observer = new ResizeObserver(resize)
+    observer.observe(node)
     observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
       log.removeEventListener('wheel', onscrollup)
       window.removeEventListener('keydown', onscrollup)
-      content.removeEventListener('click', onclick)
+      node.removeEventListener('click', onclick)
       observer.disconnect()
     }
   }
@@ -219,6 +246,14 @@
                   Let it make changes
                 </button>
               {/if}
+            {/if}
+            {#if message.text}
+              {#if copyResult?.id === message.id}
+                <small role="status" class={{ failure: copyResult.failed }}>{copyResult.failed ? 'Couldn’t copy reply' : 'Copied'}</small>
+              {/if}
+              <button class="copy" type="button" aria-label="Copy reply" title="Copy reply" onclick={() => copyReply(message)}>
+                <Copy size={14} />
+              </button>
             {/if}
             {#if onbranch}
               <button class="branch" type="button" aria-label="Branch from here" title="Branch from here"
@@ -329,11 +364,30 @@
     {/if}
   </div>
 </div>
+{#if jumpToLatest && !hidden && !finding}
+  <button class="jump" type="button" onclick={jumpToLatest}><ArrowDown size={15} />Jump to latest</button>
+{/if}
 
 <style>
-  .log { min-height: 0; flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; user-select: text; overflow-anchor: none; }
+  .log { anchor-name: --conversation; min-height: 0; flex: 1; margin-bottom: 34px; overflow-y: auto; scrollbar-gutter: stable both-edges; user-select: text; overflow-anchor: none; }
   .log[hidden] { display: none; }
-  .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .jump {
+    position: absolute;
+    position-anchor: --conversation;
+    top: calc(anchor(bottom) + 4px);
+    left: anchor(center);
+    translate: -50%;
+    gap: 6px;
+    padding: 4px 12px;
+    font-size: 13px;
+    line-height: 16px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    box-shadow: 0 2px 8px #0005;
+  }
+  .jump:hover { background: var(--selected); border-color: #50545d; }
+  .messages { width: var(--content); margin: auto; padding: 28px 0 4px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: var(--thread-size, 15px); line-height: 1.65; }
   .prompt { display: flex; align-items: center; justify-content: end; gap: 6px; }
@@ -390,7 +444,7 @@
     border-radius: 6px;
   }
   .promote:hover { background: #ffffff0f; text-decoration: underline; }
-  .branch {
+  .copy, .branch {
     margin-left: auto;
     gap: 5px;
     font-size: 12px;
@@ -403,9 +457,17 @@
     pointer-events: none;
     transition: opacity 120ms, color 120ms, background 120ms;
   }
-  .branch:hover { color: var(--text); background: #ffffff10; }
-  .response:hover .branch,
-  .response:focus-within .branch,
+  .copy { height: 24px; margin-block: -2px; }
+  .author small + .copy, .copy + .branch { margin-left: -6px; }
+  .author small { font-weight: 400; }
+  @container (max-width: 680px) {
+    .author:has(.pill) { position: relative; gap: 6px; }
+    .pill ~ small { position: absolute; right: 0; bottom: 100%; line-height: 16px; }
+    .author .pill ~ .copy { margin-left: auto; }
+    .pill ~ .branch span { display: none; }
+  }
+  .copy:hover, .branch:hover { color: var(--text); background: #ffffff10; }
+  .response:is(:hover, :focus-within) :is(.copy, .branch),
   section:hover .branch,
   section:focus-within .branch,
   .tool-wrap:hover .branch,

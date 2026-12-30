@@ -8,9 +8,9 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, type Snippet } from 'svelte'
   import {
-    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, CircleDot, FileText, Folder, LoaderCircle, MessageSquareText, MessagesSquare, Paperclip,
+    ArrowRight, ArrowUp, Bot, ChartNoAxesColumn, Check, ChevronDown, CircleDot, FileText, Folder, FolderOpen, LoaderCircle, MessageSquareText, MessagesSquare, Paperclip,
     Shield, Square, Terminal
   } from '@lucide/svelte'
   import {
@@ -53,7 +53,7 @@
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [], comments = 0, oncomments, onclearcomments,
-    onhandoff, oncontinuewith, otherAvailableAgents = [], onissue
+    onhandoff, oncontinuewith, otherAvailableAgents = [], onissue, modifier, shortcuts
   }: {
     id: string
     thread?: Thread
@@ -97,12 +97,14 @@
     oncontinuewith?: (agent: AgentId) => void
     otherAvailableAgents?: AgentId[]
     onissue?: () => void
+    modifier: string
+    shortcuts?: Snippet
   } = $props()
 
   let input = $state<HTMLTextAreaElement>()
   let marks = $state<HTMLDivElement>()
   let messageParts = $derived(splitReferences(value))
-  let error = $state('')
+  let error = $state<{ message: string; setup?: boolean }>()
   let picker = $state<Setting>()
   let typing = $state.raw<Token>()
   let pick = $state<List>()
@@ -111,7 +113,6 @@
   // What's still being read, and the session it's for. More than one can be under way.
   let reading = $state.raw<{ session: string; status: string }[]>([])
   let attaching = $derived(reading.filter(({ session }) => session === id))
-  let files = $state.raw<{ query: string; paths: string[] }>({ query: '', paths: [] })
   let dragging = $state(false)
   let recalled: { index: number; draft: string } | undefined
   // Tab moves between blanks only after a saved prompt adds some.
@@ -164,7 +165,11 @@
   let showCommands = $derived(
     available && !picker && (!!pick || (token?.sign === '/' && (value === '/' || matches.length > 0)))
   )
-  let showMentions = $derived(token?.sign === '@' && !picker && !pick && (mentionMatches.length > 0 || files.paths.length > 0))
+  let fileSearch = $derived(token?.sign === '@' && project ? { query: token.query, path: project.path, id } : undefined)
+  let fileResult = $state.raw<{ search: typeof fileSearch; paths: string[] | null }>()
+  let files = $derived(fileResult?.search === fileSearch ? fileResult?.paths : undefined)
+  let pickOnLoad: typeof fileSearch
+  let showMentions = $derived(token?.sign === '@' && !picker && !pick && (mentionMatches.length > 0 || !!fileSearch))
 
   function closeLists() {
     typing = undefined
@@ -172,20 +177,16 @@
   }
 
   $effect(() => {
-    const query = token?.sign === '@' ? token.query : undefined
-    if (query === undefined || !project) {
-      files = { query: '', paths: [] }
-      return
-    }
-    const { path } = project
-    let stale = false
-    const timer = setTimeout(() => {
-      window.nimbus.searchFiles(path, query).catch(() => []).then(paths => { if (!stale) files = { query, paths } })
+    const search = fileSearch
+    if (!search) return
+    const timer = setTimeout(async () => {
+      const paths = await window.nimbus.searchFiles(search.path, search.query).catch(() => null)
+      syncMention()
+      if (fileSearch !== search) return
+      fileResult = { search, paths }
+      if (pickOnLoad === search && paths?.length && input === document.activeElement) selectFile(paths[0])
     }, 40)
-    return () => {
-      stale = true
-      clearTimeout(timer)
-    }
+    return () => clearTimeout(timer)
   })
 
   // One composer serves every session, so switching doesn't rebuild the page.
@@ -194,7 +195,7 @@
     void id
     picker = undefined
     closeLists()
-    error = ''
+    error = undefined
     recalled = undefined
     filling = false
   })
@@ -215,7 +216,7 @@
   }
 
   async function toggle(key: Setting) {
-    error = ''
+    error = undefined
     closeLists()
     if (picker === key) {
       picker = undefined
@@ -227,19 +228,22 @@
     try {
       if (!settings) await configure()
       await tick()
-      if (id === session && picker === key && key !== 'mode') {
-        box?.querySelector('.options [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+      if (id === session && picker === key) {
+        const selected = box?.querySelector<HTMLButtonElement>('.options [aria-pressed="true"]')
+        const option = selected ?? box?.querySelector<HTMLButtonElement>('.options button')
+        option?.focus({ preventScroll: true })
+        option?.scrollIntoView({ block: 'nearest' })
       }
     } catch (e) {
       if (id !== session) return
       picker = undefined
-      error = errorText(e)
+      error = { message: errorText(e), setup: true }
     }
   }
 
   async function loadCommands() {
     if (!project) return onproject()
-    error = ''
+    error = undefined
     const session = id
     try {
       await configure()
@@ -247,7 +251,7 @@
     } catch (e) {
       if (id !== session) return
       closeLists()
-      error = errorText(e)
+      error = { message: errorText(e), setup: true }
     }
   }
 
@@ -295,7 +299,7 @@
 
   async function attach(status: string, read: () => Promise<Attachment[]>) {
     const session = id
-    error = ''
+    error = undefined
     const pending = { session, status }
     reading = [...reading, pending]
     try {
@@ -305,7 +309,7 @@
       if (next.length > maxAttachments) throw new Error(`You can attach up to ${maxAttachments} items to a message.`)
       attachments = next
     } catch (e) {
-      if (id === session) error = errorText(e)
+      if (id === session) error = { message: errorText(e) }
     } finally {
       reading = reading.filter(item => item !== pending)
     }
@@ -343,7 +347,7 @@
 
   function attachImages(images: File[]) {
     if (images.some(file => !isImage(file))) {
-      error = 'Only PNG, JPEG, GIF and WebP images can be attached. Type @ to reference a project file.'
+      error = { message: 'Only PNG, JPEG, GIF and WebP images can be attached. Type @ to reference a project file.' }
       return
     }
     void attach('Adding image…', () => Promise.all(images.map(readImage)))
@@ -360,7 +364,7 @@
     } else if (isLongPaste(text)) {
       event.preventDefault()
       if (text.length > maxAttachmentText) {
-        error = `That’s too long to paste. The limit is ${maxAttachmentText.toLocaleString()} characters.`
+        error = { message: `That’s too long to paste. The limit is ${maxAttachmentText.toLocaleString()} characters.` }
         return
       }
       const { selectionStart: start, selectionEnd: end } = input!
@@ -378,7 +382,7 @@
     if (pasted?.kind !== 'text') return
     const text = (value.trim() ? value.trimEnd() + '\n\n' : '') + pasted.text
     if (text.length > 100_000) {
-      error = 'That’s too long to put in the message.'
+      error = { message: 'That’s too long to put in the message.' }
       return
     }
     value = text
@@ -425,10 +429,12 @@
   }
 
   function commandKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    if (event.isComposing) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      const buttons = [...box?.querySelectorAll<HTMLButtonElement>('.commands button') ?? []]
-      const next = buttons[buttons.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]
+      const buttons = [...box?.querySelectorAll<HTMLButtonElement>('.options button') ?? []]
+      const index = buttons.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)
+      const next = buttons[picker ? (index + buttons.length) % buttons.length : index]
       if (next) next.focus()
       else input?.focus()
     } else if (event.key === 'Escape') {
@@ -445,12 +451,13 @@
     } catch (e) {
       if (id !== session) return
       picker = undefined
-      error = errorText(e)
+      error = { message: errorText(e), setup: true }
     }
   }
 
   function submit(steer = false) {
-    error = ''
+    error = undefined
+    picker = undefined
     filling = false
     recalled = undefined
     closeLists()
@@ -460,6 +467,12 @@
   function handleInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
     pick = undefined
     readToken(event.currentTarget)
+  }
+
+  function syncMention() {
+    if (!input || typing?.sign !== '@') return
+    const caret = typing.start + typing.query.length + 1
+    if (input.selectionStart !== caret || input.selectionEnd !== caret) readToken(input)
   }
 
   function readToken({ value: text, selectionStart, selectionEnd }: HTMLTextAreaElement) {
@@ -484,8 +497,9 @@
     }
     if (!showMentions || sign !== '@') return false
     if (mentionMatches.length) selectMention(mentionMatches[0])
-    // Wait for the list to catch up with what was typed.
-    else if (files.query === query) selectFile(files.paths[0])
+    else if (files?.length) selectFile(files[0])
+    else if (files === undefined) pickOnLoad = fileSearch
+    else return key === 'Enter'
     return true
   }
 
@@ -495,6 +509,7 @@
 
   function handleKey(event: KeyboardEvent) {
     if (event.isComposing) return
+    syncMention()
     if (event.key === 'Enter' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
       event.preventDefault()
       if (canSend) submit(true)
@@ -527,7 +542,7 @@
 
   async function referenceFiles() {
     if (!project) return onproject()
-    error = ''
+    error = undefined
     const session = id
     try {
       const paths = await window.nimbus.pickFiles(project.path)
@@ -537,7 +552,7 @@
         focus()
       }
     } catch (e) {
-      if (id === session) error = errorText(e)
+      if (id === session) error = { message: errorText(e) }
     }
   }
 </script>
@@ -634,7 +649,12 @@
           onkeydown={handleKey}
           oninput={handleInput}
           onpaste={paste}
-          onclick={event => { if (typing) readToken(event.currentTarget) }}
+          onclick={event => { if (typing?.sign === '/') readToken(event.currentTarget) }}
+          onselectionchange={syncMention}
+          oncompositionstart={() => pickOnLoad = undefined}
+          onblur={event => {
+            if (showMentions && !(event.relatedTarget instanceof Element && event.relatedTarget.closest('.mentions'))) closeLists()
+          }}
           onfocus={() => picker = undefined}
           rows="2"
           maxlength="100000"
@@ -654,7 +674,7 @@
                   event.stopPropagation()
                   focus()
                 }} />
-              <button type="submit" disabled={!link.trim()}>Attach</button>
+              <button type="submit" onkeydown={commandKey} disabled={!link.trim()}>Attach</button>
             </form>
           {:else if pick === 'output'}
             {#each outputs as source (source.id)}
@@ -720,9 +740,9 @@
               {/each}
             </div>
           {/if}
-          {#if files.paths.length}
+          {#if files?.length}
             <div role="group" aria-label="Files and folders">
-              {#each files.paths as path (path)}
+              {#each files as path (path)}
                 {const split = $derived(path.lastIndexOf('/', path.length - 2) + 1)}
                 <button aria-label={path} title={path} onkeydown={commandKey} onclick={() => selectFile(path)}>
                   <span class="thread-option">
@@ -733,19 +753,28 @@
                 </button>
               {/each}
             </div>
+          {:else if !mentionMatches.length}
+            <p class="thread-option" role="status">
+              {#if files === undefined}Searching project files…
+              {:else if files === null}Couldn’t search project files.
+              {:else}No matching files or folders.{/if}
+              <small>Esc to keep text</small>
+            </p>
           {/if}
         </div>
       {/if}
       <div class="toolbar">
-        <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
-          <Paperclip size={18} />
-        </button>
+        {#if project}
+          <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
+            <Paperclip size={18} />
+          </button>
+        {/if}
         {#if shown.length}
           <div class="agents" role="group" aria-label="Choose an agent" style:--others={shown.length - 1}>
             {#each providers as { id, active, name } (id)}
               <button aria-pressed={active} aria-label={active ? name + ' model: ' + (selected('model') ?? 'default') : name}
                 aria-expanded={active ? picker === 'model' : undefined}
-                title={active ? 'Choose ' + name + ' model' : name}
+                title={active ? project ? 'Choose ' + name + ' model' : 'Open a project to choose a model' : name}
                 disabled={(active && (thread?.busy || configuring || !available)) || (!active && !!thread?.busy)}
                 onclick={() => {
                   if (active) void toggle('model')
@@ -760,6 +789,10 @@
               </button>
             {/each}
           </div>
+        {:else}
+          <button class="setup" onclick={onsetup}><Bot size={17} />Open agent settings</button>
+        {/if}
+        {#if shown.length && project}
           <!-- Unavailable controls stay in place so switching agents doesn't rearrange the toolbar. -->
           <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort"
             title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
@@ -779,7 +812,11 @@
             <ChevronDown size={12} />
           </button>
         {/if}
-        {#if thread?.busy}
+        {#if !project}
+          <button class="open-project" aria-label="Open project" aria-describedby="folder-trust" onclick={() => onproject()}>
+            <FolderOpen size={16} />Open project<kbd>{modifier}+O</kbd>
+          </button>
+        {:else if thread?.busy}
           {#if canSend}
             <button class="send" title="Queue message" aria-label="Queue message" onclick={() => submit()}>
               <ArrowUp size={20} />
@@ -789,7 +826,7 @@
             <Square size={14} fill="currentColor" />
           </button>
         {:else}
-          <button class="send" title="Send" aria-label="Send" disabled={!canSend} onclick={() => submit()}>
+          <button class="send" title={modifiedEnter ? `Send (${modifier}+Enter)` : 'Send (Enter)'} aria-label="Send" disabled={!canSend} onclick={() => submit()}>
             <ArrowRight size={20} />
           </button>
         {/if}
@@ -804,7 +841,7 @@
               <button aria-pressed={item.value === choices.current}
                 aria-label={item.name} aria-describedby={description ? 'mode-' + i : undefined}
                 title={description || undefined}
-                onclick={() => picker && choose(picker, item.value)}>
+                onkeydown={commandKey} onclick={() => picker && choose(picker, item.value)}>
                 {item.name}
                 <!-- Shown as a tooltip, to keep each mode to one line. -->
                 {#if description}<span class="description" id={'mode-' + i}>{description}</span>{/if}
@@ -830,8 +867,15 @@
         <button popovertarget="usage">View usage</button>
       </div>
     {/if}
-    {#if onissue}
-      <div class="terminal"><button onclick={onissue}><CircleDot size={15} />Start from an issue</button></div>
+    {#if !project}
+      <p class="trust" id="folder-trust">Only open folders you trust. Agents can start there without asking again.</p>
+    {:else if onissue}
+      <div class="quick" role="group" aria-label="Start a task">
+        {#if available && !value && !attachments?.length && !attaching.length && !error && !notice}
+          {@render shortcuts?.()}
+        {/if}
+        <button onclick={onissue}><CircleDot size={15} />Start from an issue</button>
+      </div>
     {/if}
     {#if agent === 'claude' && !thread && (onterminal || available)}
       <div class="terminal">
@@ -843,10 +887,23 @@
         {/if}
       </div>
     {/if}
-    {#if error || !available}
-      <p class="error" role={error ? 'alert' : 'status'}>
-        {error || (shown.length ? agents[agent].name + ' chat is unavailable.' : 'Install Codex, Claude Code or Antigravity to start chatting.')}
-        <button onclick={onsetup}>Open agent settings</button>
+    {#if error}
+      <p class="error" role="alert">
+        {error.message}
+        {#if error.setup && shown.length}
+          <button onclick={onsetup}>Open agent settings</button>
+        {:else}
+          <button onclick={() => { error = undefined; focus() }}>Dismiss</button>
+        {/if}
+      </p>
+    {:else if !available && (shown.length || project)}
+      <p class={['error', { missingAgent: !shown.length }]} role="status">
+        {#if shown.length}
+          {agents[agent].name} chat is unavailable.
+          <button onclick={onsetup}>Open agent settings</button>
+        {:else}
+          Install Codex, Claude Code or Antigravity to start chatting.
+        {/if}
       </p>
     {/if}
   {/if}
@@ -879,6 +936,7 @@
   }
   .composer {
     anchor-name: --composer;
+    container-type: inline-size;
     /* Controls sit 15px from every edge. Text lines up with the paperclip inside its button.
        The window zooms to 80%, so multiples of 2.5px keep nested edges on whole screen pixels. */
     padding: 15px;
@@ -928,7 +986,12 @@
   .toolbar, .closed, .agents { display: flex; align-items: center; }
   .toolbar { margin-top: 8px; }
   .toolbar .icon { color: #cdd2d9; margin-right: 8px; }
-  .icon + .send { margin-left: auto; }
+  .open-project, .setup { gap: 7px; font-size: 13px; font-weight: 500; border-radius: 18px; height: 37px; }
+  .open-project { margin-left: auto; padding: 0 14px; background: #ebedef; color: #17191c; }
+  .open-project:hover { background: var(--accent); }
+  .open-project kbd { margin-left: 3px; font-weight: 400; color: #505660; }
+  .setup { margin-right: auto; padding: 0 10px; color: var(--accent); }
+  .setup:hover { background: var(--hover); }
   /* A tight toolbar shrinks in stages: the divider, model, then mode.
      Even a sliver taken from a label would add an ellipsis. */
   .rule {
@@ -952,7 +1015,7 @@
   }
   .send :global(svg) { stroke-width: 2.1; }
   .send:hover:enabled { background: var(--accent); }
-  .send:disabled { cursor: default; }
+  .send:disabled { background: #ffffff1a; color: var(--muted); }
   .agents {
     flex-shrink: 1e6;
     /* Room for a short model name plus an icon for each other agent. */
@@ -1080,9 +1143,14 @@
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
-  .error { order: -1; font-size: 13px; color: #ffb8a5; padding: 0 22px 12px; }
-  .welcome .error { order: 0; padding: 12px 0 0; }
+  .error { order: -1; font-size: 13px; color: #ffb8a5; padding: 0 22px 12px; overflow-wrap: anywhere; }
+  .welcome .error, .trust { order: 0; width: var(--content); padding: 12px 0 0; text-align: center; }
+  .missingAgent, .trust { font-size: 13px; color: var(--muted); }
   .error button { color: var(--accent); display: inline; }
+  .error button:hover { text-decoration: underline; }
+  .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: 12px; gap: 2px 6px; font-size: 13px; }
+  .quick button { gap: 7px; padding: 7px 10px; border-radius: 8px; color: var(--accent); }
+  .quick button:hover { background: var(--hover); }
   .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 22px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
   .welcome .limit { order: 0; width: var(--content); padding: 12px 22px 0; }
   .limit strong { font-weight: 400; color: #ffb8a5; }
@@ -1103,6 +1171,14 @@
   }
   .terminal button { color: var(--accent); gap: 5px; flex: none; padding: 4px 0; }
   .terminal button:hover { text-decoration: underline; }
+  @container (width < 520px) {
+    .toolbar:has(.mode) { display: grid; grid-template-columns: 38px auto 9px minmax(0, 1fr) auto auto; row-gap: 6px; }
+    .toolbar:has(.mode) .agents { grid-column: 2 / -1; max-width: 100%; }
+    .effort { grid-column: 1 / 3; justify-self: start; }
+    .agents + .effort { margin-left: 0; }
+    .mode { min-width: 0; justify-self: start; }
+    .send:last-child { grid-column: -2; }
+  }
   @media (max-height: 720px) {
     h1 { font-size: 36px; line-height: 44px; margin: 10px 0 18px; }
     textarea { min-height: 38px; }

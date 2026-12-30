@@ -2,6 +2,72 @@ import { _electron, expect, test } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import type { Prompt, PromptOutcome, SessionUpdate } from '../src/shared/bridge'
 
+test('Ctrl+K follows visible thread order and opens a message match from the search field', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const threads = Array.from({ length: 16 }, (_, i) => {
+        const name = i === 1 ? 'borealis' : 'atlas'
+        const text = i === 15 ? 'Earlier notes. '.repeat(100) + 'Check <b>Marigold</b> next.' : 'Notes for task ' + i
+        return {
+          id: crypto.randomUUID(), title: 'Task ' + i, agent: 'codex', project: { name, path: name },
+          pinned: i === 3, archived: i === 15, draft: '', messages: [{ id: crypto.randomUUID(), type: 'user', text }]
+        }
+      })
+      ipcMain.removeHandler('history:load')
+      ipcMain.handle('history:load', () => ({ threads, resumable: [] }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => {})
+    })
+    await page.reload()
+    await expect(page.getByRole('navigation', { name: 'Workspace' }).locator('.thread')).toHaveCount(15)
+    const keys = page.keyboard
+    const dialog = page.getByRole('dialog', { name: 'Threads' })
+    const search = dialog.getByRole('searchbox', { name: 'Search threads' })
+    const highlighted = dialog.locator('.highlighted')
+    await keys.press('Control+k')
+    await keys.press('ArrowUp')
+    await expect(highlighted).toHaveAccessibleName('Task 1')
+    await expect(highlighted).toBeInViewport({ ratio: 1 })
+    await expect(search).toBeInViewport({ ratio: 1 })
+    await expect(search).toBeFocused()
+    await keys.press('ArrowDown')
+    await expect(highlighted).toHaveAccessibleName('Task 3 atlas')
+    const box = (await search.boundingBox())!
+    expect((await highlighted.boundingBox())!.y).toBeGreaterThan(box.y + box.height)
+    await keys.press('ArrowDown')
+    await keys.press('ArrowDown')
+    await expect(highlighted).toHaveAccessibleName('Task 2')
+    await keys.press('Enter')
+    await expect(page.getByRole('log')).toContainText('Notes for task 2')
+
+    await keys.press('Control+k')
+    await keys.press('Tab')
+    await keys.press('Tab')
+    await expect(dialog.getByRole('button', { name: 'Unpin session' })).toBeFocused()
+    await dialog.getByText('Archived (1)').click()
+    await search.focus()
+    await keys.press('ArrowUp')
+    await expect(highlighted).toHaveAccessibleName('Task 15 Archived atlas')
+    await search.fill('no such thread')
+    await keys.press('Enter')
+    await expect(dialog).toContainText('No matching threads.')
+    await search.fill('marigold')
+    await expect(highlighted).toHaveAccessibleName('Task 15 Archived atlas')
+    await expect(highlighted).toHaveAccessibleDescription(/….*Check <b>Marigold<\/b> next\./)
+    await expect(highlighted.locator('mark')).toHaveText('Marigold')
+    await expect(highlighted.locator('b')).toHaveCount(0)
+    await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    await expect(search).toBeFocused()
+    await keys.press('Enter')
+    await expect(page.locator('.session-bar')).toContainText('Archived')
+  } finally {
+    await app.close()
+  }
+})
+
 test('threads surface background attention, settle when viewed, and archive without losing history', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

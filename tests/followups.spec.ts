@@ -215,6 +215,68 @@ async function open(app: ElectronApplication) {
 
 const launch = () => _electron.launch({ args: ['.', '--user-data-dir=' + test.info().outputPath('profile')] })
 
+test('keyboard shortcuts dismiss controls and leave the running turn alone', async () => {
+  const app = await launch()
+  try {
+    const { page, message, sent, finish } = await open(app)
+    const finishGit = await app.evaluateHandle(({ ipcMain }) => {
+      let release!: () => void
+      const ready = new Promise<void>(resolve => release = resolve)
+      ipcMain.removeHandler('git:status')
+      ipcMain.handle('git:status', async () => {
+        await ready
+        return { state: 'ready', branch: 'main', files: [] }
+      })
+      return release
+    })
+    await page.reload()
+    await message.fill('Keep working')
+    await message.press('Enter')
+    const stop = page.getByRole('button', { name: 'Stop', exact: true })
+    await expect(stop).toBeVisible()
+    await page.keyboard.press('Control+f')
+    await page.getByRole('button', { name: 'Close find' }).press('Escape')
+    await expect(page.getByRole('search')).toHaveCount(0)
+    await expect(message).toBeFocused()
+    await message.fill('/link')
+    await message.press('Enter')
+    await page.getByRole('textbox', { name: 'Issue number or link' }).fill('12')
+    await page.getByRole('button', { name: 'Attach', exact: true }).press('Escape')
+    await expect(message).toBeFocused()
+    await message.fill('New instructions')
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      window.setContentSize(920, 600)
+      window.webContents.setZoomFactor(1)
+    })
+    await page.keyboard.press('Control+Shift+g')
+    await page.keyboard.press('Escape')
+    await expect(stop).toBeVisible()
+    await page.keyboard.press('Control+Shift+g')
+    await finishGit.evaluate(release => release())
+    await expect(page.getByRole('button', { name: 'Close Git panel' })).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Queue message' })).toBeVisible()
+    await expect.poll(() => page.locator('.composer .toolbar').evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+    await page.keyboard.press('Escape')
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('New instructions')
+    await expect(stop).toBeVisible()
+    expect(await sent()).toEqual(['Keep working'])
+    await finish()
+
+    await page.keyboard.press('Control+n')
+    await message.fill('/diff')
+    await message.press('Enter')
+    await page.getByRole('button', { name: 'Preview Uncommitted changes' }).click()
+    await page.keyboard.press('Control+1')
+    await expect(page.getByRole('dialog', { name: 'Uncommitted changes' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('log')).toHaveCount(0)
+  } finally {
+    await app.close()
+  }
+})
+
 test('follow-ups wait their turn, pause when stopped and can join a running turn', async () => {
   const app = await launch()
   try {
@@ -511,6 +573,74 @@ test('@ finds files anywhere in a message', async () => {
     await message.fill('@')
     await expect(page.getByRole('group', { name: 'Mention agent' }).getByRole('button')).toHaveCount(3)
     await expect(list.getByRole('button')).toHaveCount(3)
+  } finally {
+    await app.close()
+  }
+})
+
+test('Enter and Tab wait for the current file search without sending the draft', async () => {
+  const app = await launch()
+  try {
+    const { page, message, sent } = await open(app)
+    const searches = await app.evaluateHandle(({ ipcMain }) => {
+      const pending = new Map<string, (paths: string[]) => void>()
+      ipcMain.removeHandler('project:search')
+      ipcMain.handle('project:search', (_event, _project, query) => new Promise(resolve => pending.set(query, resolve)))
+      return pending
+    })
+    const waiting = (query: string) => expect.poll(() => searches.evaluate((pending, q) => pending.has(q), query)).toBe(true)
+    const finish = (query: string, path: string) =>
+      searches.evaluate((pending, { query, path }) => pending.get(query)!([path]), { query, path })
+    const list = page.getByRole('group', { name: 'Files and folders' })
+    await message.fill('Read @auth')
+    await message.press('Enter')
+    await expect(page.getByText('Searching project files…')).toBeInViewport({ ratio: 1 })
+    await waiting('auth')
+    await finish('auth', 'src/auth.ts')
+    await expect(message).toHaveValue('Read @"src/auth.ts" ')
+
+    await message.fill('Read @docs')
+    await message.press('Tab')
+    await waiting('docs')
+    await message.press('ArrowLeft')
+    await waiting('doc')
+    await finish('docs', 'docs/')
+    await finish('doc', 'docs/guide.md')
+    await expect(list.getByRole('button', { name: 'docs/guide.md' })).toBeVisible()
+    await expect(message).toHaveValue('Read @docs')
+    await message.fill('Read @guide')
+    await message.press('Tab')
+    await expect(message).toBeFocused()
+    await expect(list).toHaveCount(0)
+    await waiting('guide')
+    await finish('guide', 'docs/author guide.md')
+    await expect(message).toHaveValue('Read @"docs/author guide.md" ')
+    expect(await sent()).toEqual([])
+  } finally {
+    await app.close()
+  }
+})
+
+test('an empty or failed file search keeps the text until Escape dismisses it', async () => {
+  const app = await launch()
+  try {
+    const { page, message, sent } = await open(app)
+    await message.fill('Ask @someone')
+    await expect(page.getByText('No matching files or folders.')).toBeVisible()
+    await message.press('Enter')
+    await expect(message).toHaveValue('Ask @someone')
+    await message.press('Tab')
+    await expect(message).not.toBeFocused()
+    await expect(page.getByText('No matching files or folders.')).toHaveCount(0)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('project:search')
+      ipcMain.handle('project:search', () => { throw new Error('Search unavailable') })
+    })
+    await message.fill('Ask @team')
+    await expect(page.getByText('Couldn’t search project files.')).toBeVisible()
+    await message.press('Escape')
+    await message.press('Enter')
+    await expect.poll(sent).toEqual(['Ask @team'])
   } finally {
     await app.close()
   }

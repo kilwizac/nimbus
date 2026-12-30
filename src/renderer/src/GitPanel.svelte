@@ -28,6 +28,7 @@
   let error = $state('')
   let naming = $state(false)
   let name = $state('')
+  let closeButton: HTMLButtonElement
   let status = $derived(repository.status?.state === 'ready' ? repository.status : undefined)
   let locked = $derived(busy ? 'Wait for the agent to finish' : working ? 'Working…' : undefined)
 
@@ -74,13 +75,18 @@
     if (await run('branch', () => api.createBranch(repository.path, name))) naming = false
   }
 
+  export function focus() {
+    closeButton.focus()
+  }
+
   function key(event: KeyboardEvent) {
     // Esc would also stop the agent.
-    if (event.key !== 'Escape') return
+    if (event.key !== 'Escape' || event.isComposing) return
     event.stopPropagation()
-    if (naming) naming = false
-    else if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) event.target.blur()
-    else onclose()
+    if (naming || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) {
+      naming = false
+      focus()
+    } else onclose()
   }
 
   const commits = (count: number) => count + (count === 1 ? ' commit' : ' commits')
@@ -99,7 +105,7 @@
     {/if}
     <button class="icon" aria-label="Refresh" title="Refresh" disabled={repository.asking}
       onclick={() => { void repository.fetch(true); void repository.ask() }}><RefreshCw size={15} class={repository.asking ? 'spin' : ''} /></button>
-    <button class="icon" aria-label="Close Git panel" title="Close" onclick={onclose}><X size={16} /></button>
+    <button class="icon" aria-label="Close Git panel" title="Close" bind:this={closeButton} onclick={onclose}><X size={16} /></button>
   </header>
 
   <div class="body">

@@ -10,6 +10,21 @@
   let ranges: Range[] = []
   let count = $state(0)
   let index = $state(0)
+  const opener = document.activeElement
+
+  function close() {
+    onclose()
+    if (opener instanceof HTMLElement) opener.focus()
+  }
+
+  function key(event: KeyboardEvent) {
+    if (event.isComposing) return
+    if (event.key === 'Escape') close()
+    else if (event.key === 'Enter' && event.target === input) step(event.shiftKey ? -1 : 1)
+    else return
+    event.stopPropagation()
+    event.preventDefault()
+  }
 
   function draw() {
     CSS.highlights.set('find', new Highlight(...ranges))
@@ -65,20 +80,11 @@
 </script>
 
 <div class="find" role="search" aria-label="Find in conversation">
-  <input bind:this={input} bind:value={query} oninput={typed} aria-label="Find in conversation" placeholder="Find in conversation" spellcheck="false"
-    onkeydown={event => {
-      if (event.isComposing) return
-      if (event.key === 'Escape') onclose()
-      else if (event.key === 'Enter') step(event.shiftKey ? -1 : 1)
-      else return
-      // Esc would also stop the agent.
-      event.stopPropagation()
-      event.preventDefault()
-    }} />
+  <input bind:this={input} bind:value={query} oninput={typed} aria-label="Find in conversation" placeholder="Find in conversation" spellcheck="false" onkeydown={key} />
   <span class="count" role="status">{query ? (count ? `${index + 1} of ${count}` : 'No matches') : ''}</span>
-  <button class="icon" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!count} onclick={() => step(-1)}><ChevronUp size={16} /></button>
-  <button class="icon" aria-label="Next match" title="Next match (Enter)" disabled={!count} onclick={() => step(1)}><ChevronDown size={16} /></button>
-  <button class="icon" aria-label="Close find" title="Close (Esc)" onclick={onclose}><X size={16} /></button>
+  <button class="icon" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!count} onkeydown={key} onclick={() => step(-1)}><ChevronUp size={16} /></button>
+  <button class="icon" aria-label="Next match" title="Next match (Enter)" disabled={!count} onkeydown={key} onclick={() => step(1)}><ChevronDown size={16} /></button>
+  <button class="icon" aria-label="Close find" title="Close (Esc)" onkeydown={key} onclick={close}><X size={16} /></button>
 </div>
 
 <style>

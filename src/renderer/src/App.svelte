@@ -107,6 +107,9 @@
   let current = $derived(active ?? draft)
   let project = $derived(active?.project ?? workspace?.projects.find(p => p.path === path))
   let repository = $derived(project && repositoryAt(project.path))
+  let gitPanel = $state<GitPanel>()
+  let gitOpener: Element | null = null
+  let openingGit: typeof repository
   let working = $derived(!!project && threads.some(t => t.project.path === project.path && isRunning(t) && !t.terminal))
   let writer = $derived.by(() => {
     if (!workspace) return
@@ -143,7 +146,7 @@
     ? limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents) : undefined)
   // Worth showing only once there's little room left. The session menu always has the numbers.
   let contextUsed = $derived(active?.usage && active.usage.size > 0 ? Math.round(active.usage.used / active.usage.size * 100) : 0)
-  let matchingStarters = $derived(!active && (query.trim() || !threads.length)
+  let matchingStarters = $derived(!active && !hasContent(draft) && (query.trim() || !threads.length)
     ? starters.filter(s => s.name.toLowerCase().includes(query.trim().toLowerCase())) : [])
   let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
   // Only while there's still a choice to make. Once the message is sent, the thread shows what was used.
@@ -336,6 +339,9 @@
       // Pass the reactive copy, which follows later CLI checks.
       stopLimits = watchLimits(workspace)
       preloadAvailable(path)
+      tick().then(() => {
+        if (document.activeElement === document.body) composer?.focus()
+      })
     }).catch(e => error = errorText(e))
     const stopOpening = api.onOpenSession(id => {
       const thread = threads.find(item => item.id === id)
@@ -449,6 +455,12 @@
     setupAgent = agent
     settingsSection = undefined
     query = ''
+  }
+
+  function fillPrompt(prompt: string) {
+    draft.draft = prompt
+    panel = undefined
+    tick().then(() => composer?.focus())
   }
 
   function toggleSidebar() {
@@ -1123,8 +1135,23 @@
     cleanUpMessage = message
   }
 
+  $effect(() => {
+    if (!gitPanel) return
+    if (openingGit === repository && gitOpener === document.activeElement) gitPanel.focus()
+    openingGit = undefined
+  })
+
   function toggleGit() {
     setPreference('gitPanel', !preferences.gitPanel)
+    if (preferences.gitPanel) {
+      gitOpener = document.activeElement
+      openingGit = repository
+    } else {
+      openingGit = undefined
+      if (gitOpener instanceof HTMLElement && gitOpener.isConnected) gitOpener.focus()
+      else composer?.focus()
+      gitOpener = null
+    }
   }
 
   // Sends something from the Git panel. Whatever is in the message box stays there.
@@ -1596,7 +1623,7 @@
   // Capture before the composer handles Enter or Esc reaches the active agent.
   function threadKey(event: KeyboardEvent) {
     if (!workspace || panel || event.isComposing || event.altKey) return
-    if (event.target instanceof Element && event.target.closest('.xterm')) return
+    if (event.target instanceof Element && event.target.closest('.xterm, dialog')) return
     const { key, ctrlKey, shiftKey } = event
     if (navigation && key === 'Escape') {
       navigation = undefined
@@ -1631,6 +1658,10 @@
     if (!workspace || event.isComposing) return
     if (event.target instanceof Element && event.target.closest('.xterm')) return
     if (panel) return
+    if (openingGit) {
+      if (event.key === 'Escape' && openingGit === repository && !repository.status) return toggleGit()
+      openingGit = undefined
+    }
     // Esc closes an open menu or panel first. It shouldn't also stop the agent.
     if (event.key === 'Escape' && !event.repeat && active?.busy && !usageOpen && !blackboardOpen && !menuOpen) cancelThread(active)
     if (event.key === 'F2' && active) {
@@ -1675,6 +1706,14 @@
 
 <svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
   onfocus={handleFocus} onblur={handleBlur} onbeforeunload={saveBeforeClosing} />
+
+{#snippet shortcuts(items = starters)}
+  {#each items as starter (starter.name)}
+    <button class="shortcut" title={starter.prompt} onclick={() => fillPrompt(starter.prompt)}>
+      <starter.icon size={15} />{starter.name}
+    </button>
+  {/each}
+{/snippet}
 
 {#if loaded}
   {#each threads.filter(t => !t.terminal) as thread (thread.id)}<SaveThread {thread} onerror={reportSave} />{/each}
@@ -1844,6 +1883,7 @@
               onhandoff={active && !active.busy ? () => openHandoff() : undefined}
               oncontinuewith={active ? (agent => switchThreadAgent(agent, 'relay')) : undefined}
               otherAvailableAgents={active ? otherAvailableAgents : undefined}
+              {modifier} shortcuts={panel ? undefined : shortcuts}
               onissue={!active && project ? () => show('Start from an issue') : undefined}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
@@ -1855,7 +1895,7 @@
     </main>
     {#if repository?.status?.state === 'ready' && preferences.gitPanel}
       {#key repository}
-        <GitPanel {repository} busy={working} {writer} issue={active?.issue} isolated={!!project && active?.worktree?.path === project.path}
+        <GitPanel bind:this={gitPanel} {repository} busy={working} {writer} issue={active?.issue} isolated={!!project && active?.worktree?.path === project.path}
           about={active && !active.terminal ? aboutThread(active) : undefined}
           onsend={sendToAgent} oncleaned={cleanedUp} onclose={toggleGit} />
       {/key}
@@ -1882,15 +1922,7 @@
       {#if matchingStarters.length}
         <div class="starters">
           <small>Prompt shortcuts</small>
-          {#each matchingStarters as starter (starter.name)}
-            <button class="item" onclick={() => {
-              draft.draft = starter.prompt
-              panel = undefined
-              tick().then(() => composer?.focus())
-            }}>
-              <starter.icon size={16} />{starter.name}
-            </button>
-          {/each}
+          {@render shortcuts(matchingStarters)}
         </div>
       {/if}
     {:else if panel === 'Settings'}
@@ -2101,11 +2133,11 @@
   small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   p { color: var(--muted); font-size: 13px; line-height: 1.6; }
   .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
-  /* Hover fills extend past the text so icons line up with the dialog title. */
-  .item { width: calc(100% + 20px); min-width: 0; min-height: 40px; margin-inline: -10px; padding: 10px; border-radius: 8px; gap: 10px; }
-  .item:hover { background: var(--hover); }
+  .shortcut { gap: 7px; padding: 7px 10px; border-radius: 8px; color: var(--muted); }
+  .shortcut:hover { color: var(--text); background: var(--hover); }
   .starters { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
   .starters small { display: block; padding: 6px 0; }
+  .starters .shortcut { width: calc(100% + 20px); min-height: 40px; margin-inline: -10px; gap: 10px; color: var(--text); }
   .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
   .actions button:last-child { color: #ffb8b8; }
   @media (max-height: 720px) {

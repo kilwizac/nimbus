@@ -22,6 +22,8 @@
   let parts = $derived(partsOf(file))
   let done = $derived(parts.every(id => accepted.has(id)))
   let chosen = $state<boolean>()
+  let section = $state<HTMLElement>()
+  let toggle = $state<HTMLButtonElement>()
   // A long file is there when it's wanted, without filling the page.
   let open = $derived(chosen ?? (!done && file.added + file.removed <= 500))
   // Files are drawn as they come near the window, so a change to hundreds of them opens right away.
@@ -68,6 +70,14 @@
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) visible = true }, { rootMargin: '600px' })
     observer.observe(node)
     return () => observer.disconnect()
+  }
+
+  export function reveal() {
+    if (!open) chosen = true
+    requestAnimationFrame(() => {
+      toggle?.focus({ preventScroll: true })
+      section?.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+    })
   }
 
   type Colored = { text: string; html: string }[]
@@ -145,9 +155,9 @@
   {/if}
 {/snippet}
 
-<section aria-label={file.path} {@attach watch}>
+<section aria-label={file.path} bind:this={section} {@attach watch}>
   <header>
-    <button type="button" class="name" aria-expanded={open} title={file.path} onclick={() => chosen = !open}>
+    <button type="button" class="name" aria-expanded={open} title={file.path} bind:this={toggle} onclick={() => chosen = !open}>
       <ChevronDown size={14} />
       <span class="path"><span class="folder">{file.path.slice(0, slash)}</span>{file.path.slice(slash)}</span>
       {#if label}<small class="truncate">{label}</small>{/if}

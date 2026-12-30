@@ -27,6 +27,7 @@
   let working = $state(false)
   let rejected = $state<{ id: string; path: string }>()
   let menu = $state<HTMLDivElement>()
+  const diffs: Record<string, DiffFile | undefined> = Object.create(null)
   let requests = 0
 
   let ready = $derived(changes?.state === 'ready' ? changes : undefined)
@@ -36,7 +37,7 @@
   let turns = $derived(ready?.turns ?? [])
   let shown = $derived(turns.find(item => item.id === turn))
   let accepted = $derived(new Set(thread.accepted))
-  let done = $derived(files.filter(file => partsOf(file).every(id => accepted.has(id))).length)
+  let done = $derived(new Set(files.filter(file => partsOf(file).every(id => accepted.has(id)))))
   let locked = $derived(shown?.undone ? 'This turn was undone' : thread.busy ? 'Wait for the agent to finish' : working ? 'Working…' : undefined)
   let review = $derived(thread.codeReview)
   // A reviewer can find something in a file that didn't change, and a change can be gone by the time its comment is sent.
@@ -109,6 +110,11 @@
     thread.accepted = [...new Set([...thread.accepted ?? [], ...files.flatMap(partsOf)])]
   }
 
+  function jump(select: HTMLSelectElement) {
+    diffs[select.value]?.reveal()
+    select.value = ''
+  }
+
   async function reviewWith(agent: AgentId) {
     menu?.hidePopover()
     if (ready && await startReview(thread, agent, ready)) onreviewed(agent)
@@ -135,10 +141,20 @@
     </select>
     {#if files.length}
       <span class="counts">
-        {countFiles(files.length)}
+        {#if files.length > 1}
+          <select class="jump" aria-label="Jump to file" title="Jump to file" value="" onchange={event => jump(event.currentTarget)}
+            onkeydown={event => { if (event.key === 'Escape' && event.currentTarget.matches(':open')) event.stopPropagation() }}>
+            <option value="" disabled hidden>{countFiles(files.length)}</option>
+            {#each files as file (file.path)}
+              <option value={file.path}>{file.path}{done.has(file) ? ' · Accepted' : ''}</option>
+            {/each}
+          </select>
+        {:else}
+          {countFiles(files.length)}
+        {/if}
         {#if added || !removed}<ins>+{added.toLocaleString()}</ins>{/if}
         {#if removed}<del>−{removed.toLocaleString()}</del>{/if}
-        {#if done}<span>· {done === files.length ? 'all' : done} accepted</span>{/if}
+        {#if done.size}<span>· {done.size === files.length ? 'all' : done.size} accepted</span>{/if}
       </span>
     {/if}
     <div class="buttons">
@@ -146,7 +162,7 @@
         <button type="button" class="act" disabled={thread.busy || working} title={thread.busy ? 'Wait for the agent to finish' : undefined}
           onclick={() => run(() => ontoggle(shown.id))}>{shown.undone ? 'Redo turn' : 'Undo turn'}</button>
       {/if}
-      {#if files.length && done < files.length}
+      {#if done.size < files.length}
         <button type="button" class="act" disabled={!!locked} title={locked} onclick={acceptAll}>Accept all</button>
       {/if}
       {#if files.length && reviewers.length}
@@ -216,7 +232,7 @@
     {/if}
     {#if ready}
       {#each files as file (file.path)}
-        <DiffFile {file} {thread} from={ready.from} to={ready.to} split={preferences.splitDiff} {locked} onreject={hunk => reject(file.path, hunk)} />
+        <DiffFile bind:this={diffs[file.path]} {file} {thread} from={ready.from} to={ready.to} split={preferences.splitDiff} {locked} onreject={hunk => reject(file.path, hunk)} />
       {/each}
       {#if files.length || ready.skipped.length}
         <div class="about">
@@ -232,7 +248,7 @@
 
 <style>
   .changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .toolbar { flex: none; display: flex; align-items: center; gap: 12px; padding: 0 18px 10px; }
+  .toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 0 18px 10px; }
   .isolated .toolbar { padding-top: 10px; }
   .status { flex: none; display: grid; gap: 8px; max-height: 35%; overflow-y: auto; padding: 0 18px 10px; }
   select {
@@ -246,11 +262,24 @@
     border-radius: 7px;
     text-overflow: ellipsis;
   }
-  .counts { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .toolbar > select { flex: 1 1 110px; }
+  .counts { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .jump, .jump::picker(select) { appearance: base-select; }
+  .jump { field-sizing: content; align-items: center; padding: 0 4px; gap: 4px; font: inherit; background: none; border-color: transparent; }
+  .jump:hover, .jump:open { color: var(--text); background: var(--hover); }
+  .jump::picker(select) {
+    position-area: bottom span-right;
+    max-width: min(520px, 100% - 16px);
+    max-height: min(320px, 100% - 16px);
+    overscroll-behavior: contain;
+  }
+  .jump option::checkmark { display: none; }
+  .jump option:not([hidden]) { min-height: 28px; padding: 4px 8px; border-radius: 6px; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+  .jump option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   ins, del { text-decoration: none; }
   ins { color: #7fd1a5; }
   del { color: #f08d95; }
-  .buttons { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+  .buttons { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 2px; margin-left: auto; }
   .act { flex: none; height: 28px; padding: 0 9px; border-radius: 7px; font-size: 13px; color: var(--muted); white-space: nowrap; }
   .act:hover:enabled { color: var(--text); background: #ffffff0f; }
   .act:disabled, .icon:disabled { opacity: .45; cursor: default; }
@@ -260,6 +289,8 @@
     inset: auto;
     position-anchor: --review-menu;
     position-area: bottom span-left;
+  }
+  .menu, .jump::picker(select) {
     min-width: 190px;
     margin: 6px 0;
     padding: 4px;
@@ -271,10 +302,11 @@
     box-shadow: 0 8px 24px #0005;
   }
   .menu button { width: 100%; min-height: 32px; gap: 10px; padding: 4px 8px; border-radius: 6px; }
-  .menu button:hover { background: #ffffff14; }
+  .menu button:hover, .jump option:hover { background: #ffffff14; }
   .menu small { margin-left: auto; font-size: 12px; color: var(--muted); }
   .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 0 18px 16px; scrollbar-gutter: stable; }
   .list > :global(*) { flex: none; }
+  .list:focus-within > :global(:not(:focus-within)) { overflow-anchor: none; }
   p { font-size: 13px; line-height: 1.5; }
   .problem { color: #ffacac; overflow-wrap: anywhere; user-select: text; }
   .strip { color: var(--muted); overflow-wrap: anywhere; }
