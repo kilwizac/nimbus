@@ -60,6 +60,8 @@ Run `pnpm dev` while editing the renderer. Restart it after changing the main pr
 - Cover changed behavior in `tests/desktop.spec.ts`. The tests use temporary profiles. Extend `tests/agent.mjs` to simulate agent responses without credentials or network calls.
 - For interface changes, check the minimum window size of 780 × 600, keyboard navigation and long prompts.
 
+CI runs `pnpm test` on Windows and on a Mac. Pushes and pull requests from branches in this repository run their Mac tests on a self-hosted Mac mini, labeled `nimbus-macos`. Pull requests from forks use GitHub's own machines and wait for a maintainer to approve each run. Before approving one, check that it doesn't change `.github/`, because an edited workflow could run on the Mac mini.
+
 In the pull request, describe the problem and the user-visible change. List the tests and platforms you tried. Include a redacted screenshot when it helps explain a visual change.
 
 ## Publish a release
