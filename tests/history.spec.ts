@@ -327,6 +327,52 @@ test('editing a message makes the agent forget what came after it, even after a 
   }
 })
 
+test('past session search keeps keyboard selection visible across pages and opens the filtered session', async ({}, info) => {
+  const fixture = setup(info)
+  for (let i = 0; i < 62; i++) {
+    const id = 'past-' + i
+    writeFileSync(join(fixture.store, id + '.json'), JSON.stringify({
+      id, cwd: fixture.cwd, title: 'Session ' + i, updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 62 - i)).toISOString(),
+      turns: [{ prompt: 'Question ' + i, reply: 'Answer ' + i }]
+    }))
+  }
+  try {
+    const { app, page } = await fixture.open()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await openProject(app, page, fixture.cwd)
+    await page.keyboard.press('Control+k')
+    await page.getByRole('button', { name: 'Open a past session…' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Past sessions' })
+    const search = dialog.getByRole('searchbox')
+    const selected = dialog.locator('.highlighted')
+    await expect(search).toBeFocused()
+    await expect(dialog.getByText('Show more (2)')).toBeVisible()
+    await search.press('ArrowUp')
+    await expect(selected).toContainText('Session 59')
+    await expect(selected).toBeInViewport({ ratio: 1 })
+    await expect(search).toBeInViewport({ ratio: 1 })
+    await search.press('ArrowDown')
+    await expect(selected).toContainText('Session 60')
+    await expect(selected).toBeInViewport({ ratio: 1 })
+    await search.fill('unmatched')
+    await search.press('Enter')
+    await expect(dialog).toContainText('No matching sessions.')
+    await search.fill('session 6')
+    await expect(selected).toContainText('Session 6')
+    await search.press('ArrowDown')
+    await expect(selected).toContainText('Session 60')
+    await expect(search).toHaveAttribute('aria-activedescendant', (await selected.getAttribute('id'))!)
+    await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    await search.press('Shift+Enter')
+    await expect(search).toBeFocused()
+    await search.press('Enter')
+    await expect(log(page)).toContainText('Answer 60')
+    expect(fixture.calls().filter(call => call.startsWith('load past-'))).toEqual(['load past-60'])
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('past sessions open with their history, once, and ask before trusting a new folder', async ({}, info) => {
   const fixture = setup(info)
   const past = (id: string, cwd: string, prompts: string[], title = '') => writeFileSync(join(fixture.store, id + '.json'), JSON.stringify({
