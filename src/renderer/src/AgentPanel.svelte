@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { ArrowUpRight, Check, ChevronDown, CircleAlert, LoaderCircle, RefreshCw, Terminal } from '@lucide/svelte'
+  import { ArrowUpRight, Check, ChevronDown, CircleAlert, Copy, LoaderCircle, RefreshCw, Terminal } from '@lucide/svelte'
   import {
     agents, agentIds, agentInstalled, chatAvailable, type AccountAction, type AccountState,
     type AgentId, type AgentSetup, type LauncherInfo
@@ -25,6 +25,22 @@
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
   let error = $state('')
+  let copyResult = $state<{ id: AgentId; success: boolean }>()
+
+  async function copyCommand(id: AgentId) {
+    try {
+      await window.nimbus.copyText(agents[id].command)
+      copyResult = { id, success: true }
+    } catch {
+      copyResult = { id, success: false }
+    }
+  }
+
+  $effect(() => {
+    if (!copyResult) return
+    const timer = setTimeout(() => copyResult = undefined, 2500)
+    return () => clearTimeout(timer)
+  })
 
   $effect(() => {
     if (manualChecking === 'cancelling' && !checkingClis && !inFlightCheck) manualChecking = undefined
@@ -122,7 +138,7 @@
 
 <div class="heading">
   <h3>Agents</h3>
-  <button class="check" disabled={manualChecking === 'cancelling' || agentIds.some(id => pending[id])}
+  <button class="ui-button" disabled={manualChecking === 'cancelling' || agentIds.some(id => pending[id])}
     onclick={isChecking ? cancelCheck : checkClis}
     title={isChecking ? 'Cancel CLI checks' : 'Refresh installations and check CLI compatibility without signing in'}>
     {#if checkBusy}
@@ -147,7 +163,7 @@
         <AgentIcon agent={id} size={22} />
         <span class="name">
           <strong>{agent.name}</strong>
-          <small class={['truncate', { checking: isChecking }]} aria-live="polite" aria-busy={isChecking}
+          <small class="truncate" aria-live="polite" aria-busy={isChecking}
             title={validation?.minimum ? 'Minimum version for chat is ' + validation.minimum : undefined}>
             {#if launcher.source === 'installed'}
               Installed CLI
@@ -159,18 +175,22 @@
         </span>
         <span class="status" aria-live="polite">
           {#if pending[id]}
-            <small>
+            <span class="ui-badge" data-tone="accent">
               <LoaderCircle class="spin" size={14} />
               {pending[id] === 'login' ? 'Finish in browser' : pending[id] === 'check' ? 'Checking account…' : 'Cancelling…'}
-            </small>
+            </span>
+          {:else if checkBusy}
+            <span class="checking">{isChecking ? 'Checking CLI…' : 'Cancelling…'}</span>
           {:else}
-            {#if issue}<small class="warning"><CircleAlert size={14} />{issue.label}</small>{/if}
+            {#if issue}<span class="ui-badge" data-tone="warning"><CircleAlert size={14} />{issue.label}</span>{/if}
             {#if state}
-              <small class={{ warning: !connected }}>
-                {#if connected}<Check class="verified" size={15} />{:else}<CircleAlert size={14} />{/if}{labels[state]}
-              </small>
+              <span class="ui-badge" data-tone={connected ? 'success' : state === 'failed' ? 'danger' : 'warning'}>
+                {#if connected}<Check size={14} />{:else}<CircleAlert size={14} />{/if}{labels[state]}
+              </span>
             {:else if validation && !issue}
-              <small><Check class="verified" size={15} />CLI ready</small>
+              <span class="ui-badge" data-tone="success"><Check size={14} />CLI ready</span>
+            {:else if !issue}
+              <small>Not checked</small>
             {/if}
           {/if}
         </span>
@@ -186,14 +206,26 @@
           {:else}
             <p>Use your local Codex login. API keys incur separate charges.</p>
           {/if}
-          <code class="command">{agent.command}</code>
+          <div class="command">
+            <Terminal size={15} />
+            <code>{agent.command}</code>
+            <span role="status">
+              {#if copyResult?.id === id}
+                {#if copyResult.success}<span class="success">Copied</span>{:else}<span class="warning">Copy failed</span>{/if}
+              {/if}
+            </span>
+            <button class="icon" aria-label="Copy {agent.name} sign-in command" title="Copy sign-in command"
+              onclick={() => copyCommand(id)}>
+              {#if copyResult?.id === id && copyResult.success}<Check size={16} />{:else}<Copy size={16} />{/if}
+            </button>
+          </div>
           <div class="controls">
             {#if pending[id]}
-              <button disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
+              <button class="ui-button" disabled={pending[id] === 'cancelling'} onclick={() => cancel(id)}>Cancel</button>
             {:else if chatAvailable(launcher)}
-              <button disabled={checkBusy} onclick={() => account(id, 'check')}>Check account</button>
+              <button class="ui-button" disabled={checkBusy} onclick={() => account(id, 'check')}>Check account</button>
               {#if !connected}
-                <button disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : id === 'claude' ? 'Claude' : 'Google'}</button>
+                <button class="ui-button primary" disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : id === 'claude' ? 'Claude' : 'Google'}</button>
               {/if}
             {/if}
             <button class="guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>
@@ -207,10 +239,10 @@
             <div class="terminal">
               {#if onterminal}
                 <p>Open the interactive Claude Code terminal. Check billing or limits with <code>/status</code> or <code>/usage</code>.</p>
-                <button onclick={onterminal}><Terminal size={14} />Open terminal</button>
+                <button class="ui-button" onclick={onterminal}><Terminal size={14} />Open terminal</button>
               {:else}
                 <p>Install Claude Code on PATH to also open an interactive terminal.</p>
-                <button onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
+                <button class="ui-button" onclick={() => guide('claude-terminal')}>Install guide <ArrowUpRight size={14} /></button>
               {/if}
             </div>
           {/if}
@@ -221,41 +253,39 @@
 </div>
 
 <style>
-  .heading, .controls, .status, .status small, .terminal { display: flex; align-items: center; gap: 8px; }
+  .heading, .controls, .command, .terminal { display: flex; align-items: center; gap: var(--space-2); }
   .heading { align-items: flex-start; justify-content: space-between; }
-  .summary { width: 100%; min-height: 60px; padding: 10px 14px; gap: 14px; text-align: left; }
+  .summary { width: 100%; min-height: 64px; padding: var(--space-3) var(--space-4); gap: var(--space-3); text-align: left; }
   .summary:hover { background: var(--hover); }
-  .summary:focus-visible { border-radius: 12px; }
-  .summary > :global(svg) { color: var(--muted); transition: rotate 120ms; }
-  [aria-expanded="true"] > :global(svg) { rotate: 180deg; }
-  strong { font-weight: 550; }
-  small, p { color: var(--muted); font-size: 13px; line-height: 1.5; }
-  /* The account status has its own column, so a row keeps its height when it appears. */
+  .summary:focus-visible { border-radius: var(--radius-md); }
+  .summary > :global(svg) { color: var(--muted); transition: rotate var(--fast) var(--ease-out); }
+  [aria-expanded="true"] > :global(svg) { rotate: 180deg; color: var(--accent); }
+  strong { font-weight: 600; }
+  small, p { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
   .name { display: grid; flex: 1; min-width: 0; }
-  .name small { transition: opacity 120ms; }
-  .name .checking { opacity: .5; }
-  .status { flex: none; gap: 14px; }
-  .status small { gap: 6px; }
-  .status :global(svg.verified) { color: #95d5b9; }
-  .details { padding: 0 14px 16px 50px; }
-  code { font-size: 12px; user-select: text; }
-  .command { display: block; width: fit-content; margin-top: 10px; padding: 5px 10px; background: #16181c; border-radius: 7px; }
-  .controls { margin-top: 12px; flex-wrap: wrap; }
-  .terminal { margin-top: 14px; padding-top: 14px; gap: 16px; border-top: 1px solid #30333a; }
+  .status { display: grid; justify-items: end; gap: var(--space-1); font-size: var(--text-sm); }
+  .checking { color: var(--accent); }
+  .details { padding: 0 var(--space-4) var(--space-4) 50px; }
+  code { font-size: var(--text-sm); user-select: text; color: var(--text); overflow-wrap: anywhere; }
+  .command {
+    margin-top: var(--space-3);
+    padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+    color: var(--muted);
+    background: var(--panel);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+  }
+  .command [role="status"] { margin-left: auto; }
+  .success { color: var(--success); }
+  .controls { margin-top: var(--space-3); flex-wrap: wrap; }
+  .terminal { margin-top: var(--space-4); padding-top: var(--space-4); gap: var(--space-4); border-top: 1px solid var(--edge); }
   .terminal p { flex: 1; }
-  .terminal button { flex: none; gap: 6px; }
-  button:not(.summary) { font-size: 13px; border-radius: 8px; padding: 6px 11px; }
-  button:not(.summary):hover:enabled { background: #ffffff0f; }
-  button:disabled { cursor: default; opacity: .6; }
-  .controls button:not(.guide), .terminal button { background: #2c3037; border: 1px solid #3d4149; }
-  .controls button:not(.guide):hover:enabled, .terminal button:hover:enabled { background: #32363e; border-color: #4a4f59; }
-  .check, .guide { color: var(--accent); gap: 6px; }
-  .check { margin-right: 4px; }
-  .guide { margin: 0 -11px 0 auto; gap: 3px; }
-  .status .warning, .warning, [role="alert"] { color: #ffc097; }
-  p.warning { margin-bottom: 6px; }
-  [role="alert"] { margin-top: 8px; }
-  .error { margin: 0 0 12px; }
+  .guide { margin-left: auto; gap: var(--space-1); min-height: 32px; color: var(--accent); font-size: var(--text-sm); }
+  .guide:hover { text-decoration: underline; }
+  .warning { color: var(--warning); }
+  p.warning { margin-bottom: var(--space-2); }
+  [role="alert"] { margin-top: var(--space-2); color: var(--danger); }
+  .error { margin: 0 0 var(--space-3); }
   @media (max-height: 720px) {
     .summary { padding-block: 7px; min-height: 52px; }
   }

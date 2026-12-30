@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, ListFilter, Sparkles } from '@lucide/svelte'
+  import { ArrowUp, Check, ChevronDown, GitCommitHorizontal, ListFilter, LoaderCircle, Sparkles } from '@lucide/svelte'
   import type { AgentId, GitFile, GitStatus, Wording } from '../../shared/bridge'
   import { diffLines } from './attachments'
   import Dialog from './Dialog.svelte'
@@ -34,7 +34,7 @@
   let commitCount = $derived(staged.length || files.length)
   let fileCount = $derived(`${commitCount} ${commitCount === 1 ? 'file' : 'files'}`)
   let hidden = $derived(commitCount - (staged.length ? visible.filter(file => file.staged).length : visible.length))
-  let scopeId = $derived(files.length && (filter || matching.length > shown) ? 'commit-scope' : undefined)
+  let scopeId = $derived(files.length && (staged.length || filter || matching.length > shown) ? 'commit-scope' : undefined)
   let conflicts = $derived(files.some(file => file.unstaged === 'conflicted'))
   let drafting = $derived(repository.drafting?.kind === 'commit')
   let label = $derived(staged.length ? `Commit ${fileCount}` : 'Commit all')
@@ -108,7 +108,7 @@
       {#each visible as file (file.path)}
         {const kind = $derived(file.unstaged === 'conflicted' ? 'conflicted' : file.staged ?? file.unstaged!)}
         {const slash = $derived(file.path.lastIndexOf('/') + 1)}
-        <li>
+        <li class={{ staged: !!file.staged }}>
           <input type="checkbox" aria-label={'Stage ' + file.path} checked={!file.unstaged} indeterminate={!!file.staged && !!file.unstaged} disabled={!!locked}
             onclick={event => toggle(event, [file], !!file.unstaged)} />
           <button class="name" title={file.oldPath ? file.oldPath + ' → ' + file.path : file.path} onclick={() => show(file)}>
@@ -119,16 +119,19 @@
       {/each}
     </ul>
     {#if matching.length > shown}
-      <button class="more" onclick={showMore}>Show more ({matching.length - shown})</button>
+      <button class="more" onclick={showMore}><ChevronDown size={15} />Show more ({matching.length - shown})</button>
     {/if}
   {:else if files.length}
-    <p class="hint">No matching files.</p>
+    <p class="ui-empty">No matching files.</p>
   {:else}
-    <p class="none">Nothing to commit.</p>
+    <p class="none clean"><Check size={15} />Nothing to commit.</p>
   {/if}
   {#if conflicts}<p class="hint">Resolve the conflicts, then check those files to mark them as done.</p>{/if}
   {#if scopeId}
-    <p class="hint" id={scopeId}>Next commit: {staged.length ? 'staged' : 'all'} changes in {fileCount}{hidden ? ` (${hidden} hidden)` : ''}.</p>
+    <p class="scope" id={scopeId}>
+      <GitCommitHorizontal size={16} />
+      <span>Next commit: <strong>{staged.length ? 'staged' : 'all'} changes in {fileCount}</strong>{#if hidden}<span class="hidden">{` (${hidden} hidden)`}</span>{/if}.</span>
+    </p>
   {/if}
   {#if files.length || status.operation === 'merge'}
     <textarea aria-label="Commit message" aria-describedby={scopeId} placeholder="What changed, and why?" maxlength="100000" bind:value={repository.message} readonly={drafting}
@@ -140,14 +143,16 @@
       }}></textarea>
     <div class="actions">
       {#if drafting}
-        <button class="act plain" onclick={onstop}><Sparkles size={13} />Writing… Stop</button>
+        <button class="ui-button plain" aria-label="Writing… Stop" title="Stop writing" onclick={onstop}><LoaderCircle class="spin" size={14} />Stop</button>
       {:else if writer}
-        <button class="act plain" disabled={!!repository.drafting} title={`${agents[writer].name} reads the changes and suggests a message`} onclick={draft}><Sparkles size={13} />Draft</button>
+        <button class="ui-button plain" disabled={!!repository.drafting} title={`${agents[writer].name} reads the changes and suggests a message`} onclick={draft}><Sparkles size={13} />Draft</button>
       {/if}
-      <button class="act end" disabled={!canCommit} aria-describedby={scopeId} title={locked} onclick={() => commit()}>{working === 'commit' ? 'Committing…' : label}</button>
-      {#if status.remote && status.branch}
-        <button class="act primary" disabled={!canCommit} aria-describedby={scopeId} title={locked ?? `Commit, then push to ${status.remote}/${status.target}`} onclick={() => commit(true)}><ArrowUp size={13} />Commit and push</button>
-      {/if}
+      <div class="end">
+        <button class="ui-button" disabled={!canCommit} aria-describedby={scopeId} title={locked} onclick={() => commit()}>{working === 'commit' ? 'Committing…' : label}</button>
+        {#if status.remote && status.branch}
+          <button class="ui-button primary" disabled={!canCommit} aria-describedby={scopeId} title={locked ?? `Commit, then push to ${status.remote}/${status.target}`} onclick={() => commit(true)}><ArrowUp size={13} />Commit and push</button>
+        {/if}
+      </div>
     </div>
   {/if}
 </section>
@@ -165,26 +170,32 @@
 
 <style>
   .heading { display: flex; justify-content: space-between; gap: 10px; }
-  h3 { gap: 10px; white-space: nowrap; }
-  input[type="search"] { width: 164px; min-width: 0; height: 26px; }
-  input::placeholder { color: var(--muted); }
-  .more { padding: 4px 0; margin-bottom: 6px; font-weight: 500; color: var(--accent); }
+  h3 { gap: 10px; white-space: nowrap; min-height: 30px; }
+  input[type="search"] { width: 164px; min-width: 0; height: 30px; }
+  .more { gap: var(--space-1); padding: var(--space-1) 0; margin-bottom: var(--space-2); font-weight: 500; color: var(--accent); }
   .more:hover { text-decoration: underline; }
-  ul { max-height: 260px; margin: 0 0 10px; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; }
-  li { display: flex; align-items: center; gap: 10px; min-height: 26px; padding-right: 6px; }
-  .name { flex: 1; min-width: 0; gap: 8px; height: 26px; text-align: left; }
+  ul { max-height: 256px; margin: 0 0 var(--space-2) -6px; padding: 0; overflow-y: auto; list-style: none; }
+  li { display: flex; align-items: center; gap: 10px; min-height: 32px; padding-inline: 6px; border-radius: var(--radius-sm); }
+  li:hover { background: var(--hover); }
+  li.staged { background: var(--selected); }
+  .name { flex: 1; min-width: 0; gap: var(--space-2); height: 30px; text-align: left; }
   .name:hover .file { text-decoration: underline; }
-  .file { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .folder { flex: 1 1e6 0; min-width: 0; font-size: 12px; color: var(--muted); }
-  .kind { flex: none; width: 12px; font-size: 12px; font-weight: 550; text-align: center; }
-  .added { color: #7fd1a5; }
-  .modified, .renamed { color: #f6c676; }
-  .deleted, .conflicted { color: #f08d95; }
+  .file { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+  .folder { flex: 1 1 0; min-width: 0; color: var(--muted); }
+  .kind { flex: none; width: 16px; font-weight: 600; text-align: center; }
+  .added, .clean :global(svg) { color: var(--success); }
+  .modified, .renamed, .hidden { color: var(--warning); }
+  .deleted, .conflicted { color: var(--danger); }
   .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .none { color: var(--muted); }
-  pre { margin: 0; padding: 10px 14px; font: 12px/1.6 'Cascadia Code', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; color: #d9dce3; background: #111318; border-radius: 8px; user-select: text; }
+  .clean, .scope { display: flex; align-items: center; gap: var(--space-2); }
+  .scope { margin-bottom: var(--space-3); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .scope :global(svg) { color: var(--accent); }
+  .end { display: flex; gap: 6px; }
+  strong { font-weight: 500; color: var(--text); }
+  pre { margin: 0; padding: 10px 14px; font: var(--text-sm)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; color: var(--text); background: var(--canvas); border-radius: var(--radius-md); user-select: text; }
   pre span { display: block; margin-inline: -14px; padding-inline: 14px; }
-  pre .header { color: #7d838d; }
-  pre .added { background: #21403380; color: #a0edc0; }
-  pre .removed { background: #49293280; color: #ffb4ba; }
+  pre .header { color: var(--muted); }
+  pre .added { background: var(--diff-add); }
+  pre .removed { background: var(--diff-remove); color: var(--danger); }
 </style>

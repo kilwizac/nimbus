@@ -251,6 +251,7 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
       await expect(region('Codex')).toContainText('Couldn’t refresh.')
       await expect(region('Codex')).toContainText('As of')
       await expect(region('Codex').getByRole('meter')).toContainText('64%')
+      await expect(panel).toContainText('Showing last known limits')
       await set({ fail: false, codex: 0 })
       await region('Codex').getByRole('button', { name: 'Try again' }).click()
       await expect(region('Codex').getByRole('meter')).toContainText('0%')
@@ -271,6 +272,63 @@ for (const [width, height] of [[1320, 860], [780, 600]]) {
     }
   })
 }
+
+test('reset times show the local date on hover and keyboard focus without rereading plans', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    const resetsAt = Date.now() + 75 * 60_000 - 1000
+    await app.evaluate(({ ipcMain }, resetsAt) => {
+      const calls: string[] = []
+      Object.assign(globalThis, { calls })
+      const missing = { source: null, reason: 'missing-cli' }
+      const installed = { source: 'installed' }
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [], platform: process.platform, claudeTerminal: true,
+        launchers: { codex: installed, claude: installed, antigravity: missing }
+      }))
+      ipcMain.removeHandler('agent:limits')
+      ipcMain.handle('agent:limits', (_, agent: AgentId): Limits => {
+        calls.push(agent)
+        return { state: 'ready', pools: [{ models: [], windows: [
+          { label: '5-hour', left: 20, resetsAt }, { label: 'Daily', left: 21 },
+          { label: 'Weekly', left: 0 }, { label: 'Monthly', left: 1, resetsAt: Date.now() - 60_000 }
+        ] }] }
+      })
+    }, resetsAt)
+    await page.reload()
+    const usage = page.getByRole('button', { name: 'Usage', exact: true })
+    await usage.press('Enter')
+    const panel = page.getByRole('dialog', { name: 'Usage' })
+    const reset = panel.getByRole('button', { name: '5-hour resets in 1h 15m' })
+    const tooltip = panel.getByRole('tooltip')
+    const local = await page.evaluate(time => new Date(time).toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+    }), resetsAt)
+    await expect(panel.getByRole('button', { name: /resets in/ })).toHaveCount(1)
+    await expect(panel.getByRole('meter', { name: 'Monthly' })).toHaveAttribute('aria-valuetext', 'No reading')
+    await expect(panel.locator('.low')).toHaveCount(2)
+    await expect(panel.locator('.reached')).toContainText('0%')
+    await page.keyboard.press('Tab')
+    await expect(reset).toBeFocused()
+    await expect(tooltip).toHaveText(local)
+    await expect(reset).toHaveAccessibleDescription(local)
+    await page.keyboard.press('Tab')
+    await expect(tooltip).toBeHidden()
+    await reset.hover()
+    await expect(tooltip).toHaveText(local)
+    await expect(tooltip).toBeInViewport({ ratio: 1 })
+    const right = await reset.evaluate(node => node.getBoundingClientRect().right)
+    expect(await tooltip.evaluate(node => node.getBoundingClientRect().right)).toBeCloseTo(right, 0)
+    await panel.getByRole('heading', { name: 'Usage' }).hover()
+    await expect(tooltip).toBeHidden()
+    await expect(panel).toBeVisible()
+    expect(await app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)).toEqual(['codex'])
+  } finally {
+    await app.close()
+  }
+})
 
 test('Claude limits stay unread until they are turned on in settings', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })

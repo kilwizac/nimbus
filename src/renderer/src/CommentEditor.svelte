@@ -39,13 +39,14 @@
 <div class="note">
   <textarea aria-label={label} maxlength="5000" rows="2" {placeholder} bind:value onkeydown={key} {@attach focus}></textarea>
   <div class="actions">
-    <button type="button" onclick={oncancel}>Cancel</button>
-    <button type="button" class="primary" disabled={!value.trim()} onclick={save}>{action}</button>
+    <button type="button" class="cancel" onclick={oncancel}>Cancel</button>
+    <button type="button" class="ui-button primary" disabled={!value.trim()} onclick={save}>{action}</button>
   </div>
 </div>
 
 <style>
-  .note { max-width: 640px; margin: 6px 12px 8px; padding: 9px 12px 7px; background: #1f222a; border: 1px solid var(--accent); border-radius: 10px; }
+  .note { max-width: 640px; margin: 8px 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); }
+  .note:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px var(--accent-soft); }
   textarea {
     display: block;
     width: 100%;
@@ -53,17 +54,15 @@
     max-height: 30dvh;
     field-sizing: content;
     padding: 0;
-    font: 13px/1.5 'Geist Variable', 'Segoe UI', system-ui, sans-serif;
+    font: var(--text-body)/1.5 var(--font-ui);
     color: inherit;
     background: none;
     border: 0;
     outline: none;
     resize: none;
   }
-  .actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 4px; }
-  button { height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted); }
-  button:hover { color: var(--text); background: #ffffff12; }
-  .primary { color: #162138; background: #b7caff; font-weight: 500; }
-  .primary:hover:enabled { color: #162138; background: #cbd9ff; }
-  .primary:disabled { opacity: .45; cursor: default; }
+  textarea::placeholder { color: var(--muted); }
+  .actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+  .cancel { padding: 0 9px; border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--muted); }
+  .cancel:hover { color: var(--text); background: var(--hover); }
 </style>

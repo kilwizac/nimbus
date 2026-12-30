@@ -263,6 +263,85 @@ test('closing a thread warns before its worktree takes unmerged commits with it'
   }
 })
 
+test('copying a long branch name by keyboard leaves partial staging and the commit draft intact', async ({}, info) => {
+  const fixture = setup(info, [])
+  try {
+    const branch = 'feature/handle-cache-expiry-across-the-entire-workspace'
+    fixture.git('switch', '-qc', branch)
+    writeFileSync(join(fixture.cwd, 'a.ts'), 'export const one = 1.0\n')
+    fixture.git('add', 'a.ts')
+    writeFileSync(join(fixture.cwd, 'a.ts'), 'export const one = 1.00\n')
+    const index = fixture.git('diff', '--cached')
+    const page = await fixture.open()
+    await fixture.app().evaluate(({ ipcMain, BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', (_event, text: string) => {
+        if ('copied' in globalThis) throw new Error('Clipboard unavailable')
+        Object.assign(globalThis, { copied: text })
+      })
+    })
+    await page.keyboard.press('Control+Shift+G')
+    const message = panel(page).getByRole('textbox', { name: 'Commit message' })
+    await message.fill('Keep this draft')
+    const copy = panel(page).getByRole('button', { name: 'Copy branch name' })
+    await copy.press('Enter')
+    await expect(panel(page).getByRole('status').filter({ hasText: 'Branch name copied' })).toBeVisible()
+    expect(await fixture.app().evaluate(() => (globalThis as unknown as { copied: string }).copied)).toBe(branch)
+    await expect(copy).toBeFocused()
+    await copy.press('Space')
+    await expect(panel(page).getByRole('status').filter({ hasText: 'Couldn’t copy branch name' })).toBeVisible()
+    await expect(message).toHaveValue('Keep this draft')
+    await expect(panel(page).getByRole('checkbox', { name: 'Stage a.ts' })).toBeChecked({ indeterminate: true })
+    expect(fixture.git('diff', '--cached')).toBe(index)
+  } finally {
+    await fixture.end()
+  }
+})
+
+test('revealing long lists of checks and open threads preserves unsent replies', async ({}, info) => {
+  const fixture = setup(info, [], {
+    checks: checks(...Array.from({ length: 6 }, (_, i) => check(`Suite ${i}`, 'FAILURE', i + 1)),
+      { ...check('Package', '', 7), status: 'IN_PROGRESS' }),
+    threads: Array.from({ length: 4 }, (_, i) => ({ ...thread, id: `T${i}`, line: i + 1, isResolved: i === 3 }))
+  })
+  try {
+    fixture.git('switch', '-qc', 'feature')
+    fixture.git('commit', '-qm', 'Test change', '--allow-empty')
+    const page = await fixture.open()
+    await page.keyboard.press('Control+Shift+G')
+    const pull = section(page, 'Pull request')
+    await pull.getByRole('button', { name: 'Create pull request' }).click()
+    await pull.getByRole('button', { name: 'Push and open' }).click()
+    await expect(pull).toContainText('#7 into main')
+    const runs = section(page, 'Checks')
+    await expect(runs).toContainText('6 failed')
+    await expect(runs).toContainText('1 running')
+    const last = runs.getByRole('button', { name: 'Send CI / Suite 5 to agent' })
+    await expect(last).toBeHidden()
+    await runs.getByRole('button', { name: 'Show all 7 checks' }).press('Enter')
+    await expect(last).toBeVisible()
+    await runs.getByRole('button', { name: 'Show fewer checks' }).press('Space')
+    await expect(last).toBeHidden()
+    const review = section(page, 'Review')
+    await expect(review).toContainText('1 resolved')
+    const third = review.getByRole('group', { name: 'Comment on a.ts:3' })
+    await expect(third).toBeHidden()
+    const show = review.getByRole('button', { name: 'Show all 3 open threads' })
+    await show.press('Enter')
+    await third.getByRole('button', { name: 'Reply' }).click()
+    const reply = third.getByRole('textbox')
+    await reply.fill('Not ready yet')
+    await review.getByRole('button', { name: 'Show fewer open threads' }).press('Space')
+    await expect(reply).toBeHidden()
+    await show.press('Enter')
+    await expect(reply).toHaveValue('Not ready yet')
+    expect(fixture.calls().map(call => call.name)).toEqual(['create'])
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('large Git changes can be browsed and filtered without narrowing the commit', async ({}, info) => {
   const fixture = setup(info, [])
   try {

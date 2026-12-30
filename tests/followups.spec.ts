@@ -339,6 +339,48 @@ test('follow-ups wait their turn, pause when stopped and can join a running turn
   }
 })
 
+test('previewing queued text and attachments leaves the draft, turn and delivery order alone', async () => {
+  const app = await launch()
+  try {
+    const { page, message, calls, sent, finish } = await open(app)
+    await message.fill('first')
+    await message.press('Enter')
+    await expect.poll(sent).toEqual(['first'])
+    const text = 'Compare the results.\n' + 'Check both sides. '.repeat(80) + '\nLast instruction.'
+    await message.fill(text + ' /diff')
+    await message.press('Enter')
+    await expect(page.getByRole('button', { name: 'Preview Uncommitted changes' })).toBeVisible()
+    await message.press('Enter')
+    await message.fill('third')
+    await message.press('Enter')
+    await message.fill('unfinished')
+
+    const inspect = page.getByRole('button', { name: 'Preview queued message 1' })
+    await inspect.press('Enter')
+    const preview = page.getByRole('dialog', { name: 'Queued message' })
+    await expect(preview.locator('p')).toHaveText(text)
+    await expect(preview.getByRole('listitem')).toHaveText('Uncommitted changes')
+    await page.keyboard.press('Escape')
+    await expect(inspect).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+    await expect(message).toHaveValue('unfinished')
+    expect(await sent()).toEqual(['first'])
+    expect((await calls()).steers).toEqual([])
+
+    await inspect.press('Space')
+    await expect(preview).toBeVisible()
+    await finish()
+    await expect(preview).toHaveCount(0)
+    await expect.poll(sent).toEqual(['first', text])
+    expect((await calls()).prompts[1].attachments).toMatchObject([{ kind: 'diff' }])
+    await finish()
+    await expect.poll(sent).toEqual(['first', text, 'third'])
+    await expect(message).toHaveValue('unfinished')
+  } finally {
+    await app.close()
+  }
+})
+
 test('a queue keeps going in a thread that isn’t open', async () => {
   const app = await launch()
   try {
@@ -469,6 +511,43 @@ test('a long paste becomes an attachment that can be read or put back in the mes
     await finish()
     await message.press('Enter')
     await expect.poll(async () => (await calls()).prompts.at(-1)).toMatchObject({ text: '', attachments: [{ kind: 'text', text: long }] })
+  } finally {
+    await app.close()
+  }
+})
+
+test('Copy text retries after an error and copies the original diff without sending or inlining it', async () => {
+  const app = await launch()
+  try {
+    const { page, message, sent } = await open(app)
+    const copies = await app.evaluateHandle(({ ipcMain }) => {
+      const values: string[] = []
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', (_event, text: string) => {
+        values.push(text)
+        if (values.length === 1) throw new Error('Clipboard unavailable')
+      })
+      return values
+    })
+    await message.fill('Explain this /diff')
+    await message.press('Enter')
+    const openPreview = page.getByRole('button', { name: 'Preview Uncommitted changes' })
+    await openPreview.click()
+    const preview = page.getByRole('dialog', { name: 'Uncommitted changes' })
+    const copy = preview.getByRole('button', { name: 'Copy text' })
+    await copy.press('Enter')
+    await expect(copy).toHaveText('Copy failed')
+    await copy.press('Enter')
+    await expect(copy).toHaveText('Copied')
+    const expected = await preview.locator('pre span').allTextContents()
+    expect(await copies.evaluate(values => values[1])).toBe(expected.join('\n'))
+    await page.keyboard.press('Escape')
+    await expect(openPreview).toBeFocused()
+    await openPreview.click()
+    await expect(copy).toHaveText('Copy text')
+    await page.keyboard.press('Escape')
+    await expect(message).toHaveValue('Explain this ')
+    expect(await sent()).toEqual([])
   } finally {
     await app.close()
   }

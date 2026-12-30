@@ -68,6 +68,48 @@ test('Ctrl+K follows visible thread order and opens a message match from the sea
   }
 })
 
+test('Ctrl+K counts thread matches, keeps projects readable and recovers without hiding prompt shortcuts', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const threads = [{
+        id: crypto.randomUUID(), title: 'Ignore expired cache entries and add a regression test', agent: 'codex',
+        project: { name: 'atlas', path: 'atlas' }, tags: ['performance', 'backend', 'cache'], draft: '', messages: []
+      }]
+      ipcMain.removeHandler('history:load')
+      ipcMain.handle('history:load', () => ({ threads, resumable: [] }))
+      ipcMain.removeHandler('history:past')
+      ipcMain.handle('history:past', () => ({ state: 'ready', sessions: [] }))
+    })
+    await page.reload()
+    await expect(page.locator('nav button.thread')).toHaveCount(1)
+    await page.keyboard.press('Control+k')
+    const dialog = page.getByRole('dialog', { name: 'Threads' })
+    const search = dialog.getByRole('searchbox')
+    const filter = dialog.getByRole('button', { name: 'performance', exact: true })
+    await filter.click()
+    await expect(search).toHaveValue('#performance')
+    await expect(dialog.getByRole('status')).toHaveText('1 thread')
+    const project = dialog.getByText('atlas', { exact: true })
+    expect(await project.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await search.press('Control+a')
+    await search.press('Backspace')
+    await expect(filter).toHaveAttribute('aria-pressed', 'false')
+    await expect(dialog.getByRole('status')).toBeEmpty()
+    await search.fill('Explore codebase')
+    await expect(dialog).toContainText('Prompt shortcuts')
+    await expect(dialog).not.toContainText('No matching threads.')
+    await search.fill('no such thread')
+    await expect(dialog.getByRole('status')).toHaveText('0 threads')
+    await dialog.getByRole('button', { name: 'Open a past session…' }).click()
+    await expect(page.getByRole('searchbox', { name: 'Search past sessions' })).toBeFocused()
+  } finally {
+    await app.close()
+  }
+})
+
 test('threads surface background attention, settle when viewed, and archive without losing history', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {
@@ -141,6 +183,7 @@ test('threads surface background attention, settle when viewed, and archive with
     })
 
     await page.reload()
+    await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue('atlas')
     // Enable "Needs attention" notifications to verify filtering and deduplication.
     await page.keyboard.press('Control+,')
     await page.getByLabel('Desktop notifications').selectOption('attention')

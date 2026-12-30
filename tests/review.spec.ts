@@ -254,6 +254,54 @@ test('jumping to a collapsed file keeps accepted changes and unfinished comments
   }
 })
 
+test('unreviewed navigation wraps, skips accepted files and keeps drafts on partially reviewed files', async ({}, info) => {
+  const fixture = setup(info, [{ when: 'edit', files: {
+    'a.ts': edited, 'b.md': 'revised\n', 'c.ts': numbers(1, 501), 'd.md': 'word '.repeat(300) + '\n'
+  } }])
+  try {
+    const page = await fixture.open()
+    await send(page, 'edit')
+    await page.keyboard.press('Control+Shift+D')
+    const next = changes(page).getByRole('button', { name: 'Next unreviewed file' })
+    const previous = changes(page).getByRole('button', { name: 'Previous unreviewed file' })
+    const heading = (name: string) => file(page, name).locator('button[aria-expanded]')
+    await previous.press('Enter')
+    await expect(heading('d.md')).toBeFocused()
+    const lines = file(page, 'd.md').locator('.lines')
+    await expect(lines).toBeVisible()
+    expect(await lines.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true)
+    await next.click()
+    await expect(heading('a.ts')).toBeFocused()
+    await file(page, 'b.md').getByRole('button', { name: 'Accept b.md' }).click()
+    const parts = file(page, 'a.ts').locator('.hunk')
+    await parts.first().getByRole('button', { name: 'Accept' }).click()
+    await parts.last().getByRole('button', { name: 'Comment', exact: true }).click()
+    const editor = file(page, 'a.ts').getByRole('textbox')
+    await editor.fill('Keep the type consistent.')
+    await expect(heading('c.ts')).toHaveAttribute('aria-expanded', 'false')
+    await next.press('Enter')
+    await expect(heading('c.ts')).toBeFocused()
+    await expect(file(page, 'c.ts').getByRole('row').first()).toBeInViewport()
+    await previous.click()
+    await expect(heading('a.ts')).toBeFocused()
+    await expect(editor).toHaveValue('Keep the type consistent.')
+    await expect(parts.first().getByRole('button', { name: 'Accepted' })).toBeVisible()
+    await changes(page).getByRole('combobox', { name: 'Jump to file' }).selectOption('b.md')
+    await expect(heading('b.md')).toBeFocused()
+    await next.click()
+    await expect(heading('c.ts')).toBeFocused()
+    await expect(editor).toHaveValue('Keep the type consistent.')
+    await changes(page).getByRole('button', { name: 'Accept all' }).click()
+    await expect(next).toBeDisabled()
+    await expect(previous).toBeDisabled()
+    await expect(editor).toHaveValue('Keep the type consistent.')
+    await editor.press('Enter')
+    await expect(page.getByRole('button', { name: 'Show comments' })).toBeVisible()
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('another agent reviews without editing, and its findings can be sent on, dismissed or stopped', async ({}, info) => {
   const review = {
     when: 'Review the code changes below', reply: reviewReply([
@@ -335,6 +383,52 @@ test('applying a worktree asks about conflicts and changes nothing until they ar
     expect(fixture.read('a.ts')).toBe(start.replace('line 5\n', 'five\n').replace('line 30\n', 'mine too\nconst thirty = "30"\n'))
     expect(fixture.read('b.md')).toBe('ours\n')
     expect(fixture.read('new.ts')).toBe('export {}\n')
+  } finally {
+    await fixture.end()
+  }
+})
+
+test('first unresolved moves focus across text and file conflicts without changing choices or applying', async ({}, info) => {
+  const fixture = setup(info, [{ when: 'edit', files: { 'a.ts': edited, 'b.md': null } }])
+  try {
+    const page = await fixture.open()
+    await send(page, 'hello')
+    await page.keyboard.press('Control+Shift+H')
+    const handoff = page.getByRole('dialog', { name: 'Hand off' })
+    await handoff.getByRole('textbox', { name: 'Next goal' }).fill('edit')
+    await handoff.getByText('Options').click()
+    await handoff.getByRole('checkbox', { name: 'Isolate in Git worktree' }).check()
+    await handoff.getByRole('button', { name: 'Hand off & start' }).click()
+    await expect(turns(page)).toContainText('2 files changed')
+    const mine = start.replace('line 5\n', 'mine\n').replace('line 30\n', 'mine too\n')
+    fixture.write('a.ts', mine)
+    fixture.write('b.md', 'keep this\n')
+    await page.getByRole('button', { name: 'Apply to project' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Resolve conflicts' })
+    const jump = dialog.getByRole('button', { name: 'First unresolved' })
+    const apply = dialog.getByRole('button', { name: 'Apply to project' })
+    const first = dialog.getByRole('group', { name: 'Conflict 1 in a.ts' })
+    const second = dialog.getByRole('group', { name: 'Conflict 2 in a.ts' })
+    const whole = dialog.getByRole('group', { name: 'Conflict in b.md' })
+    await first.getByRole('button', { name: 'Edit' }).click()
+    const manual = first.getByRole('textbox')
+    await manual.fill('manual text\n')
+    await jump.press('Enter')
+    await expect(second).toBeFocused()
+    await expect(second).toBeInViewport()
+    await expect(manual).toHaveValue('manual text\n')
+    await expect(dialog.getByRole('status')).toHaveText('1 of 3 resolved')
+    await second.getByRole('button', { name: 'Keep both' }).click()
+    await jump.click()
+    await expect(whole).toBeFocused()
+    await expect(apply).toBeDisabled()
+    await whole.getByRole('button', { name: /Keep this version/ }).click()
+    await expect(jump).toBeHidden()
+    await expect(apply).toBeEnabled()
+    await first.getByRole('button', { name: 'Edit' }).click()
+    await expect(manual).toHaveValue('manual text\n')
+    expect(fixture.read('a.ts')).toBe(mine)
+    expect(fixture.read('b.md')).toBe('keep this\n')
   } finally {
     await fixture.end()
   }

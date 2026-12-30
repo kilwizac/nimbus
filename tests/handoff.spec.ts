@@ -346,6 +346,94 @@ test('auditReview runs read-only and auto-cancels unexpected permission and elic
   expect(peer.calls()).toContain('elicit-action:cancel')
 })
 
+test('handoff arrows skip unavailable agents, respect fork boundaries and never submit', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const handle = (name: string, action: Parameters<typeof ipcMain.handle>[1]) => {
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, action)
+      }
+      const installed = { source: 'installed' }
+      handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: true, version: '0.1.0', scale: 100,
+        launchers: { codex: installed, claude: { source: null, reason: 'missing-cli' }, antigravity: installed }
+      }))
+      const settings = () => ({ model: { current: 'm', options: [{ value: 'm', name: 'Model' }] } })
+      handle('session:preload', settings)
+      handle('session:configure', settings)
+      handle('session:prompt', ({ sender }, req: Prompt) => {
+        sender.send('session:update', req.id, { type: 'text', text: 'Ready to hand off' })
+        return 'completed'
+      })
+      handle('handoff:prepare', (_e, req: HandoffPrepareRequest): HandoffCapsule => ({
+        sourceThreadId: req.threadId, sourceTitle: req.sourceTitle, sourceAgents: req.sourceAgents,
+        project: req.project, turnCount: 1, objective: 'Review changes', canNativeFork: true,
+        git: { isRepo: true, branch: 'feature/' + 'long-name-'.repeat(16), changedFiles: [], diffStat: '', diffExcerpt: '' },
+        decisions: [{ id: 'd1', summary: 'Keep existing schema' }], negativeSpace: [], touchedFiles: []
+      }))
+    })
+    await page.reload()
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Start with Codex')
+    await message.press('Enter')
+    await expect(page.getByRole('log')).toContainText('Ready to hand off')
+    await page.keyboard.press('Control+Shift+H')
+    const dialog = page.getByRole('dialog', { name: 'Hand off' })
+    const target = dialog.getByRole('radiogroup', { name: 'Target agent' })
+    const codex = target.getByRole('radio', { name: 'Codex' })
+    const other = target.getByRole('radio', { name: 'Antigravity' })
+    const terminal = target.getByRole('radio', { name: 'Claude Code terminal' })
+    await expect(target.getByRole('radio', { name: /Claude Agent/ })).toBeDisabled()
+    await expect(other).toBeChecked()
+    await page.keyboard.press('Tab')
+    await expect(other).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(codex).toBeChecked()
+    await expect(codex).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByLabel('Next goal')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
+    const modes = dialog.getByRole('radiogroup', { name: 'What it will see' })
+    const summary = modes.getByRole('radio', { name: /Summary/ })
+    const fork = modes.getByRole('radio', { name: /Full history/ })
+    const changes = modes.getByRole('radio', { name: /Changes only/ })
+    const isolation = dialog.getByLabel('Isolate in Git worktree')
+    await expect(summary).toBeFocused()
+    await expect(isolation).not.toBeChecked()
+    await expect(dialog.getByLabel('Archive source thread')).not.toBeChecked()
+    await page.keyboard.press('ArrowUp')
+    await expect(changes).toBeChecked()
+    await expect(dialog.getByLabel('Keep existing schema')).toHaveCount(0)
+    await page.keyboard.press('ArrowLeft')
+    await expect(fork).toBeChecked()
+    await expect(fork).toBeFocused()
+    await codex.press('ArrowRight')
+    await expect(other).toBeFocused()
+    await expect(fork).toHaveCount(0)
+    await expect(summary).toBeChecked()
+    await expect(dialog.getByLabel('Keep existing schema')).toBeChecked()
+    await isolation.check()
+    await other.press('ArrowDown')
+    await expect(terminal).toBeChecked()
+    await expect(isolation).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Copy brief & open terminal' })).toBeVisible()
+    await page.keyboard.press('ArrowRight')
+    await expect(codex).toBeChecked()
+    await expect(isolation).not.toBeChecked()
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(page.getByRole('navigation', { name: 'Workspace' }).locator('button.thread')).toHaveCount(1)
+  } finally {
+    await app.close()
+  }
+})
+
 test('multi-provider thread cold-read, review routing, audit, blackboard, peek lineage, handoff capsule, and /thread attach', async ({}, info) => {
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
@@ -608,6 +696,21 @@ test('multi-provider thread cold-read, review routing, audit, blackboard, peek l
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
     await page.waitForTimeout(150)
     await page.screenshot({ path: join(SCREENSHOT_DIR, 'handoff-blackboard-780x600.png') })
+    await expect(blackboard.getByRole('button', { name: 'Close overview' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    const path = blackboard.getByRole('button', { name: 'Copy path: src/auth.ts' })
+    await expect(path).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(blackboard.getByText('Copied', { exact: true })).toBeVisible()
+    expect((await getHarness()).copied).toEqual(['src/auth.ts'])
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', () => { throw new Error('Clipboard unavailable') })
+    })
+    await page.keyboard.press('Space')
+    await expect(blackboard.getByText('Copy failed')).toBeVisible()
+    await expect(path).toBeFocused()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1320, 860))
     await page.waitForTimeout(150)
     await page.keyboard.press('Escape')

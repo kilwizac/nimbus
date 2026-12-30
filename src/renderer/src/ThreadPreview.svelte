@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
   import { agents, threadParticipants, threadState, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
@@ -18,8 +18,8 @@
     {#if thread.terminal}
       <Terminal size={15} /> Claude Code terminal
     {:else if participants.length > 1}
-      {@const from = participants[0]}
-      {@const to = participants[participants.length - 1]}
+      {const from = $derived(participants[0])}
+      {const to = $derived(participants[participants.length - 1])}
       <AgentIcon agent={from} size={14} />
       <span class="pair truncate">{agents[from].name} → {agents[to].name}</span>
       <AgentIcon agent={to} size={14} />
@@ -63,8 +63,8 @@
   </div>
 </div>
 <div class="instructions">
-  <ArrowUp size={13} /><ArrowDown size={13} /> Preview
-  <span>Release</span> <kbd>Space</kbd> to hide
+  <kbd class="keycap">↑</kbd><kbd class="keycap">↓</kbd> Preview
+  <span>Release</span> <kbd class="keycap">Space</kbd> to hide
 </div>
 
 <style>
@@ -76,18 +76,18 @@
     gap: 9px;
     margin: 13px 0 16px;
     padding-top: 14px;
-    border-top: 1px solid #32353f;
+    border-top: 1px solid var(--edge);
     letter-spacing: -.01em;
   }
-  .author, .activity, .instructions { display: flex; align-items: center; gap: 7px; font-size: 12px; }
-  .author { font-size: 13px; font-weight: 550; height: 18px; }
-  .pair { min-width: 0; font-size: 12.5px; }
-  .author .label, .instructions span { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 450; }
-  .lineage { font-size: 11.5px; line-height: 15px; color: var(--muted); margin-top: -4px; }
+  .author, .activity, .instructions { display: flex; align-items: center; gap: 7px; font-size: var(--text-sm); }
+  .author { font-weight: 550; height: 18px; }
+  .pair { min-width: 0; }
+  .author .label, .instructions span { margin-left: auto; color: var(--muted); font-weight: 450; }
+  .lineage { font-size: var(--text-sm); line-height: 15px; color: var(--muted); margin-top: -4px; }
   p {
     height: 63px;
     line-height: 21px;
-    color: #c3c8cf;
+    color: var(--text);
     overflow: hidden;
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -97,20 +97,19 @@
   }
   .activity { height: 17px; color: var(--muted); }
   .working, .stopping { color: var(--accent); }
-  .waiting { color: #f6c676; }
-  .problem { color: #ffacac; }
-  .ready { color: #7fd1a5; }
+  .waiting { color: var(--warning); }
+  .problem { color: var(--danger); }
+  .ready { color: var(--success); }
   .instructions {
     flex: none;
     width: 100%;
     height: 46px;
     padding-inline: 17px;
-    gap: 6px;
-    border-top: 1px solid #30333b;
-    background: #1d2027;
-    color: #c3c8cf;
+    gap: 5px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
   }
-  kbd { padding: 0 6px; font-weight: 550; line-height: 20px; color: var(--text); background: #272a31; border: 1px solid #454952; border-radius: 6px; }
   @media (max-height: 720px) {
     p { height: 42px; -webkit-line-clamp: 2; line-clamp: 2; }
     .preview { margin: 8px 0; padding-top: 8px; }

@@ -3,6 +3,146 @@ import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path'
 import type { Prompt } from '../src/shared/bridge'
 
+test('shortcut search matches actions and platform chords, clears locally and keeps tab navigation', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const shortcuts = settings.getByRole('tab', { name: 'Keyboard shortcuts' })
+    await settings.getByRole('tab', { name: 'General' }).press('End')
+    await page.keyboard.press('ArrowUp')
+    await expect(shortcuts).toBeFocused()
+    await page.keyboard.press('Tab')
+    const search = settings.getByRole('searchbox', { name: 'Search keyboard shortcuts' })
+    await expect(search).toBeFocused()
+    const panel = settings.getByRole('tabpanel')
+    await search.fill('  HaNd OfF ')
+    await expect(panel.getByRole('term')).toHaveText(['Hand off thread'])
+    await expect(panel.getByText('Messages')).toHaveCount(0)
+    const modifier = process.platform === 'darwin' ? '⌘' : 'Ctrl'
+    await search.fill(`${modifier}+Shift+G`)
+    await expect(panel.getByRole('term')).toHaveText(['Git panel'])
+    await search.fill(process.platform === 'darwin' ? 'cmd + 3' : 'control + 3')
+    await expect(panel.getByRole('term')).toHaveText(['Go to thread'])
+    await search.fill('/')
+    await expect(panel.getByRole('term')).toHaveText(['Commands and saved prompts'])
+    await search.fill('F2')
+    await expect(panel.getByRole('term')).toHaveText(['Rename session'])
+    await search.fill('no such shortcut')
+    await expect(panel.getByText('No shortcuts found')).toBeVisible()
+    await panel.getByRole('button', { name: 'Show all shortcuts' }).click()
+    await expect(search).toBeFocused()
+    await expect(search).toHaveValue('')
+    await expect(panel.getByText('New session')).toBeVisible()
+    await search.fill('enter')
+    await panel.getByRole('button', { name: 'Clear search' }).click()
+    await expect(search).toBeFocused()
+    await search.fill('archive')
+    await search.press('Escape')
+    await expect(search).toHaveValue('')
+    await search.press('Shift+Tab')
+    await expect(shortcuts).toBeFocused()
+    await shortcuts.press('ArrowDown')
+    await expect(settings.getByRole('tab', { name: 'About' })).toBeFocused()
+  } finally {
+    await app.close()
+  }
+})
+
+test('duplicate prompt is an independent draft until saved, with a unique slash name and intact blanks', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    const original = { id: 'original', name: 'review', text: 'Review {{file}} for {{concern}}.' }
+    const existing = [original, { ...original, id: 'another', name: 'review-copy' }]
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({
+        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: false, version: '0.1.0', scale: 100,
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
+      }))
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => ({}))
+    })
+    await page.evaluate(items => localStorage.setItem('saved-prompts', JSON.stringify(items)), existing)
+    await page.reload()
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('saved-prompts')!))
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('tab', { name: 'Saved prompts' }).click()
+    const duplicate = settings.getByRole('button', { name: 'Duplicate review', exact: true })
+    const name = settings.getByLabel('Name', { exact: true })
+    const text = settings.getByLabel('Message', { exact: true })
+    const save = settings.getByRole('button', { name: 'Save prompt' })
+    await duplicate.click()
+    await expect(name).toBeFocused()
+    await expect(name).toHaveValue('review-copy-2')
+    await expect(text).toHaveValue(original.text)
+    await name.fill('/Review')
+    await text.fill('Discard this edit')
+    await save.click()
+    await expect(settings.getByRole('alert')).toContainText('already have')
+    expect(await stored()).toEqual(existing)
+    await settings.getByRole('button', { name: 'Cancel' }).click()
+    await expect(duplicate).toBeFocused()
+    expect(await stored()).toEqual(existing)
+    await duplicate.press('Enter')
+    await name.fill('Review security')
+    await settings.getByRole('tab', { name: 'General' }).click()
+    await settings.getByRole('tab', { name: 'Saved prompts' }).click()
+    await expect(name).toHaveValue('Review security')
+    await expect(text).toHaveValue(original.text)
+    await save.click()
+    const prompts = await stored()
+    expect(prompts).toEqual([...existing, { id: expect.any(String), name: 'review-security', text: original.text }])
+    expect(new Set(prompts.map((item: typeof original) => item.id)).size).toBe(3)
+    await page.keyboard.press('Escape')
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('/review-sec')
+    await message.press('Tab')
+    await expect(message).toHaveValue(original.text)
+    await page.keyboard.type('main.ts')
+    await message.press('Tab')
+    await page.keyboard.type('risks')
+    await expect(message).toHaveValue('Review main.ts for risks.')
+  } finally {
+    await app.close()
+  }
+})
+
+test('issue connections clear the saved token and keep long account names inside the panel', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const github = { state: 'signed-out' }
+      ipcMain.removeHandler('issue:connections')
+      ipcMain.handle('issue:connections', () => ({ github }))
+      ipcMain.removeHandler('issue:connect')
+      ipcMain.handle('issue:connect', () => ({ github, linear: { name: 'example'.repeat(30) } }))
+      ipcMain.removeHandler('issue:disconnect')
+      ipcMain.handle('issue:disconnect', () => ({ github }))
+    })
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('tab', { name: 'Issues' }).click()
+    const panel = page.getByRole('tabpanel', { name: 'Issues' })
+    const key = panel.getByLabel('Linear API key')
+    await key.fill('sample-value')
+    await key.press('Enter')
+    await expect(panel.getByText(/Connected as/)).toBeVisible()
+    await expect(key).toHaveCount(0)
+    expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await panel.getByRole('button', { name: 'Disconnect Linear' }).click()
+    await expect(key).toHaveValue('')
+  } finally {
+    await app.close()
+  }
+})
+
 test('preferences apply right away and survive a restart', async ({}, info) => {
   const profile = info.outputPath('profile')
   const launch = () => _electron.launch({ args: ['.', '--user-data-dir=' + profile] })

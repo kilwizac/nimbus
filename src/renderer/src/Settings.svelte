@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, CircleDot, History, Info, Keyboard, ShieldCheck, SlidersHorizontal, TextQuote
+    ArrowUpRight, BookOpen, Bot, Bug, ChevronsUpDown, CircleDot, History, Info, Keyboard, Search, ShieldCheck, SlidersHorizontal, TextQuote, X
   } from '@lucide/svelte'
   import type { Snippet } from 'svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
@@ -82,6 +82,30 @@
       ['Cancel switching', 'Esc']
     ] }
   ])
+
+  let search = $state<HTMLInputElement>()
+  let query = $state('')
+  let filter = $derived(query.trim().toLowerCase())
+  let chord = $derived(filter.replaceAll('⌘', ' cmd ').replace(/\bcommand\b/g, 'cmd')
+    .replace(/\bcontrol\b/g, 'ctrl').replace(/\bescape\b/g, 'esc')
+    .replace(/\b(arrow ?)?up\b/g, '↑').replace(/\b(arrow ?)?down\b/g, '↓')
+    .replace(/[\s+]+/g, ' ').trim().replace(/(?<=^| )([1-9]|1-9)$/, '1–9'))
+  let matches = $derived(shortcuts.map(group => ({
+    name: group.name,
+    keys: group.keys.filter(([action, keys]) => {
+      if (!filter || (filter.length > 1 && action.toLowerCase().includes(filter))) return true
+      const sequence = keys.toLowerCase().replace('⌘', 'cmd').replace(' / ', ' ')
+      if (!chord) return false
+      return ` ${sequence} `.includes(` ${chord} `) || (chord.length > 1 && sequence.split(' ').some(key => key.startsWith(chord)))
+    })
+  })).filter(group => group.keys.length))
+  let count = $derived(matches.reduce((sum, group) => sum + group.keys.length, 0))
+
+  function clearSearch() {
+    query = ''
+    search?.focus()
+    search?.closest('.panel')?.scrollTo(0, 0)
+  }
 
   let update = $derived(workspace.update ?? { state: 'unsupported' as const })
   let updateText = $derived(
@@ -206,7 +230,7 @@
               checked={preferences.claudeLimits} onchange={e => toggleClaudeLimits(e.currentTarget.checked)} />
           {/snippet}
           {@render setting('claude-limits', 'Show Claude plan limits',
-            'Asks Claude Code for them in the background, without sending a prompt. Anthropic restricts showing these limits in other apps.',
+            'Checks in the background through Claude Code without sending a prompt. Anthropic restricts showing these limits in other apps.',
             claudeLimits)}
         </div>
         <h4>Alerts</h4>
@@ -303,7 +327,20 @@
       {:else if id === 'prompts'}
         <PromptList />
       {:else if id === 'shortcuts'}
-        {#each shortcuts as group (group.name)}
+        <div class="filter">
+          <Search size={16} />
+          <input type="search" aria-label="Search keyboard shortcuts" placeholder="Search by action or key" spellcheck="false"
+            bind:this={search} bind:value={query} oninput={event => event.currentTarget.closest('.panel')?.scrollTo(0, 0)}
+            onkeydown={event => {
+              if (event.key === 'Escape' && query && !event.isComposing) {
+                event.preventDefault()
+                clearSearch()
+              }
+            }} />
+          <span role="status">{count} {count === 1 ? 'shortcut' : 'shortcuts'}</span>
+          {#if query}<button class="icon" aria-label="Clear search" onclick={clearSearch}><X size={15} /></button>{/if}
+        </div>
+        {#each matches as group (group.name)}
           <h4>{group.name}</h4>
           <dl class="group">
             {#each group.keys as [action, keys] (action)}
@@ -311,12 +348,18 @@
                 <dt>{action}</dt>
                 <dd>
                   {#each keys.split(' ') as key, i (i)}
-                    {' '}{#if connectors.has(key)}<span>{key}</span>{:else}<kbd>{key}</kbd>{/if}
+                    {' '}{#if connectors.has(key) && keys !== '/'}<span>{key}</span>{:else}<kbd class="keycap">{key}</kbd>{/if}
                   {/each}
                 </dd>
               </div>
             {/each}
           </dl>
+        {:else}
+          <div class="ui-empty">
+            <strong>No shortcuts found</strong>
+            <p>Try an action like “New session” or a key like “{modifier} + K”.</p>
+            <button class="ui-button" onclick={clearSearch}>Show all shortcuts</button>
+          </div>
         {/each}
       {:else}
         <div class="app">
@@ -328,9 +371,9 @@
             <div class="setting">
               <span role="status">{updateText}</span>
               {#if update.state === 'ready'}
-                <button onclick={onrestart}>Restart to update</button>
+                <button class="ui-button primary" onclick={onrestart}>Restart to update</button>
               {:else if update.state === 'current' || update.state === 'failed'}
-                <button onclick={checkForUpdate}>{update.state === 'failed' ? 'Try again' : 'Check now'}</button>
+                <button class="ui-button" onclick={checkForUpdate}>{update.state === 'failed' ? 'Try again' : 'Check now'}</button>
               {/if}
             </div>
           </div>
@@ -355,34 +398,40 @@
     /* One height for every tab. The rest of the dialog takes 92px, so only the panel scrolls. */
     height: min(560px, 95vh - var(--top) - 92px);
   }
-  .tabs { display: flex; flex-direction: column; gap: 2px; margin-left: -10px; }
-  .tabs button { gap: 10px; padding: 9px 10px; border-radius: 9px; color: var(--muted); white-space: nowrap; }
+  .tabs { display: flex; flex-direction: column; gap: var(--space-1); margin-left: -10px; }
+  .tabs button { gap: 10px; padding: 10px 12px; border-radius: var(--radius-md); color: var(--muted); white-space: nowrap; }
   .tabs button:hover { color: var(--text); background: var(--hover); }
-  .tabs [aria-selected="true"], .tabs [aria-selected="true"]:hover { color: var(--text); background: #2b3344; }
+  .tabs [aria-selected="true"], .tabs [aria-selected="true"]:hover {
+    color: var(--text);
+    font-weight: 570;
+    background: var(--selected);
+    box-shadow: inset 3px 0 var(--accent);
+  }
   .tabs [aria-selected="true"] > :global(svg) { color: var(--accent); }
-  .panel { overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; padding: 0 10px 2px 24px; }
+  .panel { overflow-y: auto; scrollbar-gutter: stable; padding: 0 10px 5px var(--space-6); }
   /* Shared with the Agents panel. */
   .panel :global(h3) {
     margin: 0 0 14px;
-    font: 400 23px/34px 'Newsreader Variable', Georgia, serif;
-    letter-spacing: -.04em;
-    color: #f0efed;
+    font: 400 26px/34px var(--font-display);
+    letter-spacing: -.032em;
+    color: var(--display);
   }
-  .panel :global(.group) { margin: 0; background: #22252b; border: 1px solid var(--line); border-radius: 12px; overflow: clip; }
-  .panel :global(.group > * + *) { border-top: 1px solid #30333a; }
-  h4 { margin: 20px 0 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
-  h3 + h4 { margin-top: 0; }
-  p { color: var(--muted); font-size: 13px; line-height: 1.5; }
-  .error { margin-bottom: 12px; color: #ffc097; }
+  .panel :global(.group) { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: clip; }
+  .panel :global(.group > * + *) { border-top: 1px solid var(--line); }
+  h4 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-sm); font-weight: 620; color: var(--accent); }
+  h3 + h4, .filter + h4 { margin-top: 0; }
+  p { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
+  .error { margin-bottom: var(--space-3); color: var(--danger); overflow-wrap: anywhere; }
   ul { padding: 0; list-style: none; }
   li { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 8px 14px; }
   li .text { display: flex; flex-direction: column; }
-  li p { font-size: 12px; }
-  li button { flex: none; font-size: 13px; font-weight: 500; color: var(--accent); }
+  li button { flex: none; font-size: var(--text-sm); font-weight: 500; color: var(--accent); }
   li button:hover { text-decoration: underline; }
-  .setting { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 58px; padding: 10px 14px; }
+  .setting { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 60px; padding: 11px var(--space-4); }
   .text { min-width: 0; }
-  .text p { margin-top: 1px; }
+  .text label, .text span { font-weight: 540; }
+  .text label { cursor: pointer; }
+  .text p { margin-top: 3px; }
   .select { position: relative; display: flex; align-items: center; flex: none; width: 168px; }
   .select > :global(svg) { position: absolute; right: 9px; color: var(--muted); pointer-events: none; }
   .agent > :global(span) { position: absolute; left: 10px; pointer-events: none; }
@@ -390,54 +439,72 @@
     appearance: none;
     width: 100%;
     padding: 7px 28px 7px 11px;
-    background: #2c3037;
-    border: 1px solid #3d4149;
-    border-radius: 8px;
+    background: var(--raised);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-card);
     text-overflow: ellipsis;
-    transition: background 120ms, border-color 120ms;
+    transition: border-color var(--fast);
   }
   .agent select { padding-left: 34px; }
-  select:hover { background: #32363e; border-color: #4a4f59; }
-  input {
+  select:hover { border-color: var(--edge-strong); }
+  input[role="switch"] {
     appearance: none;
     position: relative;
     flex: none;
-    width: 36px;
-    height: 20px;
+    width: 40px;
+    height: 22px;
     margin: 0;
-    border-radius: 10px;
-    background: #4a4e57;
+    border-radius: 11px;
+    background: var(--edge);
+    box-shadow: inset 0 0 0 1px var(--edge-strong);
     cursor: pointer;
-    transition: background 120ms;
+    transition: background-color var(--fast), box-shadow var(--fast);
   }
-  input::before {
+  input[role="switch"]::before {
     content: '';
     position: absolute;
     top: 3px;
     left: 3px;
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     background: var(--text);
-    transition: translate 120ms, background 120ms;
+    transition: translate var(--fast) var(--ease-out), background-color var(--fast);
   }
-  input:checked { background: var(--accent); }
-  input:checked::before { translate: 16px; background: #17191c; }
-  input:focus-visible { outline-offset: 2px; }
-  dl div { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 6px 14px; }
-  dd { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 13px; color: var(--muted); }
+  input[role="switch"]:checked { background: var(--accent); box-shadow: none; }
+  input[role="switch"]:checked::before { translate: 18px; background: var(--on-accent); }
+  input[role="switch"]:focus-visible { outline-offset: 2px; }
+  .filter {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    padding-bottom: var(--space-4);
+    background: var(--panel);
+    color: var(--muted);
+  }
+  .filter > :global(svg) { position: absolute; left: var(--space-3); pointer-events: none; }
+  .filter input {
+    width: 100%;
+    padding: 9px 132px 9px 36px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--edge);
+    color: var(--text);
+    background: var(--surface);
+  }
+  .filter input::-webkit-search-cancel-button { display: none; }
+  .filter input::placeholder { color: var(--muted); }
+  .filter span { position: absolute; right: 12px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; pointer-events: none; }
+  .filter span:has(+ button) { right: 38px; }
+  .filter button { position: absolute; right: 4px; }
+  .ui-empty strong { color: var(--text); font-size: var(--text-body); }
+  .ui-empty p { margin: var(--space-1) 0 var(--space-4); }
+  .ui-empty button { margin: auto; }
+  dl div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 42px; padding: 7px 14px; }
+  dl div:hover { background: var(--hover); }
+  dd { display: flex; align-items: center; gap: var(--space-1); margin: 0; font-size: var(--text-sm); color: var(--muted); }
   dd span { padding: 0 2px; }
-  kbd {
-    min-width: 24px;
-    padding: 2px 7px;
-    font-size: 12px;
-    line-height: 18px;
-    text-align: center;
-    background: #2c3037;
-    border: 1px solid #3d4149;
-    border-bottom-width: 2px;
-    border-radius: 6px;
-  }
   .app {
     display: flex;
     flex-direction: column;
@@ -445,14 +512,13 @@
     height: 148px;
     margin-bottom: 16px;
     padding: 0 24px;
-    background: #111216 url('./blue-hour.png') 132px 62% / 500px no-repeat;
+    background: var(--canvas) url('./blue-hour.png') 132px 62% / 500px no-repeat;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
   }
   .app p { margin-top: 8px; user-select: text; }
   .panel .update { margin-bottom: 12px; }
-  .update button { color: var(--accent); font-weight: 500; }
-  .update button:hover { text-decoration: underline; }
+  .update button { flex: none; }
   .resource { width: 100%; gap: 12px; min-height: 44px; padding: 0 14px; }
   .resource:hover { background: var(--hover); }
   .resource > :global(svg) { color: var(--muted); }

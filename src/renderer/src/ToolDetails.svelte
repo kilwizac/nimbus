@@ -2,6 +2,7 @@
   import { diffLines } from 'diff'
   import type { Diff } from '@agentclientprotocol/sdk/unstable'
   import type { Tool } from '../../shared/bridge'
+  import { blockCopy } from './Markdown.svelte'
   import { isToolRunning, maxOutput, plainOutput } from './workspace'
 
   let { tool, output = '' }: { tool: Tool; output?: string } = $props()
@@ -23,7 +24,25 @@
   function display(value: unknown) {
     return typeof value === 'string' ? value : JSON.stringify(value, null, 2)
   }
+
+  function commandText(text: string) {
+    return /[\x1b\r]/.test(text) ? plainOutput(text) : text
+  }
 </script>
+
+{#snippet outputBlock(text: string, label = 'Output')}
+  <div class="result">
+    <div class="heading">
+      <small>{label}</small>
+      <div {@attach node => {
+        const button = blockCopy('output', () => text)
+        node.append(button)
+        return () => button.remove()
+      }}></div>
+    </div>
+    <pre>{text}</pre>
+  </div>
+{/snippet}
 
 <div class="details">
   {#each tool.locations ?? [] as location (location)}
@@ -41,7 +60,11 @@
       </div>
     {:else if item.type === 'content'}
       {#if item.content.type === 'text'}
-        <pre>{item.content.text}</pre>
+        {#if tool.kind === 'execute' || (printed && item.content.text.includes(printed))}
+          {@render outputBlock(commandText(item.content.text))}
+        {:else}
+          <pre>{item.content.text}</pre>
+        {/if}
       {:else if item.content.type === 'resource' && 'text' in item.content.resource}
         <div class="path">{item.content.resource.uri}</div>
         <pre>{item.content.resource.text}</pre>
@@ -65,26 +88,29 @@
     {/if}
   {/if}
   {#if tool.rawOutput != null}
-    <small>Output</small>
-    <pre>{display(tool.rawOutput)}</pre>
+    {@render outputBlock(commandText(display(tool.rawOutput)))}
   {/if}
   {#if printed && !repeated}
-    <small>{output.length < maxOutput ? 'Output' : 'Output (only the end is kept)'}</small>
-    <pre>{printed}</pre>
+    {@render outputBlock(printed, output.length < maxOutput ? 'Output' : 'Output (only the end is kept)')}
   {:else if !printed && !isToolRunning(tool) && tool.content?.some(item => item.type === 'terminal')}
     <small>No output</small>
   {/if}
-  {#if tool.exitCode}<small>Exit code {tool.exitCode}</small>{/if}
+  {#if tool.exitCode}<small class="exit">Exit code {tool.exitCode}</small>{/if}
 </div>
 
 <style>
-  .details { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
-  .path, pre { font: var(--activity-size, 13px)/1.55 'Cascadia Code', Consolas, monospace; white-space: pre-wrap; }
-  .path { padding: 4px 0; color: #d3d9e3; }
-  pre { margin: 0; padding: 8px 12px; background: #111318; border-radius: 8px; color: #d9dce3; tab-size: 2; }
-  small, b { color: var(--muted); font-size: 12px; font-weight: 500; }
-  small { margin-top: 4px; }
-  span { display: block; margin-inline: -12px; padding-inline: 12px; }
-  .added { background: #214033; color: #a0edc0; }
-  .removed { background: #492932; color: #ffb4ba; }
+  .details { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; user-select: text; }
+  .path, pre { font: var(--activity-size, var(--text-sm))/1.55 var(--font-mono); white-space: pre-wrap; }
+  .path { padding: var(--space-1) 0; color: var(--muted); }
+  pre, .result { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--canvas); }
+  pre { margin: 0; padding: var(--space-2) var(--space-3); overflow-x: auto; color: var(--text); tab-size: 2; }
+  .result { background: var(--panel); }
+  .heading { display: flex; align-items: center; justify-content: space-between; padding-left: var(--space-3); }
+  .heading :global(button.block-copy) { margin-block: var(--space-1); min-width: 100px; }
+  .result pre { border: 0; border-radius: 0 0 var(--radius-md) var(--radius-md); border-top: 1px solid var(--line); }
+  small, b { color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
+  .exit { color: var(--danger); }
+  span { display: block; margin-inline: calc(-1 * var(--space-3)); padding-inline: var(--space-3); }
+  .added { background: var(--diff-add); color: var(--success); }
+  .removed { background: var(--diff-remove); color: var(--danger); }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { CircleAlert, LoaderCircle, Terminal as TerminalIcon } from '@lucide/svelte'
   import '@xterm/xterm/css/xterm.css'
   import type { Terminal } from '@xterm/xterm'
   import type { FitAddon } from '@xterm/addon-fit'
@@ -60,9 +61,15 @@
         import('@xterm/xterm'), import('@xterm/addon-fit')
       ])
       if (disposed) return
+      const ink = getComputedStyle(host)
       const terminal = new Terminal({
         fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace', fontSize: preferences.terminalSize,
-        cursorBlink: true, scrollback: 1500, theme: { background: '#111216', foreground: '#e9ebef' }
+        cursorBlink: true, scrollback: 1500,
+        theme: {
+          background: ink.getPropertyValue('--canvas').trim(),
+          foreground: ink.getPropertyValue('--text').trim(),
+          selectionBackground: ink.getPropertyValue('--selection').trim()
+        }
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
@@ -134,16 +141,39 @@
 <section hidden={!visible} aria-label="Claude Code terminal">
   <div class="screen" bind:this={host}></div>
   {#if opening}
-    <p role="status">Opening Claude Code…</p>
+    <p role="status" class="opening"><LoaderCircle size={17} class="spin" />Opening Claude Code…</p>
   {:else if ended}
-    <p role="status">{error || 'Terminal session ended'} <button onclick={onnew}>New session</button></p>
+    <div class={['ended', { error }]} role="status">
+      {#if error}<CircleAlert size={18} />{:else}<TerminalIcon size={18} />{/if}
+      <span>{error || 'Terminal session ended'}</span>
+      <button class="ui-button" onclick={onnew}>New session</button>
+    </div>
   {/if}
 </section>
 
 <style>
-  section:not([hidden]) { display: flex; min-height: 0; flex: 1; flex-direction: column; padding: 4px 16px 14px; }
+  section:not([hidden]) { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; padding: 4px 16px 14px; }
   .screen { flex: 1; min-height: 0; overflow: hidden; user-select: text; }
   .screen :global(.xterm) { height: 100%; }
-  p { display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--muted); padding: 10px; }
-  button { color: var(--accent); flex: none; }
+  .opening, .ended {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    line-height: 1.5;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+  .opening {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: fit-content;
+    height: fit-content;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .error { color: var(--danger); border-color: color-mix(in srgb, currentColor 35%, transparent); }
+  .ended span { flex: 1; max-height: 28vh; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 </style>

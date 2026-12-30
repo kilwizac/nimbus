@@ -30,14 +30,14 @@
     width: 40px;
     height: 40px;
     margin-top: auto;
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
   }
   button:hover { background: var(--hover); }
-  :global(body:has(#usage:popover-open)) button { background: #2b3344; }
-  .bar { display: flex; width: 22px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--agent) 28%, #2a2d34); overflow: clip; }
-  .bar span { min-width: 5px; border-radius: 3px; background: var(--agent); }
-  .unknown { background: #34373f; }
+  :global(body:has(#usage:popover-open)) button { background: var(--selected); }
+  .bar { display: flex; width: 22px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--agent) 28%, var(--raised)); overflow: clip; }
+  .bar span { min-width: 3px; border-radius: inherit; background: var(--agent); }
+  .unknown { background: var(--edge); }
   /* The fill keeps the agent's color, so the track carries the warning. */
-  .low { background: #a3323f; }
-  .reached { background: #e5484d; }
+  .low { background: color-mix(in srgb, var(--danger) 45%, var(--diff-remove)); }
+  .reached { background: var(--danger); }
 </style>
