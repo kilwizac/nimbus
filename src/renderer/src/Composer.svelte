@@ -126,6 +126,7 @@
   })))
   let choices = $derived(picker && settings?.[picker])
   let mode = $derived(selected('mode') ?? (settings ? 'Mode unknown' : 'Permissions'))
+  let sendKey = $derived(modifiedEnter ? `${modifier}+Enter` : 'Enter')
   let builtInCommands = $derived.by((): SlashItem[] => {
     const items: SlashItem[] = []
     if (thread && onhandoff) {
@@ -557,6 +558,17 @@
   }
 </script>
 
+{#snippet keys(complete = false)}
+  <div class="keys">
+    <span><kbd class="keycap">↓</kbd> Browse</span>
+    {#if complete}
+      <span class="complete"><kbd class="keycap">Tab</kbd> Complete</span>
+    {/if}
+    <span class="choose"><kbd class="keycap">Enter</kbd> Select</span>
+    <span><kbd class="keycap">Esc</kbd> Close</span>
+  </div>
+{/snippet}
+
 <svelte:window
   onpointerdown={event => {
     if (!box?.contains(event.target as Node)) {
@@ -658,13 +670,13 @@
           onfocus={() => picker = undefined}
           rows="2"
           maxlength="100000"
-          placeholder={(thread?.busy ? 'Queue a follow-up…' : thread ? 'Send a follow-up…' : 'Describe a task…') + (commands.length ? ' Type / for commands' : '')}
+          placeholder={(thread?.busy ? 'Queue a follow-up…' : thread ? 'Send a follow-up…' : 'Describe a task…') + (available && project ? '  @ for files, / for commands' : '')}
           aria-label="Message"
           spellcheck="false"
         ></textarea>
       </div>
       {#if showCommands}
-        <div class={['options', 'commands', { slash: !pick }]} popover="manual" {@attach show} role="group"
+        <div class={['ui-popover', 'options', 'commands', { slash: !pick }]} popover="manual" {@attach show} role="group"
           aria-label={pick === 'thread' ? 'Attach thread' : pick === 'output' ? 'Attach output' : pick === 'link' ? 'Attach link' : 'Slash commands'}>
           {#if pick === 'link'}
             <form onsubmit={attachLink}>
@@ -674,7 +686,7 @@
                   event.stopPropagation()
                   focus()
                 }} />
-              <button type="submit" onkeydown={commandKey} disabled={!link.trim()}>Attach</button>
+              <button type="submit" class="ui-button primary" onkeydown={commandKey} disabled={!link.trim()}>Attach</button>
             </form>
           {:else if pick === 'output'}
             {#each outputs as source (source.id)}
@@ -686,7 +698,7 @@
                 </span>
               </button>
             {:else}
-              <p role="status">No command output yet. You can paste output from another terminal.</p>
+              <p class="ui-empty" role="status">No command output yet. You can paste output from another terminal.</p>
             {/each}
           {:else if pick === 'thread'}
             {#each attachableThreads as item (item.id)}
@@ -699,11 +711,11 @@
                     {#each item.agents as itemAgent (itemAgent)}<AgentIcon agent={itemAgent} size={13} />{/each}
                   </span>
                   <span class="truncate">{item.title}</span>
-                  <small>{item.project}</small>
+                  <small class="truncate">{item.project}</small>
                 </span>
               </button>
             {:else}
-              <p role="status">No other threads to attach.</p>
+              <p class="ui-empty" role="status">No other threads to attach.</p>
             {/each}
           {:else}
             {#each matches as command, i ((command.builtIn ?? '') + '/' + command.name)}
@@ -724,17 +736,21 @@
               {/if}
             {/if}
           {/if}
+          {#if !pick || (pick === 'output' && outputs.length) || (pick === 'thread' && attachableThreads.length)}
+            {@render keys(!pick)}
+          {/if}
         </div>
       {:else if showMentions}
-        <div class="options commands mentions" popover="manual" {@attach show}>
+        <div class="ui-popover options commands mentions" popover="manual" {@attach show}>
           {#if mentionMatches.length}
             <div role="group" aria-label="Mention agent">
               {#each mentionMatches as target (target)}
-                <button aria-label={'@' + target} onkeydown={commandKey} onclick={() => selectMention(target)}>
+                <button aria-label={'@' + target} aria-current={target === agent} onkeydown={commandKey} onclick={() => selectMention(target)}>
                   <span class="thread-option">
                     <AgentIcon agent={target} size={14} />
                     <span>@{target}</span>
                     <small>{agents[target].name}{thread && target !== agent ? ' · ' + contextModes['cold-read'].label : ''}</small>
+                    {#if target === agent}<Check size={16} />{/if}
                   </span>
                 </button>
               {/each}
@@ -758,14 +774,15 @@
               {#if files === undefined}Searching project files…
               {:else if files === null}Couldn’t search project files.
               {:else}No matching files or folders.{/if}
-              <small>Esc to keep text</small>
+              <small><kbd class="keycap">Esc</kbd> to keep text</small>
             </p>
           {/if}
+          {#if mentionMatches.length || files?.length}{@render keys(true)}{/if}
         </div>
       {/if}
       <div class="toolbar">
         {#if project}
-          <button class="icon" aria-label="Reference project files" title="Reference project files" onclick={referenceFiles}>
+          <button class="icon" aria-label="Reference project files" title="Reference project files (or type @)" onclick={referenceFiles}>
             <Paperclip size={18} />
           </button>
         {/if}
@@ -781,7 +798,6 @@
                   else onagent(id)
                 }}>
                 <AgentIcon agent={id} />
-                <!-- Always rendered, so the pill can glide between agents. -->
                 <span class="label" aria-hidden={!active}>
                   <span class="truncate">{(active && selected('model')) || name}</span>
                   <ChevronDown size={14} />
@@ -794,12 +810,12 @@
         {/if}
         {#if shown.length && project}
           <!-- Unavailable controls stay in place so switching agents doesn't rearrange the toolbar. -->
-          <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort"
+          <button class={['effort', { missing: !hasEffort }]} aria-label="Reasoning effort" aria-describedby="current-effort"
             title={hasEffort ? 'Reasoning effort' : agents[agent].name + ' doesn’t offer effort levels for this session'}
             disabled={thread?.busy || configuring || !hasEffort} aria-expanded={picker === 'thought_level'}
             onclick={() => toggle('thought_level')}>
             <ChartNoAxesColumn size={14} />
-            <span class="truncate">{selected('thought_level') ?? 'Effort'}</span>
+            <span class="truncate" id="current-effort">{selected('thought_level') ?? 'Effort'}</span>
             <ChevronDown size={12} />
           </button>
           <span class="rule"></span>
@@ -814,46 +830,47 @@
         {/if}
         {#if !project}
           <button class="open-project" aria-label="Open project" aria-describedby="folder-trust" onclick={() => onproject()}>
-            <FolderOpen size={16} />Open project<kbd>{modifier}+O</kbd>
+            <FolderOpen size={16} />Open project<kbd class="keycap">{modifier}+O</kbd>
           </button>
         {:else if thread?.busy}
           {#if canSend}
-            <button class="send" title="Queue message" aria-label="Queue message" onclick={() => submit()}>
+            <button class="send" title={`Queue message (${sendKey})` + (thread.steerable ? ` · Send now (${modifier}+Shift+Enter)` : '')} aria-label="Queue message" onclick={() => submit()}>
               <ArrowUp size={20} />
             </button>
           {/if}
-          <button class="send" title="Stop" aria-label="Stop" onclick={oncancel}>
+          <button class="send stop" title="Stop (Esc)" aria-label="Stop" onclick={oncancel}>
             <Square size={14} fill="currentColor" />
           </button>
         {:else}
-          <button class="send" title={modifiedEnter ? `Send (${modifier}+Enter)` : 'Send (Enter)'} aria-label="Send" disabled={!canSend} onclick={() => submit()}>
+          <button class="send" title={`Send (${sendKey})`} aria-label="Send" disabled={!canSend} onclick={() => submit()}>
             <ArrowRight size={20} />
           </button>
         {/if}
       </div>
       {#if picker && shown.length}
-        <div class={['options', { end: picker === 'mode' }]} popover="manual" {@attach show} role="group" aria-label={groups[picker]}>
-          {#if configuring}
-            <p role="status">Loading {agents[agent].name} settings…</p>
-          {:else if choices?.options.length}
-            {#each choices.options as item, i (item.value)}
-              {const description = $derived(picker === 'mode' && item.description)}
-              <button aria-pressed={item.value === choices.current}
-                aria-label={item.name} aria-describedby={description ? 'mode-' + i : undefined}
-                title={description || undefined}
-                onkeydown={commandKey} onclick={() => picker && choose(picker, item.value)}>
-                {item.name}
-                <!-- Shown as a tooltip, to keep each mode to one line. -->
-                {#if description}<span class="description" id={'mode-' + i}>{description}</span>{/if}
-                <!-- Every row keeps room for the mark, so choosing one never rewraps the text. -->
-                <Check size={14} />
-              </button>
-            {/each}
-          {:else if picker === 'mode'}
-            <p role="status">{agents[agent].name} doesn’t offer permission controls for this session. It may run tools without asking you.</p>
-          {:else}
-            <p role="status">{agents[agent].name} doesn’t offer {picker === 'model' ? 'model selection' : 'effort levels'} for this session.</p>
-          {/if}
+        <div class={['ui-popover', 'options', { end: picker === 'mode' }]} popover="manual" {@attach show}>
+          <div class="settings" role="group" aria-label={groups[picker]}>
+            {#if configuring}
+              <p role="status">Loading {agents[agent].name} settings…</p>
+            {:else if choices?.options.length}
+              {#each choices.options as item, i (item.value)}
+                {const description = $derived(picker === 'mode' && item.description)}
+                <button aria-pressed={item.value === choices.current}
+                  aria-label={item.name} aria-describedby={description ? 'mode-' + i : undefined}
+                  title={description || undefined}
+                  onkeydown={commandKey} onclick={() => picker && choose(picker, item.value)}>
+                  {item.name}
+                  {#if description}<span class="description" id={'mode-' + i}>{description}</span>{/if}
+                  <Check size={16} />
+                </button>
+              {/each}
+            {:else if picker === 'mode'}
+              <p role="status">{agents[agent].name} doesn’t offer permission controls for this session. It may run tools without asking you.</p>
+            {:else}
+              <p role="status">{agents[agent].name} doesn’t offer {picker === 'model' ? 'model selection' : 'effort levels'} for this session.</p>
+            {/if}
+          </div>
+          {#if !configuring && choices?.options.length}{@render keys()}{/if}
         </div>
       {/if}
     </div>
@@ -928,10 +945,10 @@
   }
   h1 {
     flex: none;
-    font: 400 41px/51px 'Newsreader Variable', Georgia, serif;
+    font: 400 43px/51px var(--font-display);
     letter-spacing: -.032em;
-    color: #f0efed;
-    margin: 18px 0 30px;
+    color: var(--display);
+    margin: var(--space-4) 0 var(--space-6);
     text-align: center;
   }
   .composer {
@@ -940,16 +957,16 @@
     /* Controls sit 15px from every edge. Text lines up with the paperclip inside its button.
        The window zooms to 80%, so multiples of 2.5px keep nested edges on whole screen pixels. */
     padding: 15px;
-    background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
+    background: linear-gradient(108deg, color-mix(in srgb, var(--accent) 4%, var(--surface)), var(--surface) 50%, color-mix(in srgb, var(--nimbus-rose) 4%, var(--surface)));
     border: 1px solid var(--edge);
     border-radius: 24px;
-    box-shadow: 0 2px 5px #00000029;
-    transition: border-color 150ms;
+    box-shadow: var(--shadow-card);
+    transition: border-color var(--fast);
   }
   .welcome .composer { flex: none; width: var(--content); }
-  .composer:focus-within { border-color: #798bb6; }
-  .composer.dragging { border-color: var(--accent); background: #232b3a; }
-  .context { display: flex; flex-wrap: wrap; gap: 6px; max-height: 84px; margin-bottom: 8px; overflow-y: auto; scrollbar-width: thin; }
+  .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 44%, var(--edge)); }
+  .composer.dragging { border-color: var(--accent); background: var(--accent-soft); }
+  .context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 90px; margin-bottom: var(--space-2); overflow-y: auto; }
   .attached { display: contents; }
   .message { position: relative; margin: 2px 6px 0; }
   /* Both wrap at the same width, with or without a scrollbar. */
@@ -980,16 +997,17 @@
     color: var(--text);
   }
   .marks { position: absolute; inset: 0; overflow: hidden; color: transparent; }
-  mark { color: inherit; background: #a6bcff1f; border-radius: 4px; }
+  mark { color: inherit; background: var(--pressed); border-radius: var(--space-1); }
   .welcome textarea { min-height: 70px; }
   textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
-  .toolbar { margin-top: 8px; }
-  .toolbar .icon { color: #cdd2d9; margin-right: 8px; }
-  .open-project, .setup { gap: 7px; font-size: 13px; font-weight: 500; border-radius: 18px; height: 37px; }
-  .open-project { margin-left: auto; padding: 0 14px; background: #ebedef; color: #17191c; }
-  .open-project:hover { background: var(--accent); }
-  .open-project kbd { margin-left: 3px; font-weight: 400; color: #505660; }
+  .toolbar { margin-top: var(--space-3); }
+  .toolbar .icon { margin-right: var(--space-2); }
+  .open-project, .setup { gap: 7px; font-size: var(--text-body); font-weight: 500; border-radius: var(--radius-xl); height: 37px; }
+  .open-project { margin-left: auto; padding: 0 10px 0 14px; background: var(--accent); color: var(--on-accent); }
+  .open-project:hover { background: var(--focus); }
+  .open-project:focus-visible, .send:focus-visible { outline-offset: 2px; }
+  .open-project kbd { margin-left: 3px; color: inherit; background: color-mix(in srgb, var(--on-accent) 8%, transparent); border-color: color-mix(in srgb, var(--on-accent) 32%, transparent); box-shadow: none; }
   .setup { margin-right: auto; padding: 0 10px; color: var(--accent); }
   .setup:hover { background: var(--hover); }
   /* A tight toolbar shrinks in stages: the divider, model, then mode.
@@ -998,7 +1016,7 @@
     flex: 0 1e12 9px;
     min-width: 1px;
     height: 16px;
-    background: linear-gradient(#454952, #454952) center / 1px 100% no-repeat;
+    background: linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
   }
   .send {
     flex: none;
@@ -1010,12 +1028,14 @@
     margin-left: 8px;
     border-radius: 50%;
     justify-content: center;
-    background: #ebedef;
-    color: #17191c;
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .send :global(svg) { stroke-width: 2.1; }
-  .send:hover:enabled { background: var(--accent); }
-  .send:disabled { background: #ffffff1a; color: var(--muted); }
+  .send:hover:enabled { background: var(--focus); }
+  .send:disabled { background: var(--pressed); color: var(--muted); }
+  .stop { background: var(--raised); border-color: var(--edge-strong); color: var(--text); }
+  .stop:hover:enabled { background: var(--diff-remove); border-color: var(--danger); color: var(--danger); }
   .agents {
     flex-shrink: 1e6;
     /* Room for a short model name plus an icon for each other agent. */
@@ -1023,8 +1043,8 @@
     margin-right: auto;
     padding: 2.5px;
     gap: 2.5px;
-    background: #17191c;
-    border: 1px solid #36393e;
+    background: var(--panel);
+    border: 1px solid var(--edge);
     border-radius: 22px;
   }
   .agents:not(:has([aria-pressed="true"])) { min-width: max-content; }
@@ -1036,7 +1056,6 @@
     padding-inline: 8px;
     border: 1px solid transparent;
     border-radius: 20px;
-    transition: color 120ms, background 180ms, border-color 180ms, padding 180ms ease-out;
   }
   .agents [aria-pressed="true"] {
     flex: 1 1 auto;
@@ -1044,8 +1063,8 @@
     /* A chevron has 3px of empty space on each side. Leave it out, so the visible gaps match. */
     padding-inline: 12px 9px;
     font-weight: 500;
-    background: #32353b;
-    border-color: #42454b;
+    background: var(--selected);
+    border-color: var(--edge);
   }
   /* The selected agent opens into a pill with its model. The others fold back to an icon. */
   .label {
@@ -1056,13 +1075,12 @@
     overflow: hidden;
     visibility: hidden;
     opacity: 0;
-    interpolate-size: allow-keywords;
-    transition: width 180ms ease-out, opacity 180ms, visibility 180ms;
+    transition: opacity var(--fast);
   }
   [aria-pressed="true"] .label { width: auto; visibility: visible; opacity: 1; }
   .label .truncate { flex: none; max-width: 186px; margin-inline: 7px 4px; }
   [aria-pressed="true"] .truncate { flex: 0 1 auto; }
-  .effort, .mode { height: 30px; padding-inline: 9px; gap: 7px; border-radius: 7px; font-size: 13px; }
+  .effort, .mode { height: 30px; padding-inline: 9px; gap: 7px; border-radius: var(--radius-md); font-size: var(--text-body); }
   /* Icons keep empty space inside their boxes. Pull it in, so spacing is measured from the drawing. */
   .effort > :global(svg), .mode > :global(svg:last-child) { margin-inline: -2.5px; }
   .mode > :global(svg:first-child) { margin-inline: -2px; }
@@ -1070,11 +1088,10 @@
   /* Only as wide as its name. The cap keeps a long one from crowding the toolbar. */
   .mode { flex: 0 1 auto; min-width: 72px; max-width: 180px; }
   .missing { opacity: .4; }
-  .toolbar button:disabled { cursor: default; }
   .toolbar button[aria-expanded] :global(svg:last-child) { color: var(--muted); }
   .toolbar button[aria-expanded="true"] :global(svg:last-child) { transform: rotate(180deg); }
-  .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled, .options button:hover { background: #ffffff14; }
-  .toolbar button[aria-expanded="true"] { anchor-name: --picker; }
+  .agents button:hover:enabled, .effort:hover:enabled, .mode:hover:enabled { background: var(--pressed); }
+  .toolbar button[aria-expanded="true"] { anchor-name: --picker; background: var(--accent-soft); color: var(--focus); }
   /* Lists float over the page. Opening one must never move the composer or conversation. */
   .options {
     inset: auto;
@@ -1083,55 +1100,67 @@
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     width: max-content;
     min-width: 160px;
-    max-width: min(280px, 100% - 16px);
-    max-height: 240px;
+    max-width: min(320px, 100% - 16px);
     margin: 6px 0;
-    padding: 4px;
-    font-size: 13px;
-    color: var(--text);
-    background: linear-gradient(110deg, #20262a, #202226 50%, #282326);
-    border: 1px solid var(--edge);
-    border-radius: 10px;
-    box-shadow: 0 8px 24px #0005;
-    scrollbar-width: thin;
+    padding: var(--space-1);
+    font-size: var(--text-body);
     overscroll-behavior: contain;
-    overflow-y: auto;
-    transition: opacity 120ms;
+    transition: opacity var(--fast);
   }
   @starting-style { .options { opacity: 0; } }
+  .settings { max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
   .options.end { position-area: top span-left; }
   .welcome .options { position-area: bottom span-right; }
   .welcome .options.end { position-area: bottom span-left; }
-  .commands { position-anchor: --composer; position-area: top center; width: 100%; max-width: 100%; max-height: 200px; }
+  .commands { position-anchor: --composer; position-area: top center; width: 100%; max-width: 100%; max-height: 256px; scroll-padding-bottom: 40px; }
   .welcome .commands { position-area: bottom center; }
   .options button {
     position: relative;
     width: 100%;
-    min-height: 28px;
-    padding: 4px 8px;
-    gap: 16px;
+    min-height: 32px;
+    padding: var(--space-1) var(--space-3);
+    gap: var(--space-4);
     justify-content: space-between;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     text-align: left;
     overflow-wrap: anywhere;
   }
   .options button + button { margin-top: 1px; }
-  .options [aria-pressed="true"] { background: #373e43; }
-  .options :global(svg) { color: #a4e2dc; visibility: hidden; }
-  .options [aria-pressed="true"] :global(svg) { visibility: visible; }
-  .commands :global(svg) { visibility: visible; color: var(--muted); }
-  /* Enter picks this one. */
-  .message:focus-within ~ .mentions > :first-child > button:first-child { background: #ffffff14; }
-  .commands form { display: flex; gap: 8px; padding: 6px 13px; }
-  .commands input { flex: 1; min-width: 0; padding: 5px 10px; background: #17191c; border: 1px solid var(--edge); border-radius: 7px; }
-  .commands form button { width: auto; flex: none; margin: 0; padding: 4px 12px; color: var(--accent); }
-  .commands form button:disabled { opacity: .5; cursor: default; }
+  .options button:not(.primary):hover { background: var(--hover); }
+  .options button[aria-pressed="true"], .commands button:focus-visible,
+  .message:focus-within ~ .mentions > :first-child > button:first-child,
+  .message:focus-within ~ .slash > button:first-child { background: var(--selected); }
+  .settings [aria-pressed="false"] :global(svg) { visibility: hidden; }
+  .settings :global(svg), .commands [aria-current="true"] :global(svg) { color: var(--accent); }
+  .commands :global(svg) { color: var(--muted); }
+  .commands form { display: flex; gap: var(--space-2); padding: 6px; }
+  .commands input { flex: 1; min-width: 0; padding: 5px 10px; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius-md); }
+  .commands form button { width: auto; flex: none; }
   .options p { color: var(--muted); padding: 6px 8px; }
-  .options small, .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .options small, .hint { color: var(--muted); font-size: var(--text-sm); font-weight: 400; }
   .hint { margin-left: 6px; }
   .commands button > span { min-width: 0; }
   /* Rows start and end in line with the message below or above them. */
   .commands button, .commands p { padding-inline: 17px; }
+  .keys {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-3);
+    position: sticky;
+    bottom: 0;
+    padding: 7px var(--space-2) 3px;
+    margin-top: var(--space-1);
+    background: var(--surface);
+    border-top: 1px solid var(--edge);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+  .keys span { display: flex; align-items: center; gap: var(--space-1); }
+  .commands:focus-within .complete, .commands:not(:focus-within) .choose { display: none; }
+  .commands .keys { padding-inline: 17px; gap: var(--space-4); }
+  .commands [role="group"] + [role="group"] { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--edge); }
   .slash { grid-template-columns: fit-content(45%) minmax(0, 1fr); column-gap: 12px; }
   .slash:popover-open { display: grid; }
   .slash > * { grid-column: 1 / -1; }
@@ -1139,22 +1168,23 @@
   .slash button > :only-child { grid-column: 1 / -1; }
   .thread-option { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
   .thread-option small { margin-left: auto; flex: none; max-width: 50%; }
-  .thread-option .folder { margin-left: 0; flex: 0 1 auto; max-width: none; }
+  .thread-option .folder { margin-left: 0; flex: 0 1 auto; }
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
   .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
-  .error { order: -1; font-size: 13px; color: #ffb8a5; padding: 0 22px 12px; overflow-wrap: anywhere; }
+  .error { order: -1; font-size: var(--text-body); color: var(--danger); padding: 0 22px 12px; overflow-wrap: anywhere; }
   .welcome .error, .trust { order: 0; width: var(--content); padding: 12px 0 0; text-align: center; }
-  .missingAgent, .trust { font-size: 13px; color: var(--muted); }
-  .error button { color: var(--accent); display: inline; }
+  .missingAgent, .trust { font-size: var(--text-sm); color: var(--muted); }
+  .error button { color: var(--accent); display: inline; margin-left: var(--space-1); }
   .error button:hover { text-decoration: underline; }
-  .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: 12px; gap: 2px 6px; font-size: 13px; }
-  .quick button { gap: 7px; padding: 7px 10px; border-radius: 8px; color: var(--accent); }
+  .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: var(--space-3); gap: 2px 6px; font-size: var(--text-body); }
+  .composer:has(.settings) ~ .quick { visibility: hidden; }
+  .quick button { gap: 7px; padding: 7px 10px; border-radius: var(--radius-md); color: var(--accent); }
   .quick button:hover { background: var(--hover); }
-  .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 22px 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .limit { order: -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 0 22px 12px; font-size: var(--text-sm); line-height: 18px; color: var(--muted); }
   .welcome .limit { order: 0; width: var(--content); padding: 12px 22px 0; }
-  .limit strong { font-weight: 400; color: #ffb8a5; }
-  .limit.reached strong { color: #ffb8b8; }
+  .limit strong { font-weight: 500; color: var(--warning); }
+  .limit.reached strong { color: var(--danger); }
   .limit span { flex: 1; min-width: 120px; }
   .limit button { flex: none; color: var(--accent); }
   .limit button:hover { text-decoration: underline; }
@@ -1166,7 +1196,7 @@
     display: flex;
     gap: 12px;
     align-items: center;
-    font-size: 13px;
+    font-size: var(--text-sm);
     margin-top: 12px;
   }
   .terminal button { color: var(--accent); gap: 5px; flex: none; padding: 4px 0; }
