@@ -1,7 +1,7 @@
 import {
   ElicitationPropertySchema as Property, MultiSelectItems,
   type ElicitationContentValue, type ElicitationSchema, type EnumOption
-} from '@agentclientprotocol/sdk'
+} from '@agentclientprotocol/sdk/unstable'
 import { answerError, type Field, type Form } from '../shared/forms'
 
 function options(items: (string | EnumOption)[]) {

@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { Archive, ArchiveRestore, ArrowRightFromLine, Ellipsis, FolderOpen, Layers } from '@lucide/svelte'
+  import {
+    Archive, ArchiveRestore, ArrowRightFromLine, Copy, Download, Ellipsis, FolderOpen, Layers, Pencil, Pin, PinOff, Search, Tag
+  } from '@lucide/svelte'
   import { canArchive, threadParticipants, type Thread } from './workspace'
 
-  let { thread, modifier, revealLabel, onopen, onhandoff, onoverview, onarchive, onunarchive, onreveal }: {
+  let { thread, modifier, revealLabel, onopen, onrename, ontags, onfind, oncopy, onexport, onhandoff, onoverview, onarchive, onunarchive, onreveal }: {
     thread: Thread
     modifier: string
     revealLabel: string
     onopen: (open: boolean) => void
+    onrename: () => void
+    ontags: () => void
+    onfind: () => void
+    oncopy: () => void
+    onexport: () => void
     onhandoff: () => void
     onoverview: () => void
     onarchive: () => void
@@ -42,6 +49,20 @@
   popovertarget="session-menu"><Ellipsis size={18} /></button>
 <div id="session-menu" class="menu" popover="auto" role="toolbar" aria-orientation="vertical" aria-label="Session actions" tabindex="-1"
   bind:this={menu} onbeforetoggle={event => onopen(event.newState === 'open')} ontoggle={toggled} onkeydown={key}>
+  <button onclick={() => run(onrename)}><Pencil size={15} />Rename session<kbd>F2</kbd></button>
+  {#if !thread.archived}
+    <button onclick={() => run(() => thread.pinned = !thread.pinned)}>
+      {#if thread.pinned}<PinOff size={15} />Unpin session{:else}<Pin size={15} />Pin session{/if}
+    </button>
+  {/if}
+  <button onclick={() => run(ontags)}><Tag size={15} />Edit tags…</button>
+  {#if !thread.terminal}
+    <hr />
+    <button onclick={() => run(onfind)}><Search size={15} />Find in conversation<kbd>{modifier} F</kbd></button>
+    <button onclick={() => run(oncopy)}><Copy size={15} />Copy transcript</button>
+    <button onclick={() => run(onexport)}><Download size={15} />Export transcript…</button>
+  {/if}
+  <hr />
   <button disabled={thread.busy} onclick={() => run(onhandoff)}>
     <ArrowRightFromLine size={15} />Hand off session<kbd>{modifier} Shift H</kbd>
   </button>
@@ -92,6 +113,7 @@
   .menu button:hover:enabled { background: #ffffff14; }
   .menu button:disabled { opacity: .45; cursor: default; }
   .menu button :global(svg) { color: var(--muted); }
+  hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--line); }
   kbd { margin-left: auto; padding-left: 20px; font-size: 12px; color: var(--muted); }
   .usage {
     display: flex;

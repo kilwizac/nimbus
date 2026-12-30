@@ -1,6 +1,6 @@
 import type {
   ElicitationContentValue, PermissionOption, PlanUpdateContent, ToolCallUpdate, ToolCallStatus, UsageUpdate
-} from '@agentclientprotocol/sdk'
+} from '@agentclientprotocol/sdk/unstable'
 import type { Form } from './forms'
 
 export const agentIds = ['codex', 'claude', 'antigravity'] as const
@@ -237,6 +237,18 @@ export interface ForkSessionRequest {
   threadId?: string
 }
 
+// A position in an agent's own history. It stays valid after the session that announced it ends.
+export interface Cursor {
+  session: string
+  id: string
+}
+
+// Replaces a session with one that ends just before an edited message.
+export interface RewindRequest extends SessionKey {
+  newSessionId: string
+  cursor?: Cursor
+}
+
 export interface ForkSessionResult {
   forked: boolean
   settings?: Settings
@@ -287,6 +299,10 @@ export type PromptOutcome = 'completed' | 'stopped' | 'incomplete' | 'failed' | 
 export type SessionUpdate =
   | { type: 'settings'; settings: Settings }
   | { type: 'steerable' }
+  | { type: 'title'; title: string }
+  | { type: 'user'; text: string; messageId?: string; cursor?: Cursor }
+  // Where the conversation can branch: right after this message or tool call.
+  | { type: 'cursor'; cursor: Cursor; messageId?: string; toolCallId?: string }
   | { type: 'closed' }
   | { type: 'review'; id: string; review: Review; refreshed?: boolean }
   | { type: 'dismiss'; id: string }
@@ -300,8 +316,61 @@ export type SessionUpdate =
   | { type: 'status'; text: string }
   | { type: 'error'; text: string }
 
+export interface HomeDraft {
+  text: string
+  attachments?: Attachment[]
+  agent: AgentId
+  project?: string
+}
+
+export interface SavedHistory {
+  // Written by the renderer, which also knows how to read them.
+  threads: unknown[]
+  // Sessions their agent can pick up again.
+  resumable: string[]
+  draft?: HomeDraft
+  // Files that couldn't be read. They're left where they are.
+  unreadable: number
+}
+
+export interface SavedThread {
+  id: string
+  sessionIds: string[]
+  data: string
+}
+
+// A conversation in an agent's own history.
+export interface PastSession {
+  id: string
+  title: string
+  project: Project
+  updatedAt?: number
+  // The Nimbus session that already has it.
+  openAs?: string
+}
+
+export type PastSessions =
+  | { state: 'ready'; sessions: PastSession[] }
+  | { state: 'setup' | 'unsupported' | 'failed' }
+
+export interface ImportedSession {
+  project: Project
+  title: string
+  settings: Settings
+  updates: SessionUpdate[]
+}
+
 export interface Nimbus {
   workspace(): Promise<Workspace>
+  loadHistory(): Promise<SavedHistory>
+  saveThread(thread: SavedThread): Promise<void>
+  deleteThread(id: string): Promise<void>
+  saveDraft(draft: HomeDraft): Promise<void>
+  // Blocks until everything is on disk. Only for when the window is going away.
+  flushHistory(threads: SavedThread[], draft: HomeDraft): void
+  pastSessions(agent: AgentId): Promise<PastSessions>
+  importSession(request: { id: string; agent: AgentId; past: string }): Promise<ImportedSession | null>
+  exportTranscript(name: string, text: string): Promise<boolean>
   checkClis(): Promise<AgentSetup>
   cancelCliCheck(): Promise<void>
   onAgentSetup(callback: (update: AgentSetupUpdate) => void): () => void
@@ -325,6 +394,8 @@ export interface Nimbus {
   resizeClaudeTerminal(id: string, size: TerminalSize): Promise<void>
   onClaudeTerminal(id: string, callback: (data: string | null) => void): () => void
   openProject(): Promise<Project | null>
+  useProject(path: string): Promise<void>
+  forgetProject(path: string): Promise<string[]>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
   // Folders end with a slash.
@@ -342,6 +413,8 @@ export interface Nimbus {
   closeSession(id: string): Promise<void>
   prepareHandoff(request: HandoffPrepareRequest): Promise<HandoffCapsule>
   forkSession(request: ForkSessionRequest): Promise<ForkSessionResult>
+  rewindSession(request: RewindRequest): Promise<ForkSessionResult>
+  renameSession(id: string, title: string): Promise<void>
   auditReview(request: ReviewAuditRequest): Promise<ReviewAuditResult>
   copyText(text: string): Promise<void>
   createWorktree(project: string, label: string): Promise<WorktreeInfo>

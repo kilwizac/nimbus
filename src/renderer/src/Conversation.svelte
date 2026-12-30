@@ -1,20 +1,24 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Attachments from './Attachments.svelte'
   import { splitReferences } from './attachments'
+  import FindBar from './FindBar.svelte'
   import Markdown from './Markdown.svelte'
+  import { preferences } from './preferences.svelte'
   import ToolDetails from './ToolDetails.svelte'
   import {
     agents, contextModes, currentStep, duration, isToolRunning, plainOutput, threadParticipants, type Message, type Thread
   } from './workspace'
 
   let {
-    thread, onbranch, onpromote
+    thread, onbranch, onpromote, onedit
   }: {
     thread: Thread
+    // Replaces a message and everything after it.
+    onedit?: (messageId: string, text: string) => void
     onbranch?: (messageId: string) => void
     onpromote?: (agent: AgentId, messageId: string) => void
   } = $props()
@@ -25,6 +29,35 @@
   // Replies that were already here when the thread opened show in full right away.
   let opened = $state(false)
   onMount(() => { opened = true })
+
+  let content = $state<HTMLDivElement>()
+  let finding = $state(false)
+  let findBar = $state<FindBar>()
+
+  export function find() {
+    if (finding) findBar?.focus()
+    finding = true
+  }
+
+  let editing = $state<{ id: string; text: string }>()
+
+  function resend() {
+    if (!editing?.text.trim() || thread.busy) return
+    const { id, text } = editing
+    editing = undefined
+    onedit?.(id, text.trim())
+  }
+
+  function editKey(event: KeyboardEvent) {
+    if (event.isComposing) return
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      editing = undefined
+    } else if (event.key === 'Enter' && !event.shiftKey && (!preferences.modifiedEnter || event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      resend()
+    }
+  }
 
   let now = $state(Date.now())
   $effect(() => {
@@ -90,8 +123,9 @@
   }
 </script>
 
+{#if finding}<FindBar bind:this={findBar} {content} onclose={() => finding = false} />{/if}
 <div class="log" role="log" aria-label="Conversation">
-  <div class="messages" {@attach watchSize}>
+  <div class="messages" bind:this={content} {@attach watchSize}>
     {#each thread.messages as message (message.id)}
       {#if message.type === 'user'}
         {#if message.attachments?.length}
@@ -100,7 +134,25 @@
             <div><Attachments items={message.attachments.filter(item => item.kind !== 'image')} sent /></div>
           </div>
         {/if}
-        {#if message.text}<p class="user">{#each splitReferences(message.text) as part, i (i)}{#if part.reference}<span class="reference">{part.text}</span>{:else}{part.text}{/if}{/each}</p>{/if}
+        {#if editing?.id === message.id}
+          <div class="edit">
+            <textarea aria-label="Edit message" maxlength="100000" spellcheck="false" bind:value={editing.text} onkeydown={editKey}
+              {@attach node => { node.focus(); node.setSelectionRange(node.value.length, node.value.length) }}></textarea>
+            <div class="edit-actions">
+              <small>Replaces this message and everything after it. File changes stay.</small>
+              <button type="button" onclick={() => editing = undefined}>Cancel</button>
+              <button type="button" class="resend" disabled={!editing.text.trim() || thread.busy} onclick={resend}>Resend</button>
+            </div>
+          </div>
+        {:else if message.text}
+          <div class="prompt">
+            {#if onedit && !thread.busy}
+              <button class="icon" type="button" aria-label="Edit message" title="Edit and resend"
+                onclick={() => editing = { id: message.id, text: message.text }}><Pencil size={14} /></button>
+            {/if}
+            <p class="user">{#each splitReferences(message.text) as part, i (i)}{#if part.reference}<span class="reference">{part.text}</span>{:else}{part.text}{/if}{/each}</p>
+          </div>
+        {/if}
       {:else if message.type === 'divider'}
         <div class="divider">
           <div class="divider-line">
@@ -243,12 +295,38 @@
   .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
-  .user { justify-self: end; max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
+  .prompt { display: flex; align-items: center; justify-content: end; gap: 6px; }
+  .prompt .icon { opacity: 0; transition: opacity 120ms; }
+  .prompt:hover .icon, .prompt .icon:focus-visible { opacity: 1; }
+  .user { max-width: 88%; background: var(--selected); padding: 10px 16px; border-radius: 14px; }
+  .edit { padding: 12px 12px 10px 16px; background: var(--selected); border: 1px solid var(--accent); border-radius: 14px; }
+  .edit textarea {
+    display: block;
+    width: 100%;
+    max-height: 40dvh;
+    field-sizing: content;
+    padding: 0;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.65;
+    color: inherit;
+    background: none;
+    border: 0;
+    outline: none;
+    resize: none;
+  }
+  .edit-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .edit-actions small { margin: 0 auto 0 0; white-space: normal; color: var(--muted); }
+  .edit-actions button { padding: 5px 11px; font-size: 13px; border-radius: 7px; }
+  .edit-actions button:hover:enabled { background: #ffffff14; }
+  .edit-actions .resend { font-weight: 500; color: #162138; background: #b7caff; }
+  .edit-actions .resend:hover:enabled { background: #cbd9ff; }
+  .edit-actions .resend:disabled { opacity: .45; cursor: default; }
   .reference { background: #a6bcff1f; border-radius: 4px; }
   .attachments { justify-self: end; display: grid; gap: 6px; max-width: 88%; }
   .attachments > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
   .attachments > div:empty { display: none; }
-  .attachments + .user { margin-top: -10px; }
+  .attachments + .prompt, .attachments + .edit { margin-top: -10px; }
   .author, .notice { display: flex; align-items: center; gap: 10px; }
   .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; flex-wrap: nowrap; min-width: 0; }
   .pill {

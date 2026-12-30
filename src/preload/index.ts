@@ -3,6 +3,14 @@ import type { AgentId, AgentSetupUpdate, Limits, Nimbus, SessionUpdate, UpdateSt
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
+  loadHistory: () => ipcRenderer.invoke('history:load'),
+  saveThread: thread => ipcRenderer.invoke('history:save', thread),
+  deleteThread: id => ipcRenderer.invoke('history:delete', id),
+  saveDraft: draft => ipcRenderer.invoke('history:draft', draft),
+  flushHistory: (threads, draft) => { ipcRenderer.sendSync('history:flush', threads, draft) },
+  pastSessions: agent => ipcRenderer.invoke('history:past', agent),
+  importSession: request => ipcRenderer.invoke('history:import', request),
+  exportTranscript: (name, text) => ipcRenderer.invoke('history:export', name, text),
   checkClis: () => ipcRenderer.invoke('agent:check-clis'),
   cancelCliCheck: () => ipcRenderer.invoke('agent:cancel-check'),
   onAgentSetup(callback) {
@@ -47,6 +55,8 @@ const nimbus: Nimbus = {
     return () => ipcRenderer.removeListener(channel, listener)
   },
   openProject: () => ipcRenderer.invoke('project:open'),
+  useProject: path => ipcRenderer.invoke('project:use', path),
+  forgetProject: path => ipcRenderer.invoke('project:forget', path),
   revealProject: (path) => ipcRenderer.invoke('project:reveal', path),
   pickFiles: (project) => ipcRenderer.invoke('project:files', project),
   searchFiles: (project, query) => ipcRenderer.invoke('project:search', project, query),
@@ -62,6 +72,8 @@ const nimbus: Nimbus = {
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
   prepareHandoff: (request) => ipcRenderer.invoke('handoff:prepare', request),
   forkSession: (request) => ipcRenderer.invoke('session:fork', request),
+  rewindSession: request => ipcRenderer.invoke('session:rewind', request),
+  renameSession: (id, title) => ipcRenderer.invoke('session:rename', id, title),
   auditReview: (request) => ipcRenderer.invoke('handoff:audit', request),
   copyText: (text) => ipcRenderer.invoke('app:copy', text),
   createWorktree: (project, label) => ipcRenderer.invoke('worktree:create', project, label),

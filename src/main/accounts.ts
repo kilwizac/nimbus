@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { client, methods, type AuthStatusResponse } from '@agentclientprotocol/sdk'
+import { client, methods, type AuthStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { type AccountAction, type AccountState, type AgentId } from '../shared/bridge'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'

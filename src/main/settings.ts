@@ -1,4 +1,4 @@
-import { methods, type ClientConnection, type SessionConfigOption, type SessionModeState } from '@agentclientprotocol/sdk'
+import { methods, type ClientConnection, type SessionConfigOption, type SessionModeState } from '@agentclientprotocol/sdk/unstable'
 import type { Configuration, Setting, Settings } from '../shared/bridge'
 
 // Prefer configOptions when both ACP APIs are present. Older agents publish

@@ -3,20 +3,23 @@ import {
   type ClientConnection, type ContentBlock, type RequestPermissionRequest, type RequestPermissionResponse,
   type NewSessionRequest, type SessionConfigOption, type SessionModeState,
   type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
-} from '@agentclientprotocol/sdk'
+} from '@agentclientprotocol/sdk/unstable'
 import {
-  agents, type AgentId, type Answer, type Attachment, type Choice, type Configuration, type ForkSessionResult,
-  type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Tool
+  agents, type AgentId, type Answer, type Attachment, type Choice, type Configuration, type Cursor, type ForkSessionResult,
+  type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Setting, type Tool
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { withAttachments } from './attachments'
 import { parseForm } from './forms'
 import { buildPromptBlocks } from './handoff'
+import type { SavedSession } from './history'
 import { Reviews } from './reviews'
 import { SessionSettings } from './settings'
 
 const READ_ONLY_MODE_RE = /read[- ]?only/i
+// Context that Nimbus added to a prompt. An agent's history returns it with the person's own words.
+const NIMBUS_CONTEXT_RE = /^<(attached_threads|attachment|cold_read_context|handoff_context|pasted_text)>/
 
 // Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
 function readOnlyMode(options: Choice['options']) {
@@ -48,13 +51,47 @@ export class Session {
   private stopping = false
   private stopTimer?: NodeJS.Timeout
   private closed = false
+  private _canSetTitle = false
+  // Settings from before a restart or an edit, until the agent has them again.
+  private choices?: SavedSession['choices']
+  // The permission mode the agent should be in but isn't. The next message waits until the person knows.
+  private lostMode?: { mode?: string }
+  // The history an agent sends back while Nimbus imports a session.
+  private replay?: SessionUpdate[]
+  // Where a conversation can branch before each of the person's messages.
+  private cursors = new Map<string, Cursor>()
 
   constructor(
     readonly agent: AgentId,
     readonly project: string,
     private readonly launch: Launch,
-    private readonly emit: (update: SessionUpdate) => void
-  ) {}
+    private readonly send: (update: SessionUpdate) => void,
+    saved?: Pick<SavedSession, 'sessionId' | 'choices' | 'modeBeforeReadOnly'>
+  ) {
+    this.choices = saved?.choices
+    if (!saved?.sessionId) return
+    this.sessionId = saved.sessionId
+    this.modeBeforeReadOnly = saved.modeBeforeReadOnly
+    this.resumable = true
+    this.prompted = true
+  }
+
+  private emit(update: SessionUpdate) {
+    if (this.replay) this.replay.push(update)
+    else this.send(update)
+  }
+
+  get saved(): SavedSession {
+    const choices = { ...this.choices }
+    for (const [setting, choice] of Object.entries(this.settings.value)) choices[setting as Setting] = choice.current
+    if (this.lostMode?.mode) choices.mode = this.lostMode.mode
+    return {
+      agent: this.agent, project: this.project, choices,
+      ...(this.resumable && this.prompted && this.sessionId && {
+        sessionId: this.sessionId, modeBeforeReadOnly: this.modeBeforeReadOnly
+      })
+    }
+  }
 
   get canFork(): boolean {
     return this._canFork
@@ -66,6 +103,10 @@ export class Session {
 
   get canEmbeddedContext(): boolean {
     return this._canEmbeddedContext
+  }
+
+  get running(): boolean {
+    return this.operation === 'connecting' || this.operation === 'prompting'
   }
 
   get acpSessionId(): string | undefined {
@@ -129,11 +170,11 @@ export class Session {
     const sessionCaps = info.agentCapabilities?.sessionCapabilities
     this._canFork = !!(sessionCaps as { fork?: unknown } | undefined)?.fork
     this._canSystemPrompt = !!sessionCaps?.systemPrompt
+    this._canSetTitle = !!sessionCaps?.title
     this._canEmbeddedContext = !!info.agentCapabilities?.promptCapabilities?.embeddedContext
     this.canReadImages = !!info.agentCapabilities?.promptCapabilities?.image
     // An extension that the Codex and Claude adapters share.
     this.canSteer = (info._meta?.steering as { supported?: unknown } | undefined)?.supported === true
-    if (this.canSteer) this.emit({ type: 'steerable' })
     return !!sessionCaps?.resume
   }
 
@@ -203,8 +244,40 @@ export class Session {
     this.tools.clear()
   }
 
+  private userText(content: ContentBlock) {
+    switch (content.type) {
+      case 'text': return NIMBUS_CONTEXT_RE.test(content.text) ? '' : content.text
+      case 'image': return '[Image]'
+      case 'resource_link': return '@' + content.name
+      default: return ''
+    }
+  }
+
   private update(update: AcpUpdate) {
     switch (update.sessionUpdate) {
+      case 'user_message_chunk': {
+        // Nimbus already shows what it sent. Only an imported conversation needs these.
+        const text = this.replay && this.userText(update.content)
+        const messageId = update.messageId ?? undefined
+        if (text) this.emit({ type: 'user', text, messageId, cursor: messageId ? this.cursors.get(messageId) : undefined })
+        break
+      }
+      case 'cursor_update': {
+        const { anchor } = update
+        if (!anchor || !update.capabilities?.fork || !this.sessionId) break
+        const cursor = { session: this.sessionId, id: update.cursorId }
+        const messageId = 'messageId' in anchor && typeof anchor.messageId === 'string' ? anchor.messageId : undefined
+        const toolCallId = 'toolCallId' in anchor && typeof anchor.toolCallId === 'string' ? anchor.toolCallId : undefined
+        if (anchor.position === 'before' && anchor.type === 'user_message' && messageId) {
+          this.cursors.set(messageId, cursor)
+          // Claude announces it after the message instead.
+          for (const item of this.replay ?? []) if (item.type === 'user' && item.messageId === messageId) item.cursor = cursor
+        } else if (anchor.position === 'after' && (messageId || toolCallId)) this.emit({ type: 'cursor', cursor, messageId, toolCallId })
+        break
+      }
+      case 'session_info_update':
+        if (update.title?.trim()) this.emit({ type: 'title', title: update.title.trim() })
+        break
       case 'config_option_update':
         this.settings.read(update.configOptions)
         break
@@ -260,12 +333,29 @@ export class Session {
   }
 
   private ensureStarted() {
-    if (this.connection && this.sessionId) return Promise.resolve()
+    // A session that's resuming has a connection and an ID before the agent is ready for a prompt.
+    if (!this.startup && this.connection && this.sessionId) return Promise.resolve()
     this.startup ??= this.start().finally(() => { this.startup = undefined })
     return this.startup
   }
 
-  private async start() {
+  // Puts back what the person had chosen. Only a mode that can't be restored matters enough to stop for.
+  private async restoreChoices(connection: ClientConnection, sessionId: string) {
+    const choices = this.choices
+    if (!choices) return true
+    // A model can change which effort levels and modes there are.
+    for (const setting of ['model', 'thought_level', 'mode'] as const) {
+      const value = choices[setting]
+      if (!value || this.settings.value[setting]?.current === value) continue
+      await this.settings.change(connection, sessionId, { setting, value }).catch(() => {})
+    }
+    this.choices = undefined
+    if (!choices.mode || this.settings.value.mode?.current === choices.mode) return true
+    this.lostMode = { mode: choices.mode }
+    return false
+  }
+
+  private async start(load?: string) {
     const early: SessionNotification[] = []
     let ready = false
     const active = () => this.connection === connection && !this.closed
@@ -290,10 +380,12 @@ export class Session {
 
     const resuming = this.sessionId
     const previousMode = this.settings.value.mode?.current
+    const restoring = !!this.choices
     try {
       const info = await initializeChat(connection)
       const resumable = this.cacheCapabilities(info)
       if (resuming && !resumable) throw new Error('Resume unavailable.')
+      if (load && (!resumable || !info.agentCapabilities?.loadSession)) throw new Error('Load unavailable.')
       const params: NewSessionRequest = {
         cwd: this.project, mcpServers: [],
         ...(!resuming && this.systemPrompt && this._canSystemPrompt && {
@@ -303,15 +395,21 @@ export class Session {
           _meta: { claudeCode: { options: { allowDangerouslySkipPermissions: false } } }
         })
       }
-      const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
-      const session = resuming
+      // A long conversation takes a while to send.
+      const options = { cancellationSignal: AbortSignal.timeout(load ? 180_000 : 45_000), stopWaitingOnCancel: true }
+      const session = load
+        ? { ...await connection.agent.request(methods.agent.session.load, { ...params, sessionId: load }, options), sessionId: load }
+        : resuming
         ? { ...await connection.agent.request(methods.agent.session.resume, { ...params, sessionId: resuming }, options), sessionId: resuming }
         : await connection.agent.request(methods.agent.session.new, params, options)
       if (!active() || this.stopping || connection.signal.aborted) throw new Error('Session closed.')
       this.sessionId = session.sessionId
       this.resumable = resumable
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
-      if (!resuming) {
+      await this.restoreChoices(connection, session.sessionId)
+      const mode = this.settings.value.mode?.current
+      if (resuming && !restoring && previousMode !== mode) this.lostMode ??= { mode: previousMode }
+      if (!resuming && !load) {
         this.modeBeforeReadOnly = undefined
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
@@ -325,24 +423,51 @@ export class Session {
         throw error
       }
       const cause = agentFailure(error, connection, true)
-      if (resuming) throw new Error('Could not resume this conversation. ' + (cause ?? 'Try again or start a new session.'))
+      if (resuming || load) throw new Error(`Could not ${load ? 'open' : 'resume'} this conversation. ` + (cause ?? 'Try again or start a new session.'))
       throw new Error(agents[this.agent].name + ' could not start. ' + (cause ?? 'Check your CLI version, account and project settings.'))
-    }
-    // Never send a queued prompt under silently changed permissions after resume.
-    if (resuming && previousMode !== this.settings.value.mode?.current) {
-      throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
     }
   }
 
-  async forkFrom(source: Session): Promise<ForkSessionResult> {
-    if (this.closed || this.operation || this.connection || this.sessionId) {
-      return { forked: false, reason: 'Target session is already active or closed.' }
+  // Opens a conversation from the agent's own history and returns everything in it.
+  async load(sessionId: string) {
+    if (this.closed || this.operation || this.startup || this.connection || this.sessionId) throw new Error('Session unavailable.')
+    this.operation = 'connecting'
+    const replay: SessionUpdate[] = []
+    this.replay = replay
+    try {
+      await this.start(sessionId)
+      this.prompted = true
+      this.finishTools()
+      return { settings: this.settings.value, updates: replay }
+    } catch (error) {
+      if (error instanceof RequestError && error.code === RequestError.authRequired().code) throw new Error(agents[this.agent].authHelp)
+      throw error
+    } finally {
+      this.replay = undefined
+      this.operation = undefined
     }
+  }
+
+  // Keeps the agent's name for the session the same as the one in Nimbus, when it has a place for it.
+  async rename(title: string) {
+    if (!this.connection || !this.sessionId || !this.prompted || !this._canSetTitle) return
+    await this.connection.agent.request(methods.agent.session.setTitle, { sessionId: this.sessionId, title })
+  }
+
+  async forkFrom(source: Session): Promise<ForkSessionResult> {
     if (source.agent !== this.agent) {
       return { forked: false, reason: 'Native fork requires the same agent.' }
     }
     if (!source.canFork || !source.acpSessionId) {
       return { forked: false, reason: 'This agent session does not support native fork.' }
+    }
+    return this.fork(source.acpSessionId)
+  }
+
+  // Copies a conversation up to a cursor, or all of it.
+  async fork(source: string, cursorId?: string): Promise<ForkSessionResult> {
+    if (this.closed || this.operation || this.connection || this.sessionId) {
+      return { forked: false, reason: 'Target session is already active or closed.' }
     }
 
     this.operation = 'connecting'
@@ -372,8 +497,8 @@ export class Session {
       const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
       const session = await connection.agent.request<
         { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
-        { sessionId: string; cwd: string; mcpServers: [] }
-      >('session/fork', { sessionId: source.acpSessionId, cwd: this.project, mcpServers: [] }, options)
+        { sessionId: string; cwd: string; mcpServers: []; cursorId?: string }
+      >('session/fork', { sessionId: source, cwd: this.project, mcpServers: [], cursorId }, options)
       if (!active() || this.stopping || connection.signal.aborted) {
         throw new Error('Session closed.')
       }
@@ -381,6 +506,9 @@ export class Session {
       this.resumable = resumable
       this.prompted = true
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
+      if (!await this.restoreChoices(connection, session.sessionId)) {
+        throw new Error('Could not keep the permission mode.')
+      }
       if (this.readOnly) {
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
@@ -421,7 +549,7 @@ export class Session {
 
   async preload() {
     if (this.closed) throw new Error('Session closed.')
-    if ((this.connection && this.sessionId) || this.operation) return this.settings.value
+    if ((!this.startup && this.connection && this.sessionId) || this.operation) return this.settings.value
     await this.ensureStarted()
     if (this.closed || !this.sessionId || !this.connection) throw new Error('Session closed.')
     return this.settings.value
@@ -436,6 +564,7 @@ export class Session {
       await this.leaveReadOnlyMode(this.connection, this.sessionId)
       if (change?.setting === 'mode') this.modeBeforeReadOnly = undefined
       if (change) await this.settings.change(this.connection, this.sessionId, change)
+      if (change?.setting === 'mode') this.lostMode = undefined
       return this.settings.value
     } catch (error) {
       throw new Error(this.failure(error))
@@ -456,6 +585,11 @@ export class Session {
         this.emit({ type: 'error', text: agents[this.agent].name + ' can’t read images. Remove them and send again.' })
         return 'unsent'
       }
+      // Never send a queued prompt under silently changed permissions. The agent may have started long before it.
+      if (this.lostMode) {
+        this.lostMode = undefined
+        throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
+      }
       if (context?.readOnly) {
         await this.applyReadOnlyMode(this.connection, this.sessionId)
         if (!readOnlyMode(this.settings.value.mode?.options ?? [])) {
@@ -468,6 +602,7 @@ export class Session {
       this.tools.clear()
       this.prompted = true
       this.operation = 'prompting'
+      if (this.canSteer) this.emit({ type: 'steerable' })
       const prompt = withAttachments(context
         ? buildPromptBlocks(text, context, this._canEmbeddedContext)
         : [{ type: 'text', text }], attachments, this._canEmbeddedContext)

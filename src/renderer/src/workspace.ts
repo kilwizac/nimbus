@@ -1,13 +1,15 @@
-import type { PlanUpdateContent } from '@agentclientprotocol/sdk'
+import type { PlanUpdateContent } from '@agentclientprotocol/sdk/unstable'
 import {
   agents,
   type AgentId,
   type Attachment,
   type Command,
   type ContextMode,
+  type Cursor,
   type HandoffCapsule,
   type HandoffMode,
   type Project,
+  type PromptContextPayload,
   type PromptOutcome,
   type Review,
   type SessionUpdate,
@@ -72,6 +74,9 @@ export interface Message {
   contextMode?: ContextMode
   contextDetail?: string
   promoted?: boolean
+  // Where the agent can branch: just before this message, and right after it.
+  cursor?: Cursor
+  cursorAfter?: Cursor
 }
 
 export interface TaggedReview {
@@ -125,12 +130,19 @@ export interface Thread extends Draft {
   sessions?: Partial<Record<AgentId, ParticipantSession>>
   participants?: AgentId[]
   pendingContextMode?: ContextMode
+  // What a hand-off prepared for the first message.
+  pendingContext?: PromptContextPayload
   handoff?: ThreadHandoffMeta
   attachedThreads?: AttachedThreadRef[]
   // Messages to send once the current turn finishes.
   queue?: QueuedMessage[]
   queuePaused?: boolean
   terminalBanner?: string
+  createdAt?: number
+  // Who named it. Nimbus's own guess gives way to the agent's title, and neither replaces the person's.
+  titled?: 'agent' | 'user'
+  pinned?: boolean
+  tags?: string[]
 }
 
 // What an agent joining a thread sees along with your next message.
@@ -146,6 +158,11 @@ export type ThreadNavigation =
 
 export function hasContent({ draft, attachments }: Pick<Draft, 'draft' | 'attachments'>) {
   return !!draft.trim() || !!attachments?.length
+}
+
+// A message in words, for anything that can't show its attachments. A long paste is part of what the person wrote.
+export function messageText({ text, attachments = [] }: Pick<Message, 'text' | 'attachments'>) {
+  return [text, ...attachments.map(item => item.kind === 'text' ? item.text : `[Attached: ${item.name}]`)].filter(Boolean).join('\n\n')
 }
 
 export function turnCount(thread: Thread) {
@@ -241,7 +258,8 @@ export function findThreadBySession(
     }
   }
   for (const thread of threads) {
-    if (thread.id === sessionId) {
+    // A thread's first session shares its ID until an edit replaces that session.
+    if (thread.id === sessionId && !thread.sessions) {
       return { thread, agent: thread.agent, sessionId: thread.id }
     }
   }
@@ -298,7 +316,8 @@ export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef 
       touchedFiles: []
     }
   }
-  const firstUser = thread.messages.find(m => m.type === 'user')?.text.trim()
+  const firstPrompt = thread.messages.find(m => m.type === 'user')
+  const firstUser = firstPrompt && messageText(firstPrompt).trim()
   const lastReply = thread.messages.findLast(m => m.type === 'text' && m.text.trim())?.text.trim()
   const parts: string[] = []
   if (firstUser) parts.push(`Goal: ${firstUser.slice(0, 180)}`)
@@ -411,7 +430,7 @@ export function append(
   thread: Draft | Thread,
   update:
     | SessionUpdate
-    | { type: 'user'; text: string; attachments?: Attachment[]; steered?: boolean }
+    | { type: 'user'; text: string; messageId?: string; attachments?: Attachment[]; steered?: boolean }
     | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string },
   meta?: { agent?: AgentId; sessionId?: string }
 ) {
@@ -449,6 +468,8 @@ export function append(
     if (mirrorsThread) {
       thread.usage = { ...update.usage, cost: update.usage.cost ?? thread.usage?.cost }
     }
+  } else if (update.type === 'title') {
+    if (isThread) acceptTitle(thread, speaker, update.title)
   } else if (!isThread) {
     if (update.type === 'status' || update.type === 'error') {
       thread.notices = [...thread.notices ?? [], { id: crypto.randomUUID(), ...update, agent: speaker }]
@@ -466,6 +487,10 @@ export function append(
       thread.closed = true
       thread.reviews = []
     }
+  } else if (update.type === 'cursor') {
+    const place = thread.messages.findLast(m => m.type !== 'user' && (m.agent ?? thread.agent) === speaker &&
+      (update.toolCallId ? m.tool?.toolCallId === update.toolCallId : m.messageId === update.messageId))
+    if (place) place.cursorAfter = update.cursor
   } else if (update.type === 'review') {
     const tagged: TaggedReview = {
       ...update,
@@ -531,6 +556,11 @@ export function append(
       last.text += update.text
       return
     }
+    // The parts of one prompt in an imported conversation.
+    if (update.type === 'user' && update.messageId && last?.type === 'user' && last.messageId === update.messageId) {
+      last.text += '\n' + update.text
+      return
+    }
     thread.messages.push({
       id: crypto.randomUUID(),
       ...update,
@@ -540,6 +570,117 @@ export function append(
       ...(coldRead ? { contextMode: 'cold-read' as const } : {})
     })
   }
+}
+
+const longestTitle = 72
+
+// A name for a thread until its agent suggests a better one.
+export function titleFrom(prompt: string) {
+  const lines = prompt.split('\n').map(line => line.trim())
+  const line = lines.find(line => line && !/^(```|---|<)/.test(line)) ?? lines.find(Boolean) ?? 'New session'
+  const plain = line
+    // A reference from the paperclip is a whole path. The file's name is enough.
+    .replace(/@"(?:[^"]*[\\/])?([^"\\/]+)"/g, '$1')
+    .replace(/^(?:#{1,6}|>|[-*])\s+/, '')
+    .replace(/\*\*|`/g, '')
+    .replace(/\s+/g, ' ').trim()
+  const direct = plain.replace(/^(?:(?:hi|hey|hello)[,!. ]+)?(?:(?:can|could|would) you (?:please )?|please |i(?:'|’)?d like you to |i want you to )/i, '')
+  const title = (direct && direct !== plain ? direct[0].toUpperCase() + direct.slice(1) : plain) || line
+  if (title.length <= longestTitle) return title
+  const cut = title.slice(0, longestTitle - 1)
+  const space = cut.lastIndexOf(' ')
+  return (space > longestTitle / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:–—-]+$/, '') + '…'
+}
+
+export function acceptTitle(thread: Thread, agent: AgentId, title: string) {
+  // Agents that join later only name their own part of the conversation.
+  if (thread.titled === 'user' || agent !== threadParticipants(thread)[0]) return
+  const clean = title.replace(/\s+/g, ' ').trim()
+  const prompt = thread.messages.find(m => m.type === 'user')?.text.replace(/\s+/g, ' ').trim() ?? ''
+  // Agents fall back to the prompt itself, the context Nimbus added to it, or the name of what they copied.
+  if (!clean || clean.startsWith('<') || / \(fork\)$/.test(clean) || prompt.startsWith(clean.replace(/(…|\.\.\.)$/, ''))) return
+  thread.title = clean.length > 120 ? clean.slice(0, 119) + '…' : clean
+  thread.titled = 'agent'
+}
+
+export function parseTags(text: string) {
+  const tags = text.split(',').map(tag => tag.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 30)).filter(Boolean)
+  return tags.filter((tag, i) => tags.findIndex(other => other.toLowerCase() === tag.toLowerCase()) === i)
+}
+
+// Where to branch so that the agent forgets a message and everything after it.
+export function editPoint(thread: Thread, messageId: string) {
+  const index = thread.messages.findIndex(m => m.id === messageId && m.type === 'user')
+  if (index < 0) return
+  const message = thread.messages[index]
+  const agent = message.agent ?? thread.agent
+  const earlier = thread.messages.slice(0, index).filter(m => m.type !== 'divider' && (m.agent ?? thread.agent) === agent)
+  const previous = earlier.findLast(m => m.type === 'user' || !!m.messageId || !!m.tool)
+  return {
+    index, agent,
+    // The agent had nothing before this, so a new session is the same thing.
+    first: !earlier.some(m => m.type === 'user'),
+    cursor: message.cursor ?? (previous?.type === 'user' ? undefined : previous?.cursorAfter)
+  }
+}
+
+// What can't outlive the run: anything the agent sends again when it reconnects, and requests nobody can answer now.
+export function threadRecord(thread: Thread) {
+  const {
+    settings: _settings, commands: _commands, steerable: _steerable, reviews: _reviews,
+    configuring: _configuring, preloading: _preloading, stopping: _stopping, ...rest
+  } = thread
+  return {
+    ...rest,
+    messages: thread.messages.map(({ expanded: _expanded, tool, ...message }) => ({
+      ...message,
+      // Agents send a tool's result twice. The copy that's shown is in its content.
+      ...(tool && { tool: { ...tool, rawOutput: tool.content?.length ? undefined : tool.rawOutput } })
+    })),
+    sessions: thread.sessions && Object.fromEntries(Object.entries(thread.sessions).map(([agent, session]) => {
+      const {
+        settings: _settings, commands: _commands, steerable: _steerable,
+        configuring: _configuring, preloading: _preloading, stopping: _stopping, ...kept
+      } = session
+      // Nimbus restores these from its own record. They're here so that changing one counts as a change to the thread.
+      const choices = session.settings && Object.fromEntries(Object.entries(session.settings).map(([key, setting]) => [key, setting.current]))
+      return [agent, { ...kept, ...(choices && { choices }) }]
+    }))
+  }
+}
+
+export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
+  const thread = saved as Thread
+  const interrupted = anySessionBusy(thread)
+  for (const message of thread.messages) {
+    if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
+  }
+  if (interrupted) {
+    thread.messages.push({
+      id: crypto.randomUUID(), type: 'status', text: 'Nimbus closed before this turn finished.', agent: thread.agent
+    })
+    thread.outcome = 'incomplete'
+  }
+  thread.busy = false
+  thread.closed = false
+  // Nothing goes to an agent after a restart until the person says so.
+  if (thread.queue?.length) thread.queuePaused = true
+  for (const item of thread.queue ?? []) item.steering = false
+  if (thread.attention === 'terminal') thread.attention = undefined
+  for (const session of Object.values(ensureSessions(thread))) {
+    session.busy = false
+    session.closed = false
+    // This agent can't pick up where it left off, so it needs to see what was said.
+    if (!resumable.has(session.sessionId)) session.lastSeenTurnIndex = 0
+  }
+  if (!thread.pendingContextMode && startsOver(thread)) thread.pendingContextMode = 'full'
+  return thread
+}
+
+// The current agent has spoken here before, but its session no longer has any of it.
+export function startsOver(thread: Thread) {
+  return thread.sessions?.[thread.agent]?.lastSeenTurnIndex === 0 && thread.sessions[thread.agent]?.role !== 'cold-read' &&
+    thread.messages.some(m => m.type === 'user' && (m.agent ?? thread.agent) === thread.agent)
 }
 
 // The end of a command's output is the useful part, and the page has to lay all of it out.

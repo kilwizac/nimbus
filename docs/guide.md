@@ -11,6 +11,10 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Follow an agent's work](#follow-an-agents-work)
 - [Check your usage](#check-your-usage)
 - [Switch between threads](#switch-between-threads)
+- [Organize your threads](#organize-your-threads)
+- [Edit an earlier message](#edit-an-earlier-message)
+- [Open a past session](#open-a-past-session)
+- [Export a conversation](#export-a-conversation)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Settings](#settings)
 - [Updates](#updates)
@@ -95,7 +99,31 @@ Each open thread has an icon in the sidebar, in the order you created them. A bl
 - **Jump.** Press **Ctrl+1** through **Ctrl+9** to open a thread by its number. Peek shows the numbers.
 - **Archive.** Press **Ctrl+Shift+A** or choose **Archive session** in the session menu to move a settled chat off the sidebar without deleting it. Archived chats stay searchable with **Ctrl+K** and appear at the end of the **Threads** list, where you can also **Archive settled** threads at once. Sending a follow-up in an archived chat brings it back automatically, resuming the agent process when supported.
 
-**Threads** (the magnifying glass in the sidebar, or **Ctrl+K**) lists every active and archived chat and open terminal. Type to search titles, projects and chat messages, including archived threads. Terminal output isn't searched.
+**Threads** (the magnifying glass in the sidebar, or **Ctrl+K**) lists every active and archived chat and open terminal. Type to search titles, projects, tags and chat messages, including archived threads. Terminal output isn't searched. To search only the conversation you're in, press **Ctrl+F**.
+
+## Organize your threads
+
+These are in the session menu (**⋯**):
+
+- **Rename.** Press **F2** or double-click the title. Until you do, Nimbus names the thread after your first message, then uses the agent's own title if it sends one.
+- **Pin.** Pinned threads stay at the top of the sidebar and the **Threads** list.
+- **Tag.** Add as many tags as you like. Choose one in **Threads** to filter by it, or type `#` and the tag.
+
+With more than one project open, **Threads** groups them by project. Choose **Show as one list** to turn that off.
+
+## Edit an earlier message
+
+Point to one of your messages and choose the pencil. Sending the edited message replaces it and everything after it. **Changes the agent already made to your files stay.**
+
+The agent forgets the replaced messages too. If it can't go back to that point, Nimbus starts a new session and gives it the recent messages before your edit.
+
+## Open a past session
+
+Open **Threads** and choose **Open a past session** to continue a conversation you started in Codex, Claude Code or another app that shares their history. You see sessions from the current folder first. If a session belongs to a folder you haven't opened in Nimbus, Nimbus asks before opening it.
+
+## Export a conversation
+
+Choose **Export transcript** in the session menu to save a Markdown file, or **Copy transcript** to paste it somewhere. Read it before you share it, since it can include code, file paths and command output.
 
 ## Keyboard shortcuts
 
@@ -107,6 +135,8 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | **Ctrl+Shift+A** | Archive settled session |
 | **Ctrl+O** | Open a project |
 | **Ctrl+K** | List and search threads |
+| **Ctrl+F** | Find in the conversation |
+| **F2** | Rename session |
 | **Ctrl+B** | Show or hide the sidebar |
 | **Ctrl+,** | Settings |
 | **Ctrl+1** to **Ctrl+9** | Open a thread by number |
@@ -125,17 +155,21 @@ You can change the send key to **Ctrl+Enter** in **Settings → General**. While
 
 Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
-- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, and turn off the confirmation for closing idle sessions. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
+- **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, turn off the confirmation for closing idle sessions, and remove folders you no longer want agents to start in. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
 - **Saved prompts.** Add, edit or delete [prompts you reuse](#save-prompts-you-reuse).
 - **Keyboard shortcuts** and **About.** Look up a shortcut, find your version, check for updates or report a bug.
 
 ## Updates
 
-If you used the Windows installer, Nimbus checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and terminals and clears your conversations, so Nimbus asks first if you have any open. It never restarts by itself. If you don't restart, the update installs when you close Nimbus.
+If you used the Windows installer, Nimbus checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and closes terminals, so Nimbus asks first if you have any threads or unsent messages. Your conversations are still there afterward. It never restarts by itself. If you don't restart, the update installs when you close Nimbus.
 
 **Settings → About** shows the update status and lets you check again. If you use the zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
 
 ## What Nimbus keeps
 
-Nimbus remembers your settings, your saved prompts and which agents have reported plan limits. Closing or reloading the window stops every agent and terminal and clears your conversations, queued messages and attachments from Nimbus. Agents may keep their own history, and any changes they made to your files stay.
+Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
+
+Closing the window stops every agent and terminal. When you send your next message in a saved thread, the agent picks up its session where it left off, in the permission mode you chose. If the agent doesn't support that, Nimbus starts a new session and gives it the recent messages. A queue comes back paused, so nothing is sent until you choose **Resume**. Terminals aren't saved.
+
+Closing a session deletes Nimbus's copy of it. Agents may keep their own history, and any changes they made to your files stay.

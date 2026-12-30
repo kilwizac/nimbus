@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { methods, RequestError } from '@agentclientprotocol/sdk'
+import { methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { z } from 'zod'
 import type { AgentId, LimitPool, LimitWindow, Limits } from '../shared/bridge'
 import { runAccountAction } from './accounts'
