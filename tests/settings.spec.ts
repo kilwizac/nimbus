@@ -31,7 +31,7 @@ test('preferences apply right away and survive a restart', async ({}, info) => {
         .every(item => item.scrollWidth <= item.clientWidth))).toBe(true)
       expect(await settings.evaluate(node => node.scrollHeight <= node.clientHeight)).toBe(true)
     }
-    await expect(settings.getByRole('tabpanel')).toContainText('Version 0.2.1')
+    await expect(settings.getByRole('tabpanel')).toContainText('Version 0.2.2')
   } finally {
     await app.close()
   }
