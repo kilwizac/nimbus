@@ -149,6 +149,63 @@ test('shortcuts work as soon as a dialog is dismissed', async ({}, info) => {
   }
 })
 
+test('opening a first project and choosing a prompt leave the user in control of sending', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
+      const missing = { source: null, reason: 'missing-cli' }
+      const launchers = { codex: { source: 'installed' }, claude: missing, antigravity: missing }
+      ipcMain.removeHandler('workspace')
+      ipcMain.handle('workspace', () => ({ projects: [], platform: process.platform, launchers }))
+      let canceled = false
+      ipcMain.removeHandler('project:open')
+      ipcMain.handle('project:open', () => {
+        if (canceled) return { path: 'atlas', name: 'atlas' }
+        canceled = true
+      })
+      ipcMain.removeHandler('session:preload')
+      ipcMain.handle('session:preload', () => ({
+        mode: { current: 'Ask', options: ['Read-only', 'Ask'].map(name => ({ value: name, name })) }
+      }))
+    })
+    await page.reload()
+    const message = page.getByRole('textbox', { name: 'Message' })
+    const open = page.getByRole('region', { name: 'Prompt' }).getByRole('button', { name: 'Open project', exact: true })
+    await expect(message).toBeFocused()
+    await expect(open).toHaveAccessibleDescription(/folders you trust/)
+    await message.fill('Keep this draft')
+    await open.click()
+    await expect(message).toHaveValue('Keep this draft')
+    await open.click()
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('Keep this draft')
+    const starter = page.getByRole('button', { name: 'Explore codebase' })
+    await expect(starter).toHaveCount(0)
+    await page.keyboard.press('Control+k')
+    await expect(page.getByRole('searchbox')).toBeFocused()
+    await expect(starter).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await message.fill('')
+    await expect(starter).toBeInViewport({ ratio: 1 })
+    await starter.click()
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue(/^Walk me through/)
+    const mode = page.getByRole('button', { name: 'Permission mode', exact: true })
+    await expect(mode).toHaveText('Ask')
+    await mode.press('Enter')
+    await expect(page.getByRole('button', { name: 'Ask', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(page.getByRole('button', { name: 'Read-only', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(message).toBeFocused()
+    await expect(page.getByRole('log')).toHaveCount(0)
+  } finally {
+    await app.close()
+  }
+})
+
 test('the composer switches projects without moving an existing thread or losing its draft', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

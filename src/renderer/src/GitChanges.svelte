@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowUp, Sparkles } from '@lucide/svelte'
+  import { tick } from 'svelte'
+  import { ArrowUp, ListFilter, Sparkles } from '@lucide/svelte'
   import type { AgentId, GitFile, GitStatus, Wording } from '../../shared/bridge'
   import { diffLines } from './attachments'
   import Dialog from './Dialog.svelte'
@@ -19,15 +20,39 @@
   } = $props()
 
   const api = window.nimbus
-  const shownFiles = 200
+  const pageSize = 200
   const words = { added: 'Added', modified: 'Modified', deleted: 'Deleted', renamed: 'Renamed', conflicted: 'Conflict' }
+  let list = $state<HTMLUListElement>()
+  let query = $state('')
+  let shown = $state(pageSize)
   let files = $derived(status.files)
+  let filter = $derived(query.trim().toLowerCase())
+  let matching = $derived(filter ? files.filter(file => file.path.toLowerCase().includes(filter) || file.oldPath?.toLowerCase().includes(filter)) : files)
+  let visible = $derived(matching.slice(0, shown))
   let staged = $derived(files.filter(file => file.staged))
+  let allStaged = $derived(staged.length === files.length && files.every(file => !file.unstaged))
+  let commitCount = $derived(staged.length || files.length)
+  let fileCount = $derived(`${commitCount} ${commitCount === 1 ? 'file' : 'files'}`)
+  let hidden = $derived(commitCount - (staged.length ? visible.filter(file => file.staged).length : visible.length))
+  let scopeId = $derived(files.length && (filter || matching.length > shown) ? 'commit-scope' : undefined)
   let conflicts = $derived(files.some(file => file.unstaged === 'conflicted'))
   let drafting = $derived(repository.drafting?.kind === 'commit')
-  let label = $derived(staged.length ? `Commit ${staged.length} ${staged.length === 1 ? 'file' : 'files'}` : 'Commit all')
+  let label = $derived(staged.length ? `Commit ${fileCount}` : 'Commit all')
   let canCommit = $derived(!!repository.message.trim() && (files.length > 0 || status.operation === 'merge') && !conflicts && !locked && !drafting)
   let viewed = $state.raw<{ path: string; diff?: string; error?: string }>()
+
+  $effect(() => {
+    if (files.length) return
+    query = ''
+    shown = pageSize
+  })
+
+  async function showMore() {
+    const next = shown
+    shown += pageSize
+    await tick()
+    list?.children[next]?.querySelector('button')?.focus()
+  }
 
   // The box shows what Git says, so it changes once Git has.
   function toggle(event: MouseEvent, chosen: GitFile[], on: boolean) {
@@ -61,17 +86,26 @@
 </script>
 
 <section aria-label="Uncommitted changes">
-  <h3>
-    {#if files.length}
-      <input type="checkbox" aria-label="Stage everything" checked={staged.length === files.length && files.every(file => !file.unstaged)}
-        indeterminate={staged.length > 0 && !(staged.length === files.length && files.every(file => !file.unstaged))} disabled={!!locked}
-        onclick={event => toggle(event, files, files.some(file => file.unstaged))} />
+  <div class="heading">
+    <h3>
+      {#if filter}
+        <ListFilter size={14} />
+      {:else if files.length}
+        <input type="checkbox" aria-label="Stage everything" title={locked ?? (allStaged ? 'Unstage everything' : 'Stage everything')}
+          checked={allStaged} indeterminate={staged.length > 0 && !allStaged} disabled={!!locked}
+          onclick={event => toggle(event, files, files.some(file => file.unstaged))} />
+      {/if}
+      Changes{#if files.length}<small role="status">{filter ? `${matching.length} of ` : ''}{files.length}</small>{/if}
+    </h3>
+    {#if files.length > 10 || query}
+      <input type="search" aria-label="Filter changed files" placeholder="Filter by path…" spellcheck="false" bind:value={query}
+        oninput={() => { shown = pageSize; list?.scrollTo(0, 0) }}
+        onkeydown={event => { if (event.key === 'Escape' && query) event.stopPropagation() }} />
     {/if}
-    Changes{#if files.length}<small>{files.length}</small>{/if}
-  </h3>
-  {#if files.length}
-    <ul>
-      {#each files.slice(0, shownFiles) as file (file.path)}
+  </div>
+  {#if matching.length}
+    <ul bind:this={list}>
+      {#each visible as file (file.path)}
         {const kind = $derived(file.unstaged === 'conflicted' ? 'conflicted' : file.staged ?? file.unstaged!)}
         {const slash = $derived(file.path.lastIndexOf('/') + 1)}
         <li>
@@ -84,13 +118,20 @@
         </li>
       {/each}
     </ul>
-    {#if files.length > shownFiles}<p class="hint">And {files.length - shownFiles} more. Committing everything includes them.</p>{/if}
-    {#if conflicts}<p class="hint">Resolve the conflicts, then check those files to mark them as done.</p>{/if}
+    {#if matching.length > shown}
+      <button class="more" onclick={showMore}>Show more ({matching.length - shown})</button>
+    {/if}
+  {:else if files.length}
+    <p class="hint">No matching files.</p>
   {:else}
     <p class="none">Nothing to commit.</p>
   {/if}
+  {#if conflicts}<p class="hint">Resolve the conflicts, then check those files to mark them as done.</p>{/if}
+  {#if scopeId}
+    <p class="hint" id={scopeId}>Next commit: {staged.length ? 'staged' : 'all'} changes in {fileCount}{hidden ? ` (${hidden} hidden)` : ''}.</p>
+  {/if}
   {#if files.length || status.operation === 'merge'}
-    <textarea aria-label="Commit message" placeholder="What changed, and why?" maxlength="100000" bind:value={repository.message} readonly={drafting}
+    <textarea aria-label="Commit message" aria-describedby={scopeId} placeholder="What changed, and why?" maxlength="100000" bind:value={repository.message} readonly={drafting}
       onkeydown={event => {
         if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
         event.preventDefault()
@@ -103,9 +144,9 @@
       {:else if writer}
         <button class="act plain" disabled={!!repository.drafting} title={`${agents[writer].name} reads the changes and suggests a message`} onclick={draft}><Sparkles size={13} />Draft</button>
       {/if}
-      <button class="act end" disabled={!canCommit} title={locked} onclick={() => commit()}>{working === 'commit' ? 'Committing…' : label}</button>
+      <button class="act end" disabled={!canCommit} aria-describedby={scopeId} title={locked} onclick={() => commit()}>{working === 'commit' ? 'Committing…' : label}</button>
       {#if status.remote && status.branch}
-        <button class="act primary" disabled={!canCommit} title={locked ?? `Commit, then push to ${status.remote}/${status.target}`} onclick={() => commit(true)}><ArrowUp size={13} />Commit and push</button>
+        <button class="act primary" disabled={!canCommit} aria-describedby={scopeId} title={locked ?? `Commit, then push to ${status.remote}/${status.target}`} onclick={() => commit(true)}><ArrowUp size={13} />Commit and push</button>
       {/if}
     </div>
   {/if}
@@ -123,7 +164,12 @@
 {/if}
 
 <style>
-  h3 { gap: 10px; }
+  .heading { display: flex; justify-content: space-between; gap: 10px; }
+  h3 { gap: 10px; white-space: nowrap; }
+  input[type="search"] { width: 164px; min-width: 0; height: 26px; }
+  input::placeholder { color: var(--muted); }
+  .more { padding: 4px 0; margin-bottom: 6px; font-weight: 500; color: var(--accent); }
+  .more:hover { text-decoration: underline; }
   ul { max-height: 260px; margin: 0 0 10px; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; }
   li { display: flex; align-items: center; gap: 10px; min-height: 26px; padding-right: 6px; }
   .name { flex: 1; min-width: 0; gap: 8px; height: 26px; text-align: left; }

@@ -169,3 +169,86 @@ test('a reply that arrives at once is spread out, and streaming keeps selected t
     await app.close()
   }
 })
+
+test('Jump to latest resumes the streaming conversation independently of tool output', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const { page, log, send, finish } = await openThread(app)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    const jump = page.getByRole('button', { name: 'Jump to latest' })
+    const fromEnd = () => log.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
+    await send({ type: 'text', text: 'Earlier notes.\n\n'.repeat(32) })
+    await expect(log.getByText('Earlier notes.')).toHaveCount(32)
+    await expect.poll(fromEnd).toBeLessThan(2)
+    await expect(jump).toBeHidden()
+
+    const before = await log.boundingBox()
+    await log.hover()
+    await page.mouse.wheel(0, -400)
+    await expect(jump).toBeInViewport({ ratio: 1 })
+    expect(await log.boundingBox()).toEqual(before)
+    await page.keyboard.press('Control+f')
+    await expect(jump).toBeHidden()
+    await page.getByRole('search', { name: 'Find in conversation' }).getByRole('textbox').press('Escape')
+    await page.getByRole('textbox', { name: 'Message' }).press('Shift+Tab')
+    await expect(jump).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(jump).toBeHidden()
+    await send({ type: 'text', text: 'Still going.\n\n'.repeat(12) })
+    await expect(log.getByText('Still going.')).toHaveCount(12)
+    await expect.poll(fromEnd).toBeLessThan(2)
+
+    await send({ type: 'tool', tool: { toolCallId: 'c', title: 'Run checks', status: 'in_progress' } })
+    await send({ type: 'output', toolCallId: 'c', replace: false, text: 'passed\n'.repeat(80) })
+    await log.locator('summary').click()
+    const output = log.locator('.output')
+    await expect.poll(() => output.evaluate(node => node.scrollTop)).toBeGreaterThan(100)
+    await expect(jump).toBeInViewport()
+    const area = (await log.boundingBox())!
+    expect((await jump.boundingBox())!.y).toBeGreaterThanOrEqual(area.y + area.height)
+    await jump.click()
+    await expect(jump).toBeHidden()
+    const outputEnd = () => output.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
+    await output.hover()
+    await page.mouse.wheel(0, -300)
+    await expect.poll(outputEnd).toBeGreaterThan(100)
+    await send({ type: 'output', toolCallId: 'c', replace: false, text: 'done' })
+    await expect(output).toContainText('done')
+    expect(await outputEnd()).toBeGreaterThan(100)
+    await expect(jump).toBeHidden()
+    await finish()
+  } finally {
+    await app.close()
+  }
+})
+
+test('Copy reply preserves the selected reply’s Markdown and reports clipboard failures', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const { log, send, finish } = await openThread(app)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', (_event, text: string) => {
+        if (text === 'Another reply.') throw new Error('Clipboard unavailable')
+        Object.assign(globalThis, { copied: text })
+      })
+    })
+    const raw = 'A **bold** answer.\n\n```ts\nconst n = 1\n```\n'
+    await send({ type: 'text', messageId: 'a', text: raw })
+    await send({ type: 'text', messageId: 'b', text: 'Another reply.' })
+    await finish()
+    const copy = log.getByRole('button', { name: 'Copy reply' })
+    await expect(copy).toHaveCount(2)
+    await expect(log.getByRole('button', { name: 'Branch from here' })).toHaveCount(2)
+    await copy.first().press('Enter')
+    await expect(log.getByRole('status')).toHaveText('Copied')
+    expect(await app.evaluate(() => (globalThis as unknown as { copied: string }).copied)).toBe(raw)
+
+    await log.getByText('Another reply.').hover()
+    await copy.last().click()
+    await expect(log.getByRole('status')).toHaveText('Couldn’t copy reply')
+    await expect(log.getByRole('status')).toBeHidden()
+  } finally {
+    await app.close()
+  }
+})

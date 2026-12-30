@@ -170,7 +170,7 @@
                 {#if connected}<Check class="verified" size={15} />{:else}<CircleAlert size={14} />{/if}{labels[state]}
               </small>
             {:else if validation && !issue}
-              <small><Check class="verified" size={15} />Ready</small>
+              <small><Check class="verified" size={15} />CLI ready</small>
             {/if}
           {/if}
         </span>

@@ -211,6 +211,49 @@ test('parts of a file are accepted or rejected, and comments go out with the nex
   }
 })
 
+test('jumping to a collapsed file keeps accepted changes and unfinished comments', async ({}, info) => {
+  const fixture = setup(info, [
+    { when: 'first', files: { 'a.ts': edited } },
+    { when: 'more', files: { 'b.md': numbers(1, 150), 'src/c.ts': numbers(1, 501) } }
+  ])
+  try {
+    const page = await fixture.open()
+    await send(page, 'first')
+    await send(page, 'more')
+    await turns(page).first().getByRole('button', { name: 'Review' }).click()
+    const jump = changes(page).getByRole('combobox', { name: 'Jump to file' })
+    await expect(file(page, 'a.ts')).toBeVisible()
+    await expect(jump).toHaveCount(0)
+    await changes(page).getByRole('combobox', { name: 'Show changes from' }).selectOption('')
+
+    const last = file(page, 'src/c.ts')
+    const heading = last.getByRole('button', { name: /^src\/c\.ts/ })
+    await expect(heading).toHaveAttribute('aria-expanded', 'false')
+    await expect(heading).not.toBeInViewport()
+    await file(page, 'a.ts').getByRole('button', { name: 'Comment', exact: true }).first().click()
+    const editor = page.getByRole('textbox', { name: 'Comment on a.ts line 5' })
+    await editor.fill('Use a number')
+
+    await jump.press('Space')
+    await page.keyboard.press('End')
+    await page.keyboard.press('Enter')
+    await expect(heading).toBeFocused()
+    await expect(last.getByRole('row').first()).toBeInViewport()
+    await expect(jump).toBeInViewport()
+    await last.getByRole('button', { name: 'Accept src/c.ts' }).click()
+    await jump.click()
+    await expect(jump.getByRole('option')).toHaveText(['a.ts', 'b.md', 'src/c.ts · Accepted'])
+    await jump.getByRole('option', { name: 'a.ts' }).click()
+    await expect(editor).toBeInViewport()
+    await expect(editor).toHaveValue('Use a number')
+    await jump.selectOption('src/c.ts')
+    await expect(last.getByRole('button', { name: 'Accepted src/c.ts' })).toBeInViewport()
+    await expect(last.getByRole('row').first()).toBeInViewport()
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('another agent reviews without editing, and its findings can be sent on, dismissed or stopped', async ({}, info) => {
   const review = {
     when: 'Review the code changes below', reply: reviewReply([
