@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Copy, FileDiff, GitBranch, GitPullRequest, PanelLeft, X
+    Archive, ArrowUpRight, BookOpen, Bug, Check, CircleAlert, Copy, FileDiff, Gauge, GitBranch,
+    GitPullRequest, LoaderCircle, PanelLeft, Tag, TriangleAlert, X
   } from '@lucide/svelte'
   import {
     agentIds, agentInstalled, chatAvailable, maxAttachments,
@@ -61,6 +62,8 @@
   let settingsSection = $state<'prompts' | 'connections'>()
   let query = $state('')
   let error = $state('')
+  let pathFeedback = $state.raw<{ folder: string; text: string; failed?: boolean }>()
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined
   let workspace = $state<Workspace>()
   let path = $state('')
   let threads = $state<Thread[]>([])
@@ -374,6 +377,7 @@
     return () => {
       unmounted = true
       clearTimeout(undoTimer)
+      clearTimeout(feedbackTimer)
       stopAgentSetup()
       stopOpening()
       stopUpdates()
@@ -697,6 +701,21 @@
   async function copyTranscript(thread: Thread) {
     try { await api.copyText(transcript(thread)) }
     catch (e) { error = 'Couldn’t copy the transcript. ' + errorText(e) }
+  }
+
+  async function copyPath(button: HTMLButtonElement, folder: string, kind: string) {
+    pathFeedback = undefined
+    let failed = false
+    try {
+      await api.copyText(folder)
+    } catch {
+      failed = true
+    }
+    if (document.activeElement !== button) return
+    const text = failed ? `Couldn’t copy ${kind.toLowerCase()} path` : `${kind} path copied`
+    pathFeedback = { folder, text, failed }
+    clearTimeout(feedbackTimer)
+    feedbackTimer = setTimeout(() => pathFeedback = undefined, failed ? 4000 : 1800)
   }
 
   async function exportTranscript(thread: Thread) {
@@ -1707,10 +1726,26 @@
 <svelte:window onkeydowncapture={threadKey} onkeydown={keyboard} onkeyup={releaseThreadKey}
   onfocus={handleFocus} onblur={handleBlur} onbeforeunload={saveBeforeClosing} />
 
+{#snippet pathButton(folder: string, kind: 'Project' | 'Worktree')}
+  {const feedback = $derived(pathFeedback?.folder === folder ? pathFeedback : undefined)}
+  <div class="path-copy">
+    <button class="icon" aria-label={'Copy ' + kind.toLowerCase() + ' path'} title={`Copy ${kind.toLowerCase()} path\n${folder}`}
+      onclick={event => copyPath(event.currentTarget, folder, kind)} onblur={() => pathFeedback = undefined}>
+      {#if feedback?.failed}<CircleAlert size={16} color="var(--danger)" />
+      {:else if feedback}<Check size={16} color="var(--success)" />
+      {:else}<Copy size={15} />{/if}
+    </button>
+    {#if feedback}
+      <span class="ui-popover" role={feedback.failed ? 'alert' : 'status'}>{feedback.text}</span>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet shortcuts(items = starters)}
   {#each items as starter (starter.name)}
     <button class="shortcut" title={starter.prompt} onclick={() => fillPrompt(starter.prompt)}>
-      <starter.icon size={15} />{starter.name}
+      <starter.icon size={16} />{starter.name}
+      {#if panel === 'Threads'}<ArrowUpRight size={15} />{/if}
     </button>
   {/each}
 {/snippet}
@@ -1726,11 +1761,12 @@
         : hiddenAttention === 'problem' ? ' · Thread ran into a problem'
         : hiddenAttention === 'ready' ? ' · Finished thread ready' : '')}
       aria-expanded={sidebar} onclick={toggleSidebar}>
-      <Wordmark width={66} />
-      <span class={['toggle-icon', hiddenAttention]}><PanelLeft size={17} /></span>
+      <Wordmark width={82} />
+      <span class={['toggle-icon', hiddenAttention]}><PanelLeft size={18} /></span>
     </button>
     {#if workspace}
       <ProjectPicker {project} projects={workspace.projects} inThread={!!active} onproject={openProject} />
+      {#if project}{@render pathButton(active?.worktree?.parentProject ?? project.path, 'Project')}{/if}
       {#if repository}<GitButton {repository} busy={working} open={preferences.gitPanel} {modifier} onclick={toggleGit} />{/if}
       {#if workspace.update?.state === 'ready'}
         <UpdateButton bind:this={updateButton} version={workspace.update.version}
@@ -1748,20 +1784,40 @@
     <main>
       {#if active}
         <div class="session-bar">
-          {#key active.id}
-            {const thread = $derived(active)}
-            <ThreadTitle bind:this={threadTitle} title={thread.title} onrename={title => rename(thread, title)} />
-          {/key}
-          {#if active.issue}
-            {const { key, title, url } = $derived(active.issue)}
-            <button class="badge issue" title={title} aria-label={'Open issue ' + key} onclick={() => api.openPage(url).catch(e => error = errorText(e))}>{key}</button>
-          {/if}
-          {#each active.tags ?? [] as tag (tag)}<span class="badge truncate">{tag}</span>{/each}
-          {#if active.archived}
-            <span class="badge">Archived</span>
-          {/if}
+          <div class="identity">
+            <div class="session-name">
+              {#key active.id}
+                {const thread = $derived(active)}
+                <ThreadTitle bind:this={threadTitle} title={thread.title} onrename={title => rename(thread, title)} />
+              {/key}
+            </div>
+            {#if active.issue || active.tags?.length || active.archived}
+              <div class="metadata">
+                {#if active.issue}
+                  {const { key, title, url } = $derived(active.issue)}
+                  <button class="ui-badge issue" data-tone="accent" {title} aria-label={'Open issue ' + key}
+                    onclick={() => api.openPage(url).catch(e => error = errorText(e))}>
+                    <span class="truncate">{key}</span><ArrowUpRight size={13} />
+                  </button>
+                {/if}
+                {#if active.tags?.length}
+                  {const tags = $derived(active.tags)}
+                  <button class="tags" title={tags.join(', ')} aria-label={'Edit session tags: ' + tags.join(', ')} onclick={() => show('Tags')}>
+                    {#each tags.slice(0, 2) as tag (tag)}
+                      <span class="ui-badge tag"><span class="truncate">{tag}</span></span>
+                    {/each}
+                    {#if tags.length > 2}<span class="extra">+{tags.length - 2}</span>{/if}
+                    <span class="ui-badge count"><Tag size={13} />{tags.length}</span>
+                  </button>
+                {/if}
+                {#if active.archived}<span class="ui-badge">Archived</span>{/if}
+              </div>
+            {/if}
+          </div>
           {#if contextUsed >= 75}
-            <span class="usage" title="Latest context use reported by the agent">{contextUsed}% context used</span>
+            <span class="usage" title="{contextUsed}% context used · Latest context use reported by the agent">
+              <Gauge size={15} />{contextUsed}%<span> context used</span>
+            </span>
           {/if}
           {#if !active.terminal}
             <button class={['changes', { on: reviewing }]} aria-pressed={reviewing} title={`${reviewing ? 'Back to the conversation' : 'See what changed'} (${modifier}+Shift+D)`}
@@ -1782,47 +1838,60 @@
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
         </div>
         {#if active.worktree}
-          {@const wt = active.worktree}
+          {const wt = $derived(active.worktree)}
           <div class="worktree-bar" role="region" aria-label="Isolated worktree">
-            <GitBranch size={13} />
-            <span class="wt-branch truncate" title={wt.path}>{wt.branch}</span>
-            {#if worktreeMessage}
-              <span class={['wt-msg', worktreeMessage.tone]} role="status">{worktreeMessage.text}</span>
-            {/if}
-            <button class="wt-action apply" disabled={worktreeBusy} onclick={() => applyActiveWorktree()}>
+            <div class="worktree-name">
+              {#if worktreeBusy}<LoaderCircle class="spin" size={16} />{:else}<GitBranch size={16} />{/if}
+              <code class="truncate" title={wt.branch + '\n' + wt.path}>{wt.branch}</code>
+              {@render pathButton(wt.path, 'Worktree')}
+            </div>
+            <button class="ui-button apply" disabled={worktreeBusy} onclick={() => applyActiveWorktree()}>
               Apply to project
             </button>
-            <button class="wt-action discard" disabled={worktreeBusy} onclick={() => discardActiveWorktree()}>
+            <button class="ui-button discard" disabled={worktreeBusy} onclick={() => discardActiveWorktree()}>
               Discard worktree
             </button>
+            {#if worktreeMessage}
+              <span class={['wt-msg', worktreeMessage.tone]} role="status">
+                {#if worktreeMessage.tone === 'ok'}<Check size={16} />{:else}<TriangleAlert size={16} />{/if}
+                {worktreeMessage.text}
+              </span>
+            {/if}
           </div>
         {/if}
       {/if}
 
-      {#if error}
-        <div class="error" role="alert">{error}<button class="icon" aria-label="Dismiss" onclick={() => error = ''}><X size={16} /></button></div>
-      {/if}
-
-      {#if cleanUpMessage}
-        <div class="undo" role="status"><span>{cleanUpMessage}</span><button class="icon" aria-label="Dismiss" onclick={() => cleanUpMessage = ''}><X size={15} /></button></div>
-      {:else if undoArchive && !panel}
-        <div class="undo" role="status"
-          onpointerenter={() => { undoPaused = true; clearTimeout(undoTimer) }}
-          onpointerleave={() => { undoPaused = false; scheduleUndoHide() }}
-          onfocusin={() => { undoPaused = true; clearTimeout(undoTimer) }}
-          onfocusout={() => { undoPaused = false; scheduleUndoHide() }}>
-          <span>{undoArchive.message}</span>
-          <button class="undo-action" onclick={undoLastArchive}>Undo</button>
-          <button class="icon" aria-label="Dismiss" onclick={clearUndo}><X size={15} /></button>
-        </div>
-      {/if}
+      <div class="feedback">
+        {#if error}
+          <div class="error ui-popover" role="alert">
+            <CircleAlert size={17} /><span>{error}</span>
+            <button class="icon" aria-label="Dismiss" onclick={() => error = ''}><X size={16} /></button>
+          </div>
+        {/if}
+        {#if cleanUpMessage}
+          <div class="undo ui-popover" role="status">
+            <Check size={17} /><span>{cleanUpMessage}</span>
+            <button class="icon" aria-label="Dismiss" onclick={() => cleanUpMessage = ''}><X size={15} /></button>
+          </div>
+        {:else if undoArchive && !panel}
+          <div class="undo ui-popover" role="status"
+            onpointerenter={() => { undoPaused = true; clearTimeout(undoTimer) }}
+            onpointerleave={() => { undoPaused = false; scheduleUndoHide() }}
+            onfocusin={() => { undoPaused = true; clearTimeout(undoTimer) }}
+            onfocusout={() => { undoPaused = false; scheduleUndoHide() }}>
+            <Archive size={16} /><span>{undoArchive.message}</span>
+            <button class="undo-action" onclick={undoLastArchive}>Undo</button>
+            <button class="icon" aria-label="Dismiss" onclick={clearUndo}><X size={15} /></button>
+          </div>
+        {/if}
+      </div>
 
       {#if workspace}
         <div class="stage" data-width={active && !active.terminal ? preferences.threadWidth : undefined}
           style:--thread-size={active && preferences.threadSize ? `${preferences.threadSize}px` : undefined}>
           {#if active?.terminal && active.terminalBanner}
             <div class="terminal-banner" role="status">
-              <Copy size={13} />
+              <Copy size={16} />
               <span>{active.terminalBanner}</span>
               <button class="icon" aria-label="Dismiss" onclick={() => { if (active) active.terminalBanner = undefined }}>
                 <X size={14} />
@@ -1962,19 +2031,19 @@
         canIsolate={repository?.status?.state === 'ready' && !!repository.status.head} onstart={startFromIssue}
         onsettings={() => { show('Settings'); settingsSection = 'connections' }} />
     {:else if panel === 'Discard worktree' && losing}
-      <p>This deletes {describeWork(losing)}. You can’t get this work back.</p>
+      <p class="losing"><TriangleAlert size={17} />This deletes {describeWork(losing)}. You can’t get this work back.</p>
       <div class="actions">
-        <button onclick={() => panel = undefined}>Cancel</button>
-        <button onclick={() => { panel = undefined; void discardActiveWorktree(true) }}>Discard worktree</button>
+        <button class="ui-button" onclick={() => panel = undefined}>Cancel</button>
+        <button class="ui-button danger" onclick={() => { panel = undefined; void discardActiveWorktree(true) }}>Discard worktree</button>
       </div>
     {:else if panel === 'Close session'}
       <p>{closing?.terminal
         ? 'This will close the terminal and stop any work still running in it.'
         : 'This will stop the agent and remove the conversation from Nimbus.'}</p>
-      {#if losing}<p class="losing">Its worktree goes too, with {describeWork(losing)}. You can’t get this work back.</p>{/if}
+      {#if losing}<p class="losing"><TriangleAlert size={17} />Its worktree goes too, with {describeWork(losing)}. You can’t get this work back.</p>{/if}
       <div class="actions">
-        <button onclick={() => panel = undefined}>Cancel</button>
-        <button onclick={() => closing && closeSession(closing)}>{losing ? 'Close and delete work' : 'Close session'}</button>
+        <button class="ui-button" onclick={() => panel = undefined}>Cancel</button>
+        <button class="ui-button danger" onclick={() => closing && closeSession(closing)}>{losing ? 'Close and delete work' : 'Close session'}</button>
       </div>
     {/if}
   </Dialog>
@@ -1985,35 +2054,60 @@
   header {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: var(--space-2);
     height: 50px;
     flex: none;
-    padding-left: 21px;
-    border-bottom: 1px solid #26282d;
+    padding-left: var(--space-5);
+    padding-right: calc(188px * 100 / var(--scale, 100));
+    border-bottom: 1px solid var(--line);
     -webkit-app-region: drag;
   }
   /* The window buttons keep their size when the interface scales. They're wider from macOS 26. */
-  .mac header { padding-left: calc(108px * 100 / var(--scale, 100)); }
+  .mac header { padding-left: calc(108px * 100 / var(--scale, 100)); padding-right: var(--space-5); }
   .brand {
-    gap: 10px;
-    height: 23px;
-    border-radius: 5px;
+    gap: var(--space-5);
+    flex: none;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    color: var(--display);
   }
-  .brand:hover { color: white; }
-  .toggle-icon { position: relative; display: flex; align-items: center; margin-left: 18px; color: var(--muted); }
+  .toggle-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+    color: var(--muted);
+  }
+  .brand:hover .toggle-icon { background: var(--hover); color: var(--text); }
   .toggle-icon.waiting::after, .toggle-icon.problem::after, .toggle-icon.ready::after {
     content: '';
     position: absolute;
-    top: -3px;
-    right: -4px;
+    top: 2px;
+    right: 2px;
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    border: 1.5px solid #111216;
+    border: 1.5px solid var(--canvas);
   }
-  .toggle-icon.waiting::after { background: #f6c676; }
-  .toggle-icon.problem::after { background: #f08d95; }
-  .toggle-icon.ready::after { background: #7fd1a5; }
+  .toggle-icon.waiting::after { background: var(--warning); }
+  .toggle-icon.problem::after { background: var(--danger); }
+  .toggle-icon.ready::after { background: var(--success); }
+  .path-copy { position: relative; flex: none; }
+  header .path-copy { margin-left: -5px; }
+  .path-copy span {
+    position: absolute;
+    z-index: 3;
+    top: calc(100% + 6px);
+    left: 50%;
+    translate: -50%;
+    padding: 6px 10px;
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .path-copy [role="alert"] { color: var(--danger); }
   .workspace { position: relative; display: flex; flex: 1; min-height: 0; }
   main {
     position: relative;
@@ -2023,71 +2117,91 @@
     flex: 1;
     --content: min(690px, 100% - 40px);
   }
-  .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
-  .changes { flex: none; gap: 7px; height: 30px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }
-  .changes:hover { color: var(--text); background: #ffffff0f; }
-  .changes.on { color: var(--text); background: var(--selected); }
-  .worktree-bar {
+  .session-bar {
+    container: session / inline-size;
     display: flex;
     align-items: center;
-    flex-shrink: 0;
-    gap: 9px;
-    min-height: 36px;
-    padding: 5px 18px 5px 26px;
-    font-size: 12px;
-    color: var(--muted);
-    background: #17191e;
-    border-top: 1px solid var(--line);
+    flex: none;
+    min-height: 62px;
+    padding: var(--space-1) var(--space-4) var(--space-1) var(--space-6);
+    gap: var(--space-2);
     border-bottom: 1px solid var(--line);
   }
-  .wt-branch {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: #cfd6e3;
-    max-width: 240px;
-  }
-  .wt-msg { font-size: 12px; color: #7fd1a5; }
-  .wt-msg.warn { color: #f6c676; }
-  .wt-action {
-    flex: none;
-    padding: 3px 9px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    color: var(--text);
-  }
-  .wt-action.apply { margin-left: auto; color: #b7caff; border-color: #394868; }
-  .wt-action.apply:hover:enabled { background: #262f42; border-color: var(--accent); }
-  .wt-action.discard { color: var(--muted); }
-  .wt-action.discard:hover:enabled { color: #ffacac; border-color: #5b373c; background: #2a1d20; }
-  .wt-action:disabled { opacity: .45; cursor: default; }
-  .terminal-banner {
+  .identity, .session-name, .metadata, .worktree-name {
     display: flex;
     align-items: center;
-    flex-shrink: 0;
-    gap: 8px;
-    padding: 7px 14px 7px 20px;
-    font-size: 12.5px;
-    color: #cfd9ed;
-    background: #1d222e;
-    border-bottom: 1px solid #2e3748;
+    gap: 6px;
+    min-width: 0;
   }
-  .terminal-banner span { flex: 1; }
-  .badge {
-    max-width: 140px;
-    font-size: 12px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    color: var(--muted);
-    background: var(--surface);
-    border: 1px solid var(--edge);
+  .identity, .session-name, .worktree-name { flex: 1; }
+  .identity { gap: var(--space-3); }
+  .metadata { max-width: 50%; }
+  .issue { min-width: 0; max-width: 150px; }
+  .issue:hover { border-color: var(--accent); }
+  .tags { min-width: 0; gap: var(--space-1); border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--muted); }
+  .tags:focus-visible { outline-offset: 2px; }
+  .tags:hover .ui-badge { color: var(--text); }
+  .tag { min-width: 0; max-width: 148px; }
+  .count { display: none; }
+  .usage {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    color: var(--warning);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
-  .issue { flex: none; color: #cfd6e3; }
-  .issue:hover { border-color: #50545d; }
-  .losing { margin-top: 10px; color: #f6c676; }
-  .usage { font-size: 12px; color: #f6c676; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  @container session (max-width: 960px) {
+    .usage span, .tags .tag, .extra { display: none; }
+    .count { display: inline-flex; }
+  }
+  @container session (max-width: 680px) {
+    .identity { flex-direction: column; align-items: stretch; gap: 0; }
+    .metadata { max-width: 100%; }
+    .session-name { flex: auto; }
+  }
+  .changes {
+    flex: none;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .changes:hover { color: var(--text); background: var(--hover); }
+  .changes.on { color: var(--accent); background: var(--accent-soft); }
+  .worktree-bar, .terminal-banner {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--space-2);
+    padding: 7px var(--space-4) 7px var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--accent);
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .worktree-bar { flex-wrap: wrap; }
+  .worktree-name { min-width: 118px; }
+  .worktree-name code, .terminal-banner span { color: var(--text); }
+  .terminal-banner span { flex: 1; }
+  .wt-msg {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    flex: 0 0 100%;
+    max-height: 12vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    color: var(--success);
+  }
+  .wt-msg.warn { color: var(--warning); }
+  .apply { color: var(--accent); }
+  .discard { color: var(--muted); }
+  .discard:hover:enabled, .danger:hover:enabled { color: var(--danger); border-color: var(--danger); }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -2101,46 +2215,68 @@
   .stage[data-width="Compact"] { --thread-width: 690px; }
   .stage[data-width="Full width"] { --thread-width: 100cqw; }
   /* Floats over the session instead of pushing it down. */
-  .error, .undo {
-    position: absolute;
+  .feedback {
+    position: relative;
+    top: var(--space-2);
     z-index: 1;
-    left: 50%;
-    translate: -50%;
+    height: 0;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .error, .undo {
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-2);
+    width: max-content;
     max-width: var(--content);
     padding: 6px 8px 6px 16px;
-    border-radius: 12px;
-    box-shadow: 0 8px 24px #0005;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
+  .error span, .undo span { max-height: 24vh; overflow: auto; overflow-wrap: anywhere; user-select: text; }
   .error {
-    top: 70px;
-    overflow-wrap: anywhere;
-    color: #ffb8b8;
-    background: #2a1d20;
-    border: 1px solid #5b373c;
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 8%, var(--panel));
+    border-color: color-mix(in srgb, var(--danger) 32%, var(--panel));
   }
-  .undo {
-    top: 16px;
-    font-size: 13px;
-    color: var(--text);
-    background: #1f222a;
-    border: 1px solid var(--edge);
+  .undo-action { color: var(--accent); padding: 5px 8px; border-radius: var(--radius-sm); font-weight: 550; }
+  .undo-action:hover { background: var(--hover); }
+  p { color: var(--muted); font-size: var(--text-body); line-height: 1.6; }
+  .losing {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    color: var(--warning);
+    padding: var(--space-3);
+    background: color-mix(in srgb, var(--warning) 7%, transparent);
+    border-radius: var(--radius-md);
   }
-  .undo-action { color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
-  .undo-action:hover { text-decoration: underline; }
-  small { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
-  p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-  .actions button { background: var(--surface); border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; }
-  .shortcut { gap: 7px; padding: 7px 10px; border-radius: 8px; color: var(--muted); }
+  p + .losing { margin-top: var(--space-3); }
+  .actions { display: flex; gap: var(--space-2); justify-content: end; margin-top: var(--space-5); }
+  .danger {
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+    background: color-mix(in srgb, var(--danger) 9%, transparent);
+  }
+  .shortcut {
+    gap: 7px;
+    padding: 7px 10px;
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--muted);
+  }
   .shortcut:hover { color: var(--text); background: var(--hover); }
-  .starters { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
-  .starters small { display: block; padding: 6px 0; }
-  .starters .shortcut { width: calc(100% + 20px); min-height: 40px; margin-inline: -10px; gap: 10px; color: var(--text); }
-  .actions { display: flex; gap: 10px; justify-content: end; margin-top: 20px; }
-  .actions button:last-child { color: #ffb8b8; }
+  .shortcut :global(svg:first-child) { color: var(--accent); }
+  .starters { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-top: var(--space-3); }
+  .starters small { display: block; padding-bottom: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
+  .starters .shortcut { width: calc(100% + 20px); min-height: 38px; margin-inline: -10px; gap: 10px; color: var(--text); }
+  .starters .shortcut :global(svg:last-child) { margin-left: auto; color: var(--muted); }
   @media (max-height: 720px) {
-    .session-bar { height: 50px; }
+    .session-bar { min-height: 50px; }
   }
 </style>
