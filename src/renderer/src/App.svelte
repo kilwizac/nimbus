@@ -934,6 +934,7 @@
         await api.copyText(markdown)
       } catch (e) {
         error = 'Couldn’t copy handoff brief. ' + errorText(e)
+        return
       }
       if (options.archiveSource && canArchive(source)) archiveThreads([source])
       const existing = threads.find(t => t.terminal && !t.closed && t.project.path === source.project.path)

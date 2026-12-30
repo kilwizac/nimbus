@@ -994,6 +994,21 @@ test('Claude terminal bridge copies brief to terminal and never leaks terminal t
     expect(serialized).toContain('src/index.ts')
     expect(serialized).not.toContain('TOP_SECRET_TERMINAL_OUTPUT')
 
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('app:copy')
+      ipcMain.handle('app:copy', () => { throw new Error('Clipboard unavailable') })
+    })
+    await page.getByRole('button', { name: 'Session menu' }).click()
+    await page.getByRole('button', { name: 'Hand off session' }).click()
+    await dialog.getByRole('radio', { name: 'Claude Code terminal' }).click()
+    await dialog.getByText('Options', { exact: true }).click()
+    await dialog.getByLabel('Archive source thread').check()
+    await dialog.getByRole('button', { name: 'Copy brief & open terminal' }).click()
+    await expect(page.getByText(/Couldn’t copy handoff brief/)).toBeVisible()
+    await expect(page.getByRole('log')).toContainText('Done: Continue from git state')
+    await expect(page.getByText('Thread archived')).toBeHidden()
+    await expect(page.locator('.terminal-banner')).toBeHidden()
+
     expect(errors).toEqual([])
   } finally {
     await app.close()

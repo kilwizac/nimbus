@@ -100,8 +100,12 @@ test('a narrow window fits Git and update controls and dismisses the update befo
       ipcMain.removeHandler('git:status')
       ipcMain.handle('git:status', () => ({
         state: 'ready', branch: 'feature/cache-invalidation-on-account-transfers', ahead: 2, behind: 3,
-        files: [{ path: 'src/cache.ts', unstaged: 'modified' }]
+        remote: 'origin', files: [{ path: 'src/cache.ts', unstaged: 'modified' }]
       }))
+      ipcMain.removeHandler('git:fetch')
+      ipcMain.handle('git:fetch', () => {})
+      ipcMain.removeHandler('pull:status')
+      ipcMain.handle('pull:status', () => ({ state: 'ready', pull: { number: 1234 }, result: 'running' }))
       ipcMain.removeHandler('session:preload')
       ipcMain.handle('session:preload', () => ({}))
       ipcMain.removeHandler('session:prompt')
@@ -112,7 +116,9 @@ test('a narrow window fits Git and update controls and dismisses the update befo
     })
     await page.reload()
     const git = page.getByRole('button', { name: /^Git: feature/ })
+    await expect(git).toHaveAccessibleName(/2 to push, 3 to pull, pull request #1234, checks running/)
     await expect(git).toBeInViewport({ ratio: 1 })
+    await expect(git.locator('.running')).toBeInViewport({ ratio: 1 })
     const message = page.getByRole('textbox', { name: 'Message' })
     await message.fill('Check the invalidation rules')
     await message.press('Enter')
