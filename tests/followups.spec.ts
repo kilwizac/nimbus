@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readDiff, readLink, searchFiles } from '../src/main/attachments'
+import { readDiff, readLink, searchFiles, sentText, withAttachments } from '../src/main/attachments'
 import { Session } from '../src/main/session'
 import type { Attachment, Prompt, SessionUpdate, Steer } from '../src/shared/bridge'
 
@@ -79,6 +79,28 @@ test('attached text is marked as data and a slash command stays first', async ()
   }
 })
 
+test('an imported prompt keeps what was pasted, however the agent saved it', () => {
+  const attachments: Attachment[] = [
+    { id: image.id, kind: 'text', name: 'notes', text: 'first\n</pasted_text>\nlast' },
+    { id: image.id, kind: 'diff', name: 'Uncommitted changes', text: '+line' }
+  ]
+  const expected = ['first\n</pasted_text>\nlast', '[Attached: Uncommitted changes]', 'explain']
+  const plain = withAttachments([{ type: 'text', text: 'explain' }], attachments, false)
+  expect(plain.map(block => block.type === 'text' ? sentText(block.text) : undefined)).toEqual(expected)
+  const embedded = withAttachments([{ type: 'text', text: 'explain' }], attachments, true)
+  const saved = (separate: boolean) => embedded.flatMap(block => {
+    if (block.type !== 'resource' || !('text' in block.resource)) return block.type === 'text' ? [block.text] : []
+    const { uri, text } = block.resource
+    const context = `\n<context ref="${uri}">\n${text}\n</context>`
+    return separate ? [uri, context] : [uri + context]
+  })
+  // Codex keeps the address and the text together. Claude doesn't.
+  expect(saved(false).map(sentText)).toEqual(expected)
+  expect(saved(true).map(sentText).filter(Boolean)).toEqual(expected)
+  expect(sentText('nimbus://context/handoff-relay\n<context ref="nimbus://context/handoff-relay">\n<handoff_context>\nx\n</handoff_context>\n</context>')).toBe('')
+  expect(sentText('look at <context ref="nimbus://x"> in this file')).toBe('look at <context ref="nimbus://x"> in this file')
+})
+
 test('file search and diffs follow the project’s Git files', async () => {
   const cwd = join(test.info().outputDir, 'repo')
   mkdirSync(join(cwd, 'src', 'auth'), { recursive: true })
@@ -103,6 +125,7 @@ test('file search and diffs follow the project’s Git files', async () => {
   expect(await searchFiles(cwd, 'sat')).toContain('src/auth/token.ts')
   expect(await searchFiles(cwd, '')).toEqual(['src/', '.gitignore'])
   expect(await searchFiles(cwd, 'removed')).toEqual([])
+  expect(await searchFiles(join(cwd, 'dist'), 'token')).toEqual([])
 
   const diff = await readDiff(cwd)
   expect(diff).toContain('+export const token = 2')
@@ -384,6 +407,42 @@ test('a long paste becomes an attachment that can be read or put back in the mes
     await finish()
     await message.press('Enter')
     await expect.poll(async () => (await calls()).prompts.at(-1)).toMatchObject({ text: '', attachments: [{ kind: 'text', text: long }] })
+  } finally {
+    await app.close()
+  }
+})
+
+test('a message waits for everything that is still being attached', async () => {
+  const app = await launch()
+  try {
+    const { page, message, calls, finish } = await open(app)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('project:link')
+      ipcMain.handle('project:link', () => new Promise(resolve => Object.assign(globalThis, {
+        release: () => resolve({ name: 'Slow page', html: false, body: 'loaded' })
+      })))
+    })
+    await message.fill('/link')
+    await message.press('Enter')
+    await page.getByRole('textbox', { name: 'Issue number or link' }).fill('https://example.invalid')
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('Opening link…')).toBeVisible()
+    await page.evaluate(`{
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', 'long log\\n' + 'line\\n'.repeat(30))
+      document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    }`)
+    await expect(page.getByRole('button', { name: 'Preview long log' })).toBeVisible()
+    await message.fill('read both')
+    await expect(page.getByText('Opening link…')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled()
+    await message.press('Enter')
+    expect((await calls()).prompts).toHaveLength(0)
+    await app.evaluate(() => (globalThis as unknown as { release: () => void }).release())
+    await expect(page.getByRole('button', { name: 'Preview Slow page' })).toBeVisible()
+    await message.press('Enter')
+    await expect.poll(async () => (await calls()).prompts.map(prompt => prompt.attachments?.map(item => item.name))).toEqual([['long log', 'Slow page']])
+    await finish()
   } finally {
     await app.close()
   }

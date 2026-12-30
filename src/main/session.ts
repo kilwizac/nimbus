@@ -10,7 +10,7 @@ import {
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
-import { withAttachments } from './attachments'
+import { sentText, withAttachments } from './attachments'
 import { parseForm } from './forms'
 import { buildPromptBlocks } from './handoff'
 import type { SavedSession } from './history'
@@ -18,8 +18,6 @@ import { Reviews } from './reviews'
 import { SessionSettings } from './settings'
 
 const READ_ONLY_MODE_RE = /read[- ]?only/i
-// Context that Nimbus added to a prompt. An agent's history returns it with the person's own words.
-const NIMBUS_CONTEXT_RE = /^<(attached_threads|attachment|cold_read_context|handoff_context|pasted_text)>/
 
 // Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
 function readOnlyMode(options: Choice['options']) {
@@ -246,7 +244,9 @@ export class Session {
 
   private userText(content: ContentBlock) {
     switch (content.type) {
-      case 'text': return NIMBUS_CONTEXT_RE.test(content.text) ? '' : content.text
+      // Nimbus adds context of its own to a prompt.
+      case 'text': return sentText(content.text)
+      case 'resource': return 'text' in content.resource && content.resource.uri.startsWith('nimbus://') ? sentText(content.resource.text) : ''
       case 'image': return '[Image]'
       case 'resource_link': return '@' + content.name
       default: return ''

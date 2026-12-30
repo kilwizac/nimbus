@@ -103,7 +103,9 @@
   let pick = $state<List>()
   let outputs = $state.raw<OutputSource[]>([])
   let link = $state('')
-  let attaching = $state('')
+  // What's still being read, and the session it's for. More than one can be under way.
+  let reading = $state.raw<{ session: string; status: string }[]>([])
+  let attaching = $derived(reading.filter(({ session }) => session === id))
   let files = $state.raw<{ query: string; paths: string[] }>({ query: '', paths: [] })
   let dragging = $state(false)
   let recalled: { index: number; draft: string } | undefined
@@ -153,7 +155,7 @@
   })
   let available = $derived(started || chatAvailable(launchers[agent]))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
-  let canSend = $derived(!configuring && !attaching && hasContent({ draft: value, attachments }) && available)
+  let canSend = $derived(!configuring && !attaching.length && hasContent({ draft: value, attachments }) && available)
   let showCommands = $derived(
     available && !picker && (!!pick || (token?.sign === '/' && (value === '/' || matches.length > 0)))
   )
@@ -188,7 +190,6 @@
     picker = undefined
     closeLists()
     error = ''
-    attaching = ''
     recalled = undefined
     filling = false
   })
@@ -290,7 +291,8 @@
   async function attach(status: string, read: () => Promise<Attachment[]>) {
     const session = id
     error = ''
-    attaching = status
+    const pending = { session, status }
+    reading = [...reading, pending]
     try {
       const items = await read()
       if (id !== session) return
@@ -300,7 +302,7 @@
     } catch (e) {
       if (id === session) error = errorText(e)
     } finally {
-      if (id === session) attaching = ''
+      reading = reading.filter(item => item !== pending)
     }
   }
 
@@ -574,7 +576,7 @@
     </div>
   {:else}
     <div class={['composer', { dragging }]} bind:this={box}>
-      {#if contextMode || attachedThreads.length || attachments?.length || attaching}
+      {#if contextMode || attachedThreads.length || attachments?.length || attaching.length}
         <div class="context">
           {#if contextMode}
             <ContextTag {agent} mode={contextMode} onmode={next => {
@@ -600,13 +602,13 @@
               }} oninline={putInMessage} />
             </div>
           {/if}
-          {#if attaching}
+          {#each attaching as pending (pending)}
             <div role="status">
-              <AttachmentChip name={attaching}>
+              <AttachmentChip name={pending.status}>
                 {#snippet icon()}<LoaderCircle class="spin" size={12} />{/snippet}
               </AttachmentChip>
             </div>
-          {/if}
+          {/each}
         </div>
       {/if}
       <div class="message">

@@ -54,6 +54,18 @@ export function withAttachments(blocks: ContentBlock[], attachments: Attachment[
     ? [message, ...attached] : [...context, ...attached, message]
 }
 
+// What the person wrote in one part of a prompt, from the copy in an agent's own history.
+export function sentText(text: string) {
+  // Codex and Claude save an embedded block as its address and then its text in a <context> tag.
+  const embedded = /^\s*(?:nimbus:\/\/\S+)?\s*(?:<context ref="nimbus:\/\/[^"]+">\n([\s\S]*)\n<\/context>)?\s*$/.exec(text)
+  const body = embedded ? embedded[1] ?? '' : text
+  const pasted = /^<pasted_text>\n([\s\S]*)\n<\/pasted_text>$/.exec(body)
+  if (pasted) return pasted[1].replace(/&lt;(\/?pasted_text\b)/gi, '<$1')
+  const attached = /^<attachment>\n.*\n[^:\n]+: (.*)/.exec(body)
+  if (attached) return `[Attached: ${attached[1]}]`
+  return /^<(attached_threads|cold_read_context|handoff_context)>/.test(body) ? '' : body
+}
+
 const listings = new Map<string, { at: number; paths: Promise<string[]> }>()
 
 async function walk(cwd: string) {
@@ -74,8 +86,8 @@ async function listPaths(cwd: string) {
   const list = (...args: string[]) => execGit(cwd, ['ls-files', '-z', ...args], 10_000, 64 * 1024 * 1024)
   const [present, deleted] = await Promise.all([list('--cached', '--others', '--exclude-standard'), list('--deleted')])
   const gone = new Set(deleted.stdout.split('\0'))
-  let files = present.ok ? present.stdout.split('\0').filter(path => path && !gone.has(path)) : []
-  if (!files.length) files = await walk(cwd)
+  // In a repository, nothing listed means everything here is ignored.
+  const files = present.ok ? present.stdout.split('\0').filter(path => path && !gone.has(path)) : await walk(cwd)
   const paths = new Set(files)
   for (const file of files) {
     for (let end = file.lastIndexOf('/'); end > 0; end = file.lastIndexOf('/', end - 1)) {
