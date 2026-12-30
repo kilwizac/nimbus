@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { getAgentSetup, getLaunch } from '../src/main/agents'
+import { readShellEnvironment } from '../src/main/environment'
 import { agentInstalled } from '../src/shared/bridge'
 
 // Only exercise launcher resolution. None of these placeholders can run an agent.
@@ -181,4 +182,35 @@ test('isolates provider credentials across agents and preserves Claude OAuth env
   expect(getLaunch('codex', env)?.env).toEqual({ ...common, ...codex })
   expect(getLaunch('claude', env)?.env).toEqual({ ...common, ...claude })
   expect(getLaunch('antigravity', env)?.env).toEqual({ ...common, ...google })
+})
+
+// Nimbus asks the shell on a Mac, where an app opened from the Dock doesn't get the PATH set up for a terminal.
+test('a shell passes on its variables, whatever else its startup files do', async ({}, info) => {
+  test.skip(process.platform === 'win32', 'Windows apps already have the user’s PATH')
+  const shell = info.outputPath('shell')
+  writeFileSync(shell, `#!/bin/sh
+echo 'PATH=/from/a/message'
+export PATH=/from/shell NOTE='two lines
+SECOND=line' TERM=dumb
+/bin/sleep 5 &
+[ "$1" = -ilc ] && eval "$2"
+/bin/sleep 5
+`, { mode: 0o755 })
+  const started = Date.now()
+  const env = await readShellEnvironment(shell)
+  expect(Date.now() - started).toBeLessThan(4_000)
+  expect(env).toMatchObject({ PATH: '/from/shell', NOTE: 'two lines\nSECOND=line', HOME: process.env.HOME })
+  expect(env).not.toHaveProperty('SECOND')
+  expect(env).not.toHaveProperty('TERM')
+})
+
+test('a shell that fails or never answers changes nothing', async ({}, info) => {
+  test.skip(process.platform === 'win32', 'Windows apps already have the user’s PATH')
+  const stuck = info.outputPath('stuck')
+  writeFileSync(stuck, '#!/bin/sh\nexec /bin/sleep 60\n', { mode: 0o755 })
+  const broken = info.outputPath('broken')
+  writeFileSync(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  expect(await readShellEnvironment(stuck, 500)).toEqual({})
+  expect(await readShellEnvironment(broken)).toEqual({})
+  expect(await readShellEnvironment(info.outputPath('missing'))).toEqual({})
 })

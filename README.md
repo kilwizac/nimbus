@@ -22,7 +22,7 @@
 Open a project, pick an agent and tell it what you need. Start another while the first one works. Nimbus shows you who's busy, who's finished and who's waiting for you.
 
 > [!NOTE]
-> Nimbus is in early development. There's an installer for Windows. On a Mac, you start it from source for now.
+> Nimbus is in early development. There's an installer for Windows and an app for Macs with Apple silicon.
 
 ## What you can do
 
@@ -77,9 +77,18 @@ The installer isn't code-signed yet, so Windows may show a SmartScreen warning. 
 
 Nimbus downloads new versions in the background and installs them when you close it, or right away if you choose **Restart to update**. The zip on the release page doesn't update itself.
 
+### Install on a Mac
+
+You'll need a Mac with Apple silicon (M1 or later) and macOS 13 or later. On an Intel Mac, [run Nimbus from source](#run-from-source).
+
+1. Install [Node.js 24](https://nodejs.org/). Nimbus uses it to connect to Codex and Claude.
+2. Download the `.dmg` from the [latest release](https://github.com/kilwizac/nimbus/releases/latest), open it and drag Nimbus to **Applications**.
+
+The app is signed and notarized, so macOS only asks you to confirm the first time you open it. It updates itself like the Windows version, as long as it's in **Applications**. You don't need the zip on the release page. Nimbus uses it for updates.
+
 ### Run from source
 
-On macOS, or to work on Nimbus itself, you'll need [Git](https://git-scm.com/downloads), [Node.js 24](https://nodejs.org/) and [pnpm](https://pnpm.io/installation). Then run:
+To work on Nimbus itself, you'll need [Git](https://git-scm.com/downloads), [Node.js 24](https://nodejs.org/) and [pnpm](https://pnpm.io/installation). Then run:
 
 ```sh
 git clone https://github.com/kilwizac/nimbus.git

@@ -19,7 +19,7 @@ Follow the [local setup instructions](README.md#get-started). Use the pnpm versi
 | `pnpm build` | Type-check and build into `out/` |
 | `pnpm start` | Launch the most recent build |
 | `pnpm test` | Build and run Playwright desktop tests with a local ACP fixture |
-| `pnpm package` | Build the Windows installer and zip into `dist/`. Run it on Windows |
+| `pnpm package` | Build the installer and zip for the system you're on into `dist/`. Releases need one run on Windows and one on a Mac |
 
 Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP v1](https://agentclientprotocol.com/protocol/v1/overview) using standard input and output. The interactive terminal runs the CLI directly. A typed preload bridge connects the renderer to the main process.
 
@@ -27,7 +27,8 @@ Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP
 | --- | --- |
 | `src/main/index.ts` | Electron window, project selection and IPC validation |
 | `src/main/agents.ts`, `validation.ts`, `acp.ts` and `accounts.ts` | Launcher discovery, CLI validation, stdio transport, account checks and sign-in |
-| `src/main/updates.ts` | Background updates for copies installed on Windows |
+| `src/main/environment.ts` | The `PATH` and other variables from the user's shell, for a Mac app opened from Finder or the Dock |
+| `src/main/updates.ts` | Background updates for installed copies |
 | `src/main/scale.ts` | Saved interface size and window position, window zoom and native title bar controls |
 | `src/main/history.ts` and `src/renderer/src/history.ts` | Threads, drafts, folders and worktrees saved between runs |
 | `src/main/past.ts` | Past sessions listed from each agent's own history |
@@ -63,10 +64,12 @@ In the pull request, describe the problem and the user-visible change. List the 
 
 ## Publish a release
 
-Installed copies update to the newest published release, so publishing one reaches everyone who used the installer.
+Installed copies update to the newest published release, so publishing one reaches everyone who installed Nimbus. Every release needs both the Windows and the Mac files. Without its own, a copy can't check for updates.
+
+The Mac build needs a Developer ID Application certificate in your keychain, and a sign-in for Apple's notary service. Save the sign-in once with `xcrun notarytool store-credentials notary`.
 
 1. In a pull request, raise the version in `package.json`, `src/main/acp.ts` and the version check in `tests/settings.spec.ts`. Always go up. Nimbus ignores older versions.
-2. After it merges, run `pnpm package` on Windows from a clean checkout of `main`.
-3. Draft a GitHub release tagged `v` plus the version. Attach these files from `dist/` without renaming them: the installer, its `.blockmap`, the zip and `latest.yml`. Installed copies need `latest.yml` to find the update, and use the `.blockmap` to download only what changed.
-4. Attach `SHA256SUMS.txt` with the checksums of the installer and zip.
-5. Install the draft's installer and check that it opens, then publish.
+2. After it merges, run `pnpm package` on Windows and `APPLE_KEYCHAIN_PROFILE=notary pnpm package` on an Apple silicon Mac, each from a clean checkout of the same commit on `main`.
+3. Draft a GitHub release tagged `v` plus the version. Attach these files from `dist/` without renaming them: from Windows, the installer, its `.blockmap`, the zip and `latest.yml`; from the Mac, the `.dmg`, the zip, its `.blockmap` and `latest-mac.yml`. Installed copies need the `.yml` files to find the update, and use the `.blockmap` files to download only what changed.
+4. Attach `SHA256SUMS.txt` with the checksums of the installer, the `.dmg` and both zips.
+5. Install the draft on both systems and check that it opens. On the Mac, download the `.dmg` in a browser so that macOS checks it. Then publish.

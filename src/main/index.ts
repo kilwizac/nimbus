@@ -2,6 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
+import { userInfo } from 'node:os'
 import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
@@ -15,6 +16,7 @@ import { runAccountAction } from './accounts'
 import { attachmentsSchema, readDiff, readLink, searchFiles } from './attachments'
 import { Checkpoints } from './checkpoints'
 import { writeDraft } from './draft'
+import { readShellEnvironment } from './environment'
 import {
   commentOnPull, createPull, deleteMergedBranch, findLeftovers, githubAccount, listIssues, markReady, mergePull, readCheck, readIssue, readPull,
   replyToThread, resolveThread
@@ -31,6 +33,11 @@ import { Trackers } from './trackers'
 import { checkForUpdate, getUpdate, installUpdate, startUpdates } from './updates'
 import { readLimits } from './usage'
 import icon from '../../resources/nimbus.png?asset'
+
+// A Mac app opened from Finder or the Dock starts without the PATH and other variables the user's shell sets up.
+const environment = process.platform === 'darwin' && app.isPackaged && !process.env.TERM
+  ? readShellEnvironment(userInfo().shell || '/bin/zsh').then(env => { Object.assign(process.env, env) })
+  : undefined
 
 const sessionSchema = z.object({
   id: z.uuid(),
@@ -306,6 +313,7 @@ function setupBridge(window: BrowserWindow) {
   }
 
   handle('workspace', async (): Promise<Workspace> => {
+    await environment
     const initial = await getAgentSetup()
     void runCliCheck(true).catch(() => {})
     return {

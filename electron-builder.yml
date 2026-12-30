@@ -1,7 +1,6 @@
 appId: com.kilwizac.nimbus
 productName: Nimbus
 copyright: Copyright © 2026 Zach Kilwin
-artifactName: Nimbus-${version}-windows-${arch}.${ext}
 
 # The Codex and Claude adapters run in the user's own Node.js, which can't read an asar archive.
 asar: false
@@ -20,27 +19,43 @@ files:
   - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
   - '!**/node_modules/@openai/codex-*/**'
 
-extraFiles:
-  - from: LICENSE
-    to: LICENSE.txt
-  - from: build/licenses
-    to: licenses
-  - from: node_modules/@fontsource-variable/geist/LICENSE
-    to: licenses/geist.txt
-  - from: node_modules/@fontsource-variable/newsreader/LICENSE
-    to: licenses/newsreader.txt
-  - from: node_modules/@lucide/svelte/LICENSE
-    to: licenses/lucide.txt
-  - from: node_modules/svelte/LICENSE.md
-    to: licenses/svelte.txt
-
 win:
+  artifactName: Nimbus-${version}-windows-${arch}.${ext}
   icon: brand/icons/windows/nimbus.ico
   target:
     - target: nsis
       arch: x64
     - target: zip
       arch: x64
+  extraFiles: &licenses
+    - from: LICENSE
+      to: LICENSE.txt
+    - from: build/licenses
+      to: licenses
+    - from: node_modules/@fontsource-variable/geist/LICENSE
+      to: licenses/geist.txt
+    - from: node_modules/@fontsource-variable/newsreader/LICENSE
+      to: licenses/newsreader.txt
+    - from: node_modules/@lucide/svelte/LICENSE
+      to: licenses/lucide.txt
+    - from: node_modules/svelte/LICENSE.md
+      to: licenses/svelte.txt
 
 nsis:
   artifactName: Nimbus-${version}-windows-${arch}-setup.${ext}
+
+# Signed with the Developer ID certificate in the keychain, and notarized when APPLE_KEYCHAIN_PROFILE is set.
+# Installed copies update from the zip.
+mac:
+  artifactName: Nimbus-${version}-mac-${arch}.${ext}
+  category: public.app-category.developer-tools
+  icon: brand/icons/macos/nimbus.icns
+  # A signed app can only keep files like these in Resources.
+  extraResources: *licenses
+  # Signing the app covers its hundreds of language files. Signing each one as well takes ten minutes.
+  signIgnore: '\.pak$'
+  target:
+    - target: dmg
+      arch: arm64
+    - target: zip
+      arch: arm64
