@@ -106,7 +106,7 @@ export async function initialize(
   const info = await connection.agent.request(methods.agent.initialize, {
     protocolVersion: PROTOCOL_VERSION,
     clientCapabilities,
-    clientInfo: { name: 'nimbus', version: '0.1.0' }
+    clientInfo: { name: 'nimbus', version: '0.2.0' }
   }, { cancellationSignal: signal, stopWaitingOnCancel: true })
   if (info.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version.')
   return info
