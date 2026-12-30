@@ -97,8 +97,9 @@
         <p role="alert">The agent sent no edit preview. This change cannot be approved.</p>
       {/if}
     {:else}
-      <h2>{review.message}</h2>
-      <QuestionForm form={review.form} {disabled} onanswer={answers => respond(answers && { answers })} />
+      {#key review.form}
+        <QuestionForm form={review.form} message={review.message} {disabled} onanswer={answers => respond(answers && { answers })} />
+      {/key}
     {/if}
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
@@ -151,6 +152,7 @@
   small { white-space: nowrap; margin-left: auto; font-size: 12px; color: #f6c676; }
   .body, footer { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .body { padding: 0 16px 16px; }
+  .question .body { display: flex; flex-direction: column; padding: 0; }
   h2 { font-size: 15px; font-weight: 550; line-height: 1.5; margin-bottom: 10px; white-space: pre-wrap; }
   p { color: #ffb4ba; font-size: 13px; padding: 8px 16px; }
   .audit-strip {
