@@ -3,6 +3,8 @@
   import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
+  import Attachments from './Attachments.svelte'
+  import { splitReferences } from './attachments'
   import FindBar from './FindBar.svelte'
   import Markdown from './Markdown.svelte'
   import { preferences } from './preferences.svelte'
@@ -76,21 +78,32 @@
     let follow = true
     let previous = 0
     let height = log.clientHeight
+    let length = log.scrollHeight
+    let scrolledAt = -Infinity
     const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60
     function onscroll() {
       // More chunks can arrive between our scroll and its event. Only a
       // backwards scroll should turn off following the latest reply.
       const resized = log.clientHeight !== height
       height = log.clientHeight
+      // A row that disappears as others arrive also moves the page back, without anyone scrolling.
+      const changed = log.scrollHeight !== length
+      length = log.scrollHeight
+      const chosen = !changed || finding || performance.now() - scrolledAt < 500
       if (atEnd()) follow = true
-      else if (!resized && log.scrollTop < previous) follow = false
+      else if (!resized && chosen && log.scrollTop < previous) follow = false
       previous = log.scrollTop
+    }
+    function onscrollup(event: WheelEvent | KeyboardEvent) {
+      if ('deltaY' in event ? event.deltaY < 0 : /^(PageUp|Home|ArrowUp)$/.test(event.key)) scrolledAt = performance.now()
     }
     function onclick(event: MouseEvent) {
       // Keep the row under the pointer when it opens. Following would scroll it away.
       if (event.target instanceof Element && event.target.closest('summary')) follow = false
     }
     log.addEventListener('scroll', onscroll)
+    log.addEventListener('wheel', onscrollup, { passive: true })
+    window.addEventListener('keydown', onscrollup)
     content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
       if (follow) {
@@ -100,11 +113,14 @@
       } else if (atEnd()) {
         follow = true
       }
+      length = log.scrollHeight
     })
     observer.observe(content)
     observer.observe(log)
     return () => {
       log.removeEventListener('scroll', onscroll)
+      log.removeEventListener('wheel', onscrollup)
+      window.removeEventListener('keydown', onscrollup)
       content.removeEventListener('click', onclick)
       observer.disconnect()
     }
@@ -126,6 +142,12 @@
   <div class="messages" bind:this={content} {@attach watchSize}>
     {#each thread.messages as message (message.id)}
       {#if message.type === 'user'}
+        {#if message.attachments?.length}
+          <div class="attachments" role="group" aria-label="Attachments">
+            <div><Attachments items={message.attachments.filter(item => item.kind === 'image')} sent /></div>
+            <div><Attachments items={message.attachments.filter(item => item.kind !== 'image')} sent /></div>
+          </div>
+        {/if}
         {#if editing?.id === message.id}
           <div class="edit">
             <textarea aria-label="Edit message" maxlength="100000" spellcheck="false" bind:value={editing.text} onkeydown={editKey}
@@ -136,13 +158,13 @@
               <button type="button" class="resend" disabled={!editing.text.trim() || thread.busy} onclick={resend}>Resend</button>
             </div>
           </div>
-        {:else}
+        {:else if message.text}
           <div class="prompt">
             {#if onedit && !thread.busy}
               <button class="icon" type="button" aria-label="Edit message" title="Edit and resend"
                 onclick={() => editing = { id: message.id, text: message.text }}><Pencil size={14} /></button>
             {/if}
-            <p class="user">{message.text}</p>
+            <p class="user">{#each splitReferences(message.text) as part, i (i)}{#if part.reference}<span class="reference">{part.text}</span>{:else}{part.text}{/if}{/each}</p>
           </div>
         {/if}
       {:else if message.type === 'divider'}
@@ -314,6 +336,11 @@
   .edit-actions .resend { font-weight: 500; color: #162138; background: #b7caff; }
   .edit-actions .resend:hover:enabled { background: #cbd9ff; }
   .edit-actions .resend:disabled { opacity: .45; cursor: default; }
+  .reference { background: #a6bcff1f; border-radius: 4px; }
+  .attachments { justify-self: end; display: grid; gap: 6px; max-width: 88%; }
+  .attachments > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
+  .attachments > div:empty { display: none; }
+  .attachments + .prompt, .attachments + .edit { margin-top: -10px; }
   .author, .notice { display: flex; align-items: center; gap: 10px; }
   .author { font-weight: 550; line-height: 19px; margin-bottom: 12px; flex-wrap: nowrap; min-width: 0; }
   .pill {

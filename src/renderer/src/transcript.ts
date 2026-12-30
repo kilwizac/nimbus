@@ -16,7 +16,8 @@ export function transcript(thread: Thread, now = new Date()) {
   let speaker = ''
   let listing = false
   for (const message of thread.messages) {
-    if (message.type === 'thought' || !message.text.trim()) continue
+    const attached = message.attachments?.map(item => item.name).join(', ')
+    if (message.type === 'thought' || !(message.text.trim() || attached)) continue
     const isStep = message.type === 'tool'
     const next = message.type === 'user' ? 'You' : agents[message.agent ?? thread.agent].name
     if (message.type === 'divider') {
@@ -38,7 +39,7 @@ export function transcript(thread: Thread, now = new Date()) {
       for (const { content, status } of message.plan.entries) lines.push(`- [${status === 'completed' ? 'x' : ' '}] ${content}`)
     } else if (message.type === 'error' || message.type === 'status') {
       lines.push(...message.text.trim().split('\n').map(line => '> ' + line))
-    } else lines.push(message.text.trim())
+    } else lines.push([message.text.trim(), attached && `_Attached: ${attached}_`].filter(Boolean).join('\n\n'))
   }
   return lines.join('\n') + '\n'
 }

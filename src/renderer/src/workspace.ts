@@ -2,6 +2,7 @@ import type { PlanUpdateContent } from '@agentclientprotocol/sdk/unstable'
 import {
   agents,
   type AgentId,
+  type Attachment,
   type Command,
   type ContextMode,
   type Cursor,
@@ -27,6 +28,7 @@ export interface ParticipantSession {
   settings?: Settings
   commands?: Command[]
   usage?: Usage
+  steerable?: boolean
   configuring?: boolean
   preloading?: boolean
   busy: boolean
@@ -57,6 +59,9 @@ export interface Message {
   id: string
   type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider'
   text: string
+  attachments?: Attachment[]
+  // Sent into a turn that was already running.
+  steered?: boolean
   agent?: AgentId
   sessionId?: string
   messageId?: string
@@ -83,10 +88,19 @@ export interface TaggedReview {
   sessionId?: string
 }
 
+export interface QueuedMessage {
+  id: string
+  text: string
+  attachments?: Attachment[]
+  steering?: boolean
+}
+
 export interface Draft {
   id: string
   agent: AgentId
   draft: string
+  attachments?: Attachment[]
+  steerable?: boolean
   settings?: Settings
   commands?: Command[]
   usage?: Usage
@@ -120,6 +134,9 @@ export interface Thread extends Draft {
   pendingContext?: PromptContextPayload
   handoff?: ThreadHandoffMeta
   attachedThreads?: AttachedThreadRef[]
+  // Messages to send once the current turn finishes.
+  queue?: QueuedMessage[]
+  queuePaused?: boolean
   terminalBanner?: string
   createdAt?: number
   // Who named it. Nimbus's own guess gives way to the agent's title, and neither replaces the person's.
@@ -139,10 +156,19 @@ export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
 
-function turnCount(thread: Thread) {
+export function hasContent({ draft, attachments }: Pick<Draft, 'draft' | 'attachments'>) {
+  return !!draft.trim() || !!attachments?.length
+}
+
+// A message in words, for anything that can't show its attachments. A long paste is part of what the person wrote.
+export function messageText({ text, attachments = [] }: Pick<Message, 'text' | 'attachments'>) {
+  return [text, ...attachments.map(item => item.kind === 'text' ? item.text : `[Attached: ${item.name}]`)].filter(Boolean).join('\n\n')
+}
+
+export function turnCount(thread: Thread) {
   let count = 0
   for (const m of thread.messages) {
-    if (m.type === 'user') count++
+    if (m.type === 'user' && !m.steered) count++
   }
   return count
 }
@@ -185,6 +211,7 @@ export function ensureSessions(thread: Thread): Partial<Record<AgentId, Particip
       settings: isInitial ? thread.settings : undefined,
       commands: isInitial ? thread.commands : undefined,
       usage: isInitial ? thread.usage : undefined,
+      steerable: isInitial ? thread.steerable : undefined,
       configuring: isInitial ? thread.configuring : undefined,
       preloading: isInitial ? thread.preloading : undefined,
       busy: isInitial ? thread.busy : false,
@@ -289,7 +316,8 @@ export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef 
       touchedFiles: []
     }
   }
-  const firstUser = thread.messages.find(m => m.type === 'user')?.text.trim()
+  const firstPrompt = thread.messages.find(m => m.type === 'user')
+  const firstUser = firstPrompt && messageText(firstPrompt).trim()
   const lastReply = thread.messages.findLast(m => m.type === 'text' && m.text.trim())?.text.trim()
   const parts: string[] = []
   if (firstUser) parts.push(`Goal: ${firstUser.slice(0, 180)}`)
@@ -383,7 +411,7 @@ export function canArchive(thread: Thread) {
 }
 
 export function isSettledForArchive(thread: Thread) {
-  return canArchive(thread) && !thread.attention && !thread.draft.trim()
+  return canArchive(thread) && !thread.attention && !hasContent(thread) && !thread.queue?.length
 }
 
 export function highestAttention(threads: Thread[]): AttentionSignal | undefined {
@@ -402,6 +430,7 @@ export function append(
   thread: Draft | Thread,
   update:
     | SessionUpdate
+    | { type: 'user'; text: string; messageId?: string; attachments?: Attachment[]; steered?: boolean }
     | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string },
   meta?: { agent?: AgentId; sessionId?: string }
 ) {
@@ -425,6 +454,9 @@ export function append(
   if (update.type === 'settings') {
     if (targetSession) targetSession.settings = update.settings
     if (mirrorsThread) thread.settings = update.settings
+  } else if (update.type === 'steerable') {
+    if (targetSession) targetSession.steerable = true
+    if (mirrorsThread) thread.steerable = true
   } else if (update.type === 'commands') {
     if (targetSession) targetSession.commands = update.commands
     if (mirrorsThread) thread.commands = update.commands
@@ -484,7 +516,7 @@ export function append(
   } else if (update.type === 'tool') {
     const { tool } = update
     const existing = thread.messages.findLast(
-      m => m.type === 'user' || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
     )
     const text = tool.title ?? tool.name ?? 'Tool call'
     if (existing?.type === 'tool') {
@@ -594,7 +626,10 @@ export function editPoint(thread: Thread, messageId: string) {
 
 // What can't outlive the run: anything the agent sends again when it reconnects, and requests nobody can answer now.
 export function threadRecord(thread: Thread) {
-  const { settings: _settings, commands: _commands, reviews: _reviews, configuring: _configuring, preloading: _preloading, stopping: _stopping, ...rest } = thread
+  const {
+    settings: _settings, commands: _commands, steerable: _steerable, reviews: _reviews,
+    configuring: _configuring, preloading: _preloading, stopping: _stopping, ...rest
+  } = thread
   return {
     ...rest,
     messages: thread.messages.map(({ expanded: _expanded, tool, ...message }) => ({
@@ -603,7 +638,10 @@ export function threadRecord(thread: Thread) {
       ...(tool && { tool: { ...tool, rawOutput: tool.content?.length ? undefined : tool.rawOutput } })
     })),
     sessions: thread.sessions && Object.fromEntries(Object.entries(thread.sessions).map(([agent, session]) => {
-      const { settings: _settings, commands: _commands, configuring: _configuring, preloading: _preloading, stopping: _stopping, ...kept } = session
+      const {
+        settings: _settings, commands: _commands, steerable: _steerable,
+        configuring: _configuring, preloading: _preloading, stopping: _stopping, ...kept
+      } = session
       // Nimbus restores these from its own record. They're here so that changing one counts as a change to the thread.
       const choices = session.settings && Object.fromEntries(Object.entries(session.settings).map(([key, setting]) => [key, setting.current]))
       return [agent, { ...kept, ...(choices && { choices }) }]
@@ -625,6 +663,9 @@ export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
   }
   thread.busy = false
   thread.closed = false
+  // Nothing goes to an agent after a restart until the person says so.
+  if (thread.queue?.length) thread.queuePaused = true
+  for (const item of thread.queue ?? []) item.steering = false
   if (thread.attention === 'terminal') thread.attention = undefined
   for (const session of Object.values(ensureSessions(thread))) {
     session.busy = false

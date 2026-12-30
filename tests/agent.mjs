@@ -27,6 +27,8 @@ const configOptions = [
 ]
 let turn = 0
 let pending
+let waiting = false
+const extended = !process.env.BASIC
 function send(message) {
   console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
 }
@@ -42,7 +44,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (process.env.CALLS && method) appendFileSync(process.env.CALLS, method + '\n')
   if (method === 'initialize') {
     send({ id, result: {
-      protocolVersion: 1, agentCapabilities: {},
+      protocolVersion: 1, agentCapabilities: extended ? { promptCapabilities: { image: true } } : {},
+      ...(extended && { _meta: { steering: { supported: true } } }),
       authMethods: [{ id: 'oauth-personal', name: 'Fixture login' }]
     } })
   } else if (method === 'authenticate') {
@@ -63,9 +66,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: { configOptions } })
   } else if (method === 'session/prompt') {
     turn++
-    const prompt = params.prompt[0].text
+    const prompt = params.prompt[0].text ?? params.prompt.at(-1).text ?? ''
+    const images = params.prompt.filter(block => block.type === 'image')
     pending = id
     if (prompt === 'wait') {
+      waiting = true
       text('Waiting for cancellation')
     } else if (['permission', 'edit', 'write', 'blind'].includes(prompt)) {
       const path = 'src/auth.ts'
@@ -121,6 +126,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       update({ sessionUpdate: 'tool_call_update', toolCallId: String(id), status: 'completed' })
       text('Turn ' + turn)
       text(' received ' + prompt)
+      if (images.length) text(' with ' + images.map(image => image.mimeType + ' ' + image.data).join(', '))
       text(' using ' + configOptions.map(item => item.currentValue).join('/'))
       send({ id, result: { stopReason: 'end_turn' } })
     }
@@ -131,7 +137,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (id === 'question') {
     text('Answered ' + JSON.stringify(result))
     send({ id: pending, result: { stopReason: 'end_turn' } })
+  } else if (method === '_session/steering') {
+    if (params._meta?.steering?.idleBehavior !== 'promptRequired') throw new Error('Steering could start a new turn')
+    if (!waiting) {
+      send({ id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
+      continue
+    }
+    text(' steered by ' + params.prompt.at(-1).text)
+    send({ id, result: { outcome: 'injected' } })
+    if (params.prompt.at(-1).text === 'finish') {
+      waiting = false
+      send({ id: pending, result: { stopReason: 'end_turn' } })
+    }
   } else if (method === 'session/cancel') {
+    waiting = false
     send({ id: pending, result: { stopReason: 'cancelled' } })
   }
 }

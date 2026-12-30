@@ -109,6 +109,13 @@ export interface Launch {
   source: 'installed' | 'bundled'
 }
 
+// Never let a selected folder supply an executable.
+export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env) {
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? ''
+  return path.split(delimiter).filter(absolute)
+    .map(dir => join(dir, windows ? name + '.exe' : name)).find(isExecutable)
+}
+
 function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | LauncherIssue {
   const childEnv = agentEnvironment(agent, env)
   // Resolve before changing cwd. Never let a selected folder supply an executable.

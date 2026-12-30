@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, isAbsolute } from 'node:path'
@@ -11,6 +11,7 @@ import {
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
+import { attachmentsSchema, readDiff, readLink, searchFiles } from './attachments'
 import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
 import { History, homeDraft, type SavedSession } from './history'
 import { listPastSessions } from './past'
@@ -59,10 +60,18 @@ const contextSchema = z.object({
   })).max(20).optional(),
   readOnly: z.boolean().optional()
 })
-const promptSchema = sessionSchema.extend({
-  text: z.string().trim().min(1).max(100_000),
-  context: contextSchema.optional()
+const messageSchema = z.object({
+  id: z.uuid(),
+  text: z.string().trim().max(100_000),
+  attachments: attachmentsSchema.optional()
 })
+const hasContent = ({ text, attachments }: Pick<z.infer<typeof messageSchema>, 'text' | 'attachments'>) =>
+  !!text || !!attachments?.length
+const steerSchema = messageSchema.refine(hasContent)
+const promptSchema = messageSchema.extend({
+  ...sessionSchema.shape,
+  context: contextSchema.optional()
+}).refine(hasContent)
 const handoffPrepareSchema = z.object({
   threadId: z.uuid(),
   project: z.string(),
@@ -356,6 +365,12 @@ function setupBridge(window: BrowserWindow) {
     })
   })
 
+  handle('project:search', (project: unknown, query: unknown) =>
+    searchFiles(projectPath(project), z.string().max(1_000).parse(query)))
+  handle('project:diff', (project: unknown) => readDiff(projectPath(project)))
+  handle('project:link', (project: unknown, link: unknown) =>
+    readLink(projectPath(project), z.string().trim().max(2_000).parse(link), (url, init) => net.fetch(url, init)))
+
   function createSession(id: string, agent: AgentId, project: string, saved?: SavedSession) {
     const launch = getLaunch(agent)
     if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
@@ -407,12 +422,19 @@ function setupBridge(window: BrowserWindow) {
     ledger.recordPrompt(request.id, request.agent, request.text)
     useProject(request.project)
     try {
-      const outcome = await session.prompt(request.text, request.context)
+      const outcome = await session.prompt(request.text, request.context, request.attachments)
       if (outcome) ledger.recordOutcome(request.id, outcome)
       return outcome
     } finally {
       void updateLimits(request.agent, 30_000)
     }
+  })
+  handle('session:steer', async (value: unknown) => {
+    const { id, text, attachments } = steerSchema.parse(value)
+    const session = sessions.get(id)
+    const added = !!session && await session.steer(text, attachments)
+    if (added) ledger.recordPrompt(id, session.agent, text)
+    return added
   })
   const answer = z.union([
     z.strictObject({ optionId: z.string() }),

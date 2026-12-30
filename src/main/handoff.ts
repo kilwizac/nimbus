@@ -38,13 +38,15 @@ interface GitResult {
   stderr: string
 }
 
-async function execGit(cwd: string, args: string[], timeout = 3_000): Promise<GitResult> {
+export async function execGit(
+  cwd: string, args: string[], timeout = 3_000, maxBuffer = 2 * 1024 * 1024
+): Promise<GitResult> {
   try {
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
       windowsHide: true,
       timeout,
-      maxBuffer: 2 * 1024 * 1024
+      maxBuffer
     })
     return { ok: true, stdout, stderr }
   } catch (error) {
@@ -80,7 +82,7 @@ function parsePorcelainFiles(stdout: string, maxFiles = MAX_CHANGED_FILES): stri
   return files
 }
 
-function truncateText(text: string, limit: number, suffix = '\n… (truncated)'): string {
+export function truncateText(text: string, limit: number, suffix = '\n… (truncated)'): string {
   if (text.length <= limit) return text
   return text.slice(0, Math.max(0, limit - suffix.length)) + suffix
 }
@@ -491,7 +493,7 @@ export async function buildHandoffCapsule(
   }
 }
 
-function escapeTag(text: string, tag: string): string {
+export function escapeTag(text: string, tag: string): string {
   const re = new RegExp(`</?${tag}\\b`, 'gi')
   return text.replace(re, match => match.replace('<', '&lt;'))
 }
@@ -510,7 +512,7 @@ function formatGitSection(git?: GitSnapshot): string {
   return parts.join('\n\n')
 }
 
-function contextBlock(uri: string, body: string, supportsEmbeddedContext: boolean): ContentBlock {
+export function contextBlock(uri: string, body: string, supportsEmbeddedContext: boolean): ContentBlock {
   if (supportsEmbeddedContext) {
     return { type: 'resource', resource: { uri, mimeType: 'text/plain', text: body } }
   }

@@ -95,6 +95,47 @@ test('a running command shows its latest output, then folds away with all of it 
   }
 })
 
+test('the conversation follows the latest reply until someone scrolls up', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const { page, log, send, finish } = await openThread(app)
+    const top = () => log.evaluate(node => node.scrollTop)
+    const fromEnd = () => log.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)
+    await send({ type: 'text', text: 'A long reply.\n\n'.repeat(60) })
+    await expect(log.getByText('A long reply.')).toHaveCount(60)
+    await expect.poll(top).toBeGreaterThan(500)
+    // Right after Nimbus scrolls to a new row, that row disappears and others arrive.
+    // The page hears about the scroll only after all of that.
+    await page.evaluate(`{
+      const log = document.querySelector('.log')
+      const row = document.createElement('div')
+      row.style.height = '100px'
+      log.firstElementChild.append(row)
+      new ResizeObserver((_entries, observer) => {
+        observer.disconnect()
+        row.style.height = '0'
+        void log.scrollHeight
+        row.style.height = '500px'
+      }).observe(log.firstElementChild)
+    }`)
+    await page.waitForTimeout(200)
+    expect(await fromEnd()).toBeLessThan(2)
+    await log.hover()
+    await page.mouse.wheel(0, -300)
+    await expect.poll(fromEnd).toBeGreaterThan(200)
+    // Let the scroll come to rest before the reply goes on.
+    await page.waitForTimeout(500)
+    const place = await top()
+    await send({ type: 'text', text: 'More of it.\n\n'.repeat(20) })
+    await expect(log.getByText('More of it.').last()).toBeAttached()
+    await page.waitForTimeout(500)
+    expect(await top()).toBe(place)
+    await finish()
+  } finally {
+    await app.close()
+  }
+})
+
 test('a reply that arrives at once is spread out, and streaming keeps selected text and earlier blocks', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

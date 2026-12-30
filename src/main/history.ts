@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agentIds, type HomeDraft, type WorktreeInfo } from '../shared/bridge'
+import { attachmentsSchema } from './attachments'
 
 // What a session needs to carry on after a restart. Without an ACP session ID it starts over with the same settings.
 const savedSession = z.object({
@@ -28,6 +29,7 @@ const threadFile = z.object({
 
 export const homeDraft = z.object({
   text: z.string().max(100_000),
+  attachments: attachmentsSchema.optional(),
   agent: z.enum(agentIds),
   project: z.string().optional()
 })

@@ -161,6 +161,55 @@ test('a turn cut short by closing says so, and an agent that can’t resume is t
   }
 })
 
+test('attachments and queued messages survive a restart, and nothing is sent until the queue resumes', async ({}, info) => {
+  const fixture = setup(info)
+  const paste = (page: Page, text: string) => page.evaluate(`{
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', ${JSON.stringify(text)})
+    document.querySelector('textarea[aria-label="Message"]').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }`)
+  const attached = (page: Page, name: string) => page.getByRole('button', { name: 'Preview ' + name })
+  const sent = () => fixture.calls().filter(call => call.startsWith('prompt'))
+  try {
+    let { app, page } = await fixture.open()
+    await openProject(app, page, fixture.cwd)
+    await paste(page, 'long log\n' + 'line\n'.repeat(30))
+    await expect(attached(page, 'long log')).toBeVisible()
+    await send(page, 'read this')
+    await expect(log(page)).toContainText('I remember: read this with context')
+    await message(page).fill('hang')
+    await message(page).press('Enter')
+    await expect(log(page)).toContainText('Partial answer')
+    await message(page).fill('sent later')
+    await message(page).press('Enter')
+    await expect(page.getByRole('group', { name: 'Queued messages' })).toContainText('sent later')
+    await page.keyboard.press('Control+n')
+    await paste(page, 'unsent log\n' + 'line\n'.repeat(30))
+    await expect(attached(page, 'unsent log')).toBeVisible()
+    await fixture.close()
+
+    ;({ app, page } = await fixture.open())
+    await expect(attached(page, 'unsent log')).toBeVisible()
+    await rail(page).getByRole('button', { name: /read this/ }).click()
+    await expect(log(page).getByRole('button', { name: 'Preview long log' })).toBeVisible()
+    await expect(page.getByText('Queue paused')).toBeVisible()
+    expect(sent()).toHaveLength(2)
+    await page.getByRole('button', { name: 'Resume' }).click()
+    await expect(log(page)).toContainText('I remember: read this > sent later')
+
+    // Editing the text keeps what was attached to it.
+    await log(page).getByText('read this', { exact: true }).hover()
+    await log(page).getByRole('button', { name: 'Edit message' }).first().click()
+    await log(page).getByRole('textbox', { name: 'Edit message' }).fill('read it again')
+    await log(page).getByRole('button', { name: 'Resend' }).click()
+    await expect(log(page)).toContainText('I remember: read it again with context')
+    await expect(log(page).getByRole('button', { name: 'Preview long log' })).toBeVisible()
+    await expect(log(page)).not.toContainText('sent later')
+  } finally {
+    await fixture.end()
+  }
+})
+
 test('a changed permission mode is saved by itself, and losing it holds the next message', async ({}, info) => {
   const fixture = setup(info)
   const savedModes = () => fixture.saved().filter(name => name.endsWith('.json')).flatMap(name =>

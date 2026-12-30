@@ -5,11 +5,12 @@ import {
   type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk/unstable'
 import {
-  agents, type AgentId, type Answer, type Choice, type Configuration, type Cursor, type ForkSessionResult,
+  agents, type AgentId, type Answer, type Attachment, type Choice, type Configuration, type Cursor, type ForkSessionResult,
   type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Setting, type Tool
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
+import { sentText, withAttachments } from './attachments'
 import { parseForm } from './forms'
 import { buildPromptBlocks } from './handoff'
 import type { SavedSession } from './history'
@@ -17,8 +18,6 @@ import { Reviews } from './reviews'
 import { SessionSettings } from './settings'
 
 const READ_ONLY_MODE_RE = /read[- ]?only/i
-// Context that Nimbus added to a prompt. An agent's history returns it with the person's own words.
-const NIMBUS_CONTEXT_RE = /^<(attached_threads|cold_read_context|handoff_context)>/
 
 // Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
 function readOnlyMode(options: Choice['options']) {
@@ -33,6 +32,8 @@ export class Session {
   private _canFork = false
   private _canSystemPrompt = false
   private _canEmbeddedContext = false
+  private canReadImages = false
+  private canSteer = false
   private readOnly = false
   // The mode Nimbus switched away from to make this session read-only.
   private modeBeforeReadOnly?: { from: string; to: string }
@@ -169,6 +170,9 @@ export class Session {
     this._canSystemPrompt = !!sessionCaps?.systemPrompt
     this._canSetTitle = !!sessionCaps?.title
     this._canEmbeddedContext = !!info.agentCapabilities?.promptCapabilities?.embeddedContext
+    this.canReadImages = !!info.agentCapabilities?.promptCapabilities?.image
+    // An extension that the Codex and Claude adapters share.
+    this.canSteer = (info._meta?.steering as { supported?: unknown } | undefined)?.supported === true
     return !!sessionCaps?.resume
   }
 
@@ -240,7 +244,9 @@ export class Session {
 
   private userText(content: ContentBlock) {
     switch (content.type) {
-      case 'text': return NIMBUS_CONTEXT_RE.test(content.text) ? '' : content.text
+      // Nimbus adds context of its own to a prompt.
+      case 'text': return sentText(content.text)
+      case 'resource': return 'text' in content.resource && content.resource.uri.startsWith('nimbus://') ? sentText(content.resource.text) : ''
       case 'image': return '[Image]'
       case 'resource_link': return '@' + content.name
       default: return ''
@@ -567,7 +573,7 @@ export class Session {
     }
   }
 
-  async prompt(text: string, context?: PromptContextPayload): Promise<PromptOutcome> {
+  async prompt(text: string, context?: PromptContextPayload, attachments: Attachment[] = []): Promise<PromptOutcome> {
     if (this.closed) throw new Error('Session closed. Start a new session to continue.')
     if (this.operation) throw new Error('This agent is already working.')
     if (context?.readOnly) this.readOnly = true
@@ -575,6 +581,10 @@ export class Session {
     try {
       await this.ensureStarted()
       if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
+      if (!this.canReadImages && attachments.some(item => item.kind === 'image')) {
+        this.emit({ type: 'error', text: agents[this.agent].name + ' can’t read images. Remove them and send again.' })
+        return 'unsent'
+      }
       // Never send a queued prompt under silently changed permissions. The agent may have started long before it.
       if (this.lostMode) {
         this.lostMode = undefined
@@ -592,9 +602,10 @@ export class Session {
       this.tools.clear()
       this.prompted = true
       this.operation = 'prompting'
-      const prompt = context
+      if (this.canSteer) this.emit({ type: 'steerable' })
+      const prompt = withAttachments(context
         ? buildPromptBlocks(text, context, this._canEmbeddedContext)
-        : [{ type: 'text' as const, text }]
+        : [{ type: 'text', text }], attachments, this._canEmbeddedContext)
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt
       })
@@ -631,6 +642,21 @@ export class Session {
       }
       this.stopping = false
       this.operation = undefined
+    }
+  }
+
+  // Adds a message to the running turn. Returns false if there is no turn to add it to.
+  async steer(text: string, attachments: Attachment[] = []) {
+    const { connection, sessionId } = this
+    if (!this.canSteer || this.operation !== 'prompting' || this.stopping || !connection || !sessionId) return false
+    const prompt = withAttachments([{ type: 'text', text }], attachments, this._canEmbeddedContext)
+    try {
+      const result = await connection.agent.request<{ outcome?: string }, {
+        sessionId: string; prompt: ContentBlock[]; _meta: { steering: { idleBehavior: 'promptRequired' } }
+      }>('_session/steering', { sessionId, prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } })
+      return result.outcome === 'injected'
+    } catch (error) {
+      throw new Error(agentFailure(error, connection) ?? 'Could not add the message to this turn.')
     }
   }
 

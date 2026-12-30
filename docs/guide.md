@@ -3,6 +3,9 @@
 This guide covers everyday use. To connect an agent for the first time, start with [Connect your agents](agents.md).
 
 - [Start a session](#start-a-session)
+- [Add context to a message](#add-context-to-a-message)
+- [Send follow-ups while an agent works](#send-follow-ups-while-an-agent-works)
+- [Save prompts you reuse](#save-prompts-you-reuse)
 - [Choose what an agent can do](#choose-what-an-agent-can-do)
 - [Review requests](#review-requests)
 - [Follow an agent's work](#follow-an-agents-work)
@@ -26,6 +29,32 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 The paperclip adds file names from your project to the message. It inserts the path as text, and the agent decides whether to read the file. Type `/` to see the commands your agent offers.
 
 Your Claude subscription works directly in **Claude Agent** chat (sign in from **Settings → Agents** or run `claude auth login`). Select **Claude Agent → Open terminal** when you want the interactive Claude Code TUI directly. See [Claude Agent](agents.md#claude-agent).
+
+## Add context to a message
+
+- **Images.** Paste a screenshot or drop an image anywhere in the window. Nimbus accepts PNG, JPEG, GIF and WebP, and scales large images down.
+- **Long text.** Text over 20 lines or 2,000 characters becomes an attachment when you paste it, so it doesn't fill the message box. To edit it as part of your message, click it and choose **Put in message**.
+- **Files and folders.** Type `@` and part of a name, then press **Enter** or **Tab** to add the path. Files that Git ignores aren't listed.
+- **Changes.** Type `/diff` to attach your uncommitted changes, including new files.
+- **Output.** Type `/output` to attach output from a command an agent ran or from an open Claude Code terminal.
+- **Issues and web pages.** Type `/link`, then enter a GitHub issue number or a link. Nimbus reads GitHub issues and pull requests through the [GitHub CLI](https://cli.github.com/) if you've installed it. Other pages must open without signing in.
+- **Another thread.** In a thread, type `/thread` to attach a summary of a different one.
+
+These commands work at the start of a message or after a space. Attachments appear above your message. Click one to see exactly what's attached, or point to it to remove it before you send. Long diffs, output and pages are cut at 100,000 characters.
+
+Press **↑** in an empty message box to bring back messages you've sent since you opened Nimbus. If you've started writing, move the cursor to the start first. **↓** returns to your draft.
+
+## Send follow-ups while an agent works
+
+Keep typing while an agent works and press **Enter** to queue your message. Queued messages wait above the message box and go out in order as each turn finishes, even if you open another thread. You can edit or remove them until then.
+
+If you stop the agent or a turn fails, the queue pauses. Choose **Resume** to continue. Queuing another message also resumes it.
+
+Codex and Claude can take a message in the middle of a turn. Press **Ctrl+Shift+Enter** to send it right away, or choose **Send now** beside a queued message. Antigravity doesn't support this, so its messages wait in the queue.
+
+## Save prompts you reuse
+
+Type `/prompts` or open **Settings → Saved prompts** to add a prompt, then type `/` and its name to use it. Put anything that changes each time in double braces, such as `Review {{file}} for bugs`. **Tab** moves between the blanks.
 
 ## Choose what an agent can do
 
@@ -114,7 +143,9 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | Hold **Ctrl+Space** \* | Peek at your threads |
 | **Ctrl+Tab** \* | Next thread |
 | **Ctrl+Shift+Tab** \* | Previous thread |
-| **Enter** | Send the message |
+| **Enter** | Send the message, or queue it while an agent works |
+| **Ctrl+Shift+Enter** | Send into the running turn |
+| **↑** / **↓** | Previous or next sent message |
 | **Shift+Enter** | New line |
 | **Esc** | Stop the agent, or cancel Peek or a switch |
 
@@ -126,6 +157,7 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 - **General.** Choose the agent for new sessions and the key that sends a message. **Desktop notifications** are off by default; set them to **Needs attention** (only when an agent needs input, hits a problem, or a background terminal signals) or **All updates** (also when a chat finishes cleanly). Notifications only appear while Nimbus is in the background, clear when you open the thread, and never fire when you stop a turn yourself. You can also change the size of the whole interface or just the terminal text, turn off the confirmation for closing idle sessions, and remove folders you no longer want agents to start in. Archiving is instant, and Nimbus always asks before closing one that is still working or a terminal that is still open.
 - **Agents.** Check your CLIs and sign in. See [Connect your agents](agents.md).
+- **Saved prompts.** Add, edit or delete [prompts you reuse](#save-prompts-you-reuse).
 - **Keyboard shortcuts** and **About.** Look up a shortcut, find your version, check for updates or report a bug.
 
 ## Updates
@@ -136,8 +168,8 @@ If you used the Windows installer, Nimbus checks GitHub for a new version when i
 
 ## What Nimbus keeps
 
-Nimbus remembers your settings, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones and messages you haven't sent, on this computer. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
+Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
 
-Closing the window stops every agent and terminal. When you send your next message in a saved thread, the agent picks up its session where it left off, in the permission mode you chose. If the agent doesn't support that, Nimbus starts a new session and gives it the recent messages. Terminals aren't saved.
+Closing the window stops every agent and terminal. When you send your next message in a saved thread, the agent picks up its session where it left off, in the permission mode you chose. If the agent doesn't support that, Nimbus starts a new session and gives it the recent messages. A queue comes back paused, so nothing is sent until you choose **Resume**. Terminals aren't saved.
 
 Closing a session deletes Nimbus's copy of it. Agents may keep their own history, and any changes they made to your files stay.

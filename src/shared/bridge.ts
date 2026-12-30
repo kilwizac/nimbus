@@ -200,9 +200,33 @@ export interface Configuration extends SessionKey {
   change?: { setting: Setting; value: string }
 }
 
+export const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+export type ImageType = (typeof imageTypes)[number]
+export const maxAttachments = 20
+export const maxAttachmentText = 100_000
+
+export type Attachment =
+  // Image data is base64.
+  | { id: string; kind: 'image'; name: string; mimeType: ImageType; data: string }
+  | { id: string; kind: 'text' | 'diff' | 'output' | 'link'; name: string; text: string; url?: string }
+
 export interface Prompt extends SessionKey {
   text: string
   context?: PromptContextPayload
+  attachments?: Attachment[]
+}
+
+export interface Steer {
+  id: string
+  text: string
+  attachments?: Attachment[]
+}
+
+export interface LinkedPage {
+  name: string
+  url?: string
+  body: string
+  html: boolean
 }
 
 export interface ForkSessionRequest {
@@ -274,6 +298,7 @@ export type PromptOutcome = 'completed' | 'stopped' | 'incomplete' | 'failed' | 
 
 export type SessionUpdate =
   | { type: 'settings'; settings: Settings }
+  | { type: 'steerable' }
   | { type: 'title'; title: string }
   | { type: 'user'; text: string; messageId?: string; cursor?: Cursor }
   // Where the conversation can branch: right after this message or tool call.
@@ -293,6 +318,7 @@ export type SessionUpdate =
 
 export interface HomeDraft {
   text: string
+  attachments?: Attachment[]
   agent: AgentId
   project?: string
 }
@@ -372,9 +398,15 @@ export interface Nimbus {
   forgetProject(path: string): Promise<string[]>
   revealProject(path: string): Promise<void>
   pickFiles(project: string): Promise<string[]>
+  // Folders end with a slash.
+  searchFiles(project: string, query: string): Promise<string[]>
+  readDiff(project: string): Promise<string>
+  readLink(project: string, link: string): Promise<LinkedPage>
   preload(request: SessionKey): Promise<Settings | null>
   configure(request: Configuration): Promise<Settings>
   prompt(request: Prompt): Promise<PromptOutcome | void>
+  // False when there was no running turn left to add to.
+  steer(request: Steer): Promise<boolean>
   answer(id: string, requestId: string, answer: Answer): Promise<void>
   cancel(id: string): Promise<void>
   parkSession(id: string): Promise<boolean>
