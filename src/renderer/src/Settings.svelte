@@ -5,7 +5,7 @@
   import type { Snippet } from 'svelte'
   import { agentIds, scales, type AccountState, type AgentId, type AgentSetup, type Link, type Scale, type Workspace } from '../../shared/bridge'
   import { agents, errorText } from './workspace'
-  import { preferences, setPreference, terminalSizes, type NotificationMode } from './preferences.svelte'
+  import { preferences, setPreference, terminalSizes, threadSizes, threadWidths, type NotificationMode } from './preferences.svelte'
   import { setClaudeLimits } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
   import AgentPanel from './AgentPanel.svelte'
@@ -248,6 +248,27 @@
             </span>
           {/snippet}
           {@render setting('scale', 'Interface size', undefined, interfaceSize)}
+          {#snippet threadWidth()}
+            <span class="select">
+              <select id="thread-width" aria-describedby="thread-width-help" value={preferences.threadWidth}
+                onchange={e => setPreference('threadWidth', threadWidths[e.currentTarget.selectedIndex])}>
+                {#each threadWidths as width (width)}<option value={width}>{width}</option>{/each}
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('thread-width', 'Thread width', 'Adaptive fits the conversation to the available space.', threadWidth)}
+          {#snippet threadSize()}
+            <span class="select">
+              <select id="thread-size" aria-describedby="thread-size-help" value={String(preferences.threadSize)}
+                onchange={e => setPreference('threadSize', Number(e.currentTarget.value))}>
+                <option value="0">Automatic</option>
+                {#each threadSizes as size (size)}<option value={String(size)}>{size} px</option>{/each}
+              </select>
+              {@render arrows()}
+            </span>
+          {/snippet}
+          {@render setting('thread-size', 'Thread text size', 'Automatic enlarges text in wider threads.', threadSize)}
           {#snippet terminalSize()}
             <span class="select">
               <select id="terminal-size" aria-describedby="terminal-size-help" value={String(preferences.terminalSize)}

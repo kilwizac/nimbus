@@ -1779,7 +1779,8 @@
       {/if}
 
       {#if workspace}
-        <div class="stage">
+        <div class="stage" data-width={active && !active.terminal ? preferences.threadWidth : undefined}
+          style:--thread-size={active && preferences.threadSize ? `${preferences.threadSize}px` : undefined}>
           {#if active?.terminal && active.terminalBanner}
             <div class="terminal-banner" role="status">
               <Copy size={13} />
@@ -2058,6 +2059,15 @@
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+  .stage[data-width] {
+    container-type: inline-size;
+    --content: min(100cqw - 56px, var(--thread-width));
+    --thread-width: clamp(690px, 72cqw, 1200px);
+    --thread-size: clamp(15px, 12px + 0.35cqw, 19px);
+    --activity-size: calc(var(--thread-size) - 2px);
+  }
+  .stage[data-width="Compact"] { --thread-width: 690px; }
+  .stage[data-width="Full width"] { --thread-width: 100cqw; }
   /* Floats over the session instead of pushing it down. */
   .error, .undo {
     position: absolute;

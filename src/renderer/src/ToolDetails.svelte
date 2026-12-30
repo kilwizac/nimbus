@@ -79,7 +79,7 @@
 
 <style>
   .details { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
-  .path, pre { font: 13px/1.55 'Cascadia Code', Consolas, monospace; white-space: pre-wrap; }
+  .path, pre { font: var(--activity-size, 13px)/1.55 'Cascadia Code', Consolas, monospace; white-space: pre-wrap; }
   .path { padding: 4px 0; color: #d3d9e3; }
   pre { margin: 0; padding: 8px 12px; background: #111318; border-radius: 8px; color: #d9dce3; tab-size: 2; }
   small, b { color: var(--muted); font-size: 12px; font-weight: 500; }

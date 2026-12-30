@@ -335,7 +335,7 @@
   .log[hidden] { display: none; }
   .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
-  p { font-size: 15px; line-height: 1.65; }
+  p { font-size: var(--thread-size, 15px); line-height: 1.65; }
   .prompt { display: flex; align-items: center; justify-content: end; gap: 6px; }
   .prompt .icon { opacity: 0; transition: opacity 120ms; }
   .prompt:hover .icon, .prompt .icon:focus-visible { opacity: 1; }
@@ -348,7 +348,7 @@
     field-sizing: content;
     padding: 0;
     font: inherit;
-    font-size: 15px;
+    font-size: var(--thread-size, 15px);
     line-height: 1.65;
     color: inherit;
     background: none;
@@ -425,7 +425,7 @@
   }
   .plan-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .plan-title { display: flex; align-items: center; gap: 8px; }
-  .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
+  .notice { color: var(--muted); font-size: var(--activity-size, 13px); line-height: 1.4; }
   .failure { color: #ffacac; }
   .turn { gap: 10px; }
   .turn ins, .turn del { text-decoration: none; font-variant-numeric: tabular-nums; }
@@ -442,7 +442,7 @@
     padding: 6px 0 4px 25px;
     overflow: hidden;
     color: var(--muted);
-    font: 12px/1.55 'Cascadia Code', Consolas, monospace;
+    font: var(--activity-size, 12px)/1.55 'Cascadia Code', Consolas, monospace;
     text-overflow: ellipsis;
   }
   small { margin-left: auto; font-size: 12px; white-space: nowrap; }
@@ -479,15 +479,16 @@
     border: 1px solid var(--line);
     border-radius: 10px;
     color: var(--muted);
-    font: 12px/1.55 'Cascadia Code', Consolas, monospace;
+    font: var(--activity-size, 12px)/1.55 'Cascadia Code', Consolas, monospace;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 220px;
     overflow-y: auto;
   }
   section { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
-  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: 13px; line-height: 18px; }
+  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--muted); font-size: var(--activity-size, 13px); line-height: 1.4; }
   summary:hover, summary:hover .notice:not(.failure) { color: var(--text); }
+  .tool-wrap summary:hover { background: var(--hover); border-radius: 4px; }
   summary .notice { flex: 1; min-width: 0; }
   summary > :global(svg) { margin-left: auto; }
   details[open] > summary > :global(svg) { transform: rotate(180deg); }

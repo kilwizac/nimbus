@@ -1,6 +1,8 @@
 import { agentIds } from '../../shared/bridge'
 
 export const terminalSizes = [12, 14, 16, 18]
+export const threadSizes = [15, 17, 19, 21]
+export const threadWidths = ['Adaptive', 'Compact', 'Full width'] as const
 export const notificationModes = ['off', 'attention', 'all'] as const
 export type NotificationMode = (typeof notificationModes)[number]
 
@@ -10,6 +12,8 @@ const keys = {
   confirmIdleClose: 'confirm-idle-close',
   notifications: 'notifications',
   terminalSize: 'terminal-size',
+  threadSize: 'thread-size',
+  threadWidth: 'thread-width',
   claudeLimits: 'claude-limits',
   groupThreads: 'group-threads',
   splitDiff: 'split-diff',
@@ -32,6 +36,8 @@ export const preferences = $state({
   confirmIdleClose: saved('confirmIdleClose') !== 'false',
   notifications: savedNotifications(),
   terminalSize: terminalSizes.find(size => String(size) === saved('terminalSize')) ?? 14,
+  threadSize: threadSizes.find(size => String(size) === saved('threadSize')) ?? 0,
+  threadWidth: threadWidths.find(width => width === saved('threadWidth')) ?? 'Adaptive',
   claudeLimits: saved('claudeLimits') === 'true',
   groupThreads: saved('groupThreads') !== 'false',
   splitDiff: saved('splitDiff') === 'true',
