@@ -15,9 +15,11 @@ import {
   type SessionUpdate,
   type Settings,
   type Tool,
+  type TurnInfo,
   type Usage,
   type WorktreeInfo
 } from '../../shared/bridge'
+import type { CodeReview, LineComment } from './changes'
 
 export { agents }
 
@@ -57,7 +59,7 @@ export interface AttachedThreadRef {
 
 export interface Message {
   id: string
-  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider'
+  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider' | 'changes'
   text: string
   attachments?: Attachment[]
   // Sent into a turn that was already running.
@@ -71,6 +73,7 @@ export interface Message {
   tool?: Tool
   output?: string
   plan?: PlanUpdateContent
+  turn?: TurnInfo
   contextMode?: ContextMode
   contextDetail?: string
   promoted?: boolean
@@ -143,6 +146,12 @@ export interface Thread extends Draft {
   titled?: 'agent' | 'user'
   pinned?: boolean
   tags?: string[]
+  // Written on lines of the diff, and sent with the next message.
+  comments?: LineComment[]
+  // Parts of the diff that need no more attention.
+  accepted?: string[]
+  // What another agent found in the changes.
+  codeReview?: CodeReview
 }
 
 // What an agent joining a thread sees along with your next message.
@@ -156,8 +165,8 @@ export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
 
-export function hasContent({ draft, attachments }: Pick<Draft, 'draft' | 'attachments'>) {
-  return !!draft.trim() || !!attachments?.length
+export function hasContent({ draft, attachments, comments }: Pick<Thread, 'draft' | 'attachments' | 'comments'>) {
+  return !!draft.trim() || !!attachments?.length || !!comments?.length
 }
 
 // A message in words, for anything that can't show its attachments. A long paste is part of what the person wrote.
@@ -525,6 +534,10 @@ export function append(
     } else {
       thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool, agent: speaker, sessionId, since: Date.now() })
     }
+  } else if (update.type === 'changes') {
+    const { turn } = update
+    const text = `Changed ${turn.files} ${turn.files === 1 ? 'file' : 'files'} (+${turn.added} −${turn.removed})`
+    thread.messages.push({ id: crypto.randomUUID(), type: 'changes', text, turn, agent: speaker, sessionId })
   } else if (update.type === 'output') {
     const command = thread.messages.findLast(
       m => m.tool?.toolCallId === update.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
@@ -663,6 +676,7 @@ export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
   }
   thread.busy = false
   thread.closed = false
+  if (thread.codeReview?.running) thread.codeReview = undefined
   // Nothing goes to an agent after a restart until the person says so.
   if (thread.queue?.length) thread.queuePaused = true
   for (const item of thread.queue ?? []) item.steering = false

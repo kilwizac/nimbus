@@ -32,12 +32,15 @@ Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP
 | `src/main/history.ts` and `src/renderer/src/history.ts` | Threads, drafts, folders and worktrees saved between runs |
 | `src/main/past.ts` | Past sessions listed from each agent's own history |
 | `src/main/session.ts`, `settings.ts`, `reviews.ts` and `forms.ts` | ACP sessions, configuration, permission requests and questions |
+| `src/main/snapshots.ts` and `checkpoints.ts` | Copies of a project's files around each turn, and undoing, rejecting or merging changes |
+| `src/main/review.ts` | Reviews of a thread's changes by another agent |
 | `src/main/attachments.ts` | Attachments in prompts, project file search, diffs, issues and web pages |
 | `src/main/usage.ts` and `src/renderer/src/usage.svelte.ts` | Plan limits from each agent, and when to refresh them |
 | `src/main/terminal.ts` and `src/renderer/src/ClaudeTerminal.svelte` | Interactive Claude Code process and its terminal display |
 | `src/shared/bridge.ts` | Types shared by the main process and renderer |
 | `src/preload/index.ts` | Methods exposed to the renderer as `window.nimbus` |
 | `src/renderer/src/Settings.svelte` and `preferences.svelte.ts` | Settings dialog and the preferences saved in the renderer |
+| `src/renderer/src/ChangesView.svelte`, `DiffFile.svelte` and `changes.ts` | Diffs, comments and findings |
 | `src/renderer/src/` | Svelte components, styles and conversation state |
 | `docs/` | User guide, agent setup and screenshots |
 | `brand/` | Logo files, app icons, social images and usage rules |

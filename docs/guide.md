@@ -9,6 +9,8 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Choose what an agent can do](#choose-what-an-agent-can-do)
 - [Review requests](#review-requests)
 - [Follow an agent's work](#follow-an-agents-work)
+- [Review and undo changes](#review-and-undo-changes)
+- [Apply work from a worktree](#apply-work-from-a-worktree)
 - [Check your usage](#check-your-usage)
 - [Switch between threads](#switch-between-threads)
 - [Organize your threads](#organize-your-threads)
@@ -78,6 +80,27 @@ Expand a step in the conversation to see its output or file changes. Agents can 
 
 If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to resume the session when you send your next message. This only works if the agent supports it. Nimbus never resends the interrupted message. If the permission mode changed, Nimbus asks you to check it before you send again.
 
+## Review and undo changes
+
+When a turn changes files, a line under the reply says how many. Choose **Review** there to see that turn, or **Changes** at the top of the session (**Ctrl+Shift+D**) to see everything the thread has changed. The menu above the files switches between the two. The project folder has to be in a Git repository.
+
+- **Undo a turn.** **Undo** takes back what a turn did to your files, and **Redo** puts it back. Your own edits elsewhere in the same files stay. If later changes overlap, Nimbus names the files and changes nothing. The agent is told what you undid with your next message.
+- **Accept or reject.** Use the buttons on a file, or point to one part of it. **Reject** takes the change out of your files, and you can undo that right after. **Accept** only marks it as reviewed. If the agent changes that part again, it needs another look.
+- **Comment.** Click a line number to write a comment. Comments wait above the message box and go to the agent with your next message, along with the lines they're on.
+- **Ask for a review.** **Review with** gives the changes to another agent, or to the same one in a new session. It works in a read-only or plan mode, and what it finds appears on the lines. Add a finding to your message to have it fixed, or dismiss it. Reviews count toward that agent's limits.
+
+The button beside **Refresh** shows the old and new versions side by side.
+
+Nimbus compares your files before and after each turn, so it also counts edits that you or another thread made in the same folder during it. It says so when another thread was working there. Files that Git ignores and new files over 10 MB aren't tracked, and Undo can't reverse anything else a command did, such as changes to a database.
+
+## Apply work from a worktree
+
+When you hand off a session, open **Options** and choose **Isolate in Git worktree** to let the agent work in a separate copy of the project. **Apply to project** then brings its changes over, committed or not. Your own uncommitted work stays, and nothing is committed for you.
+
+If you both changed the same lines, Nimbus asks which version to use before it applies anything. Pick a side, keep both or edit the text.
+
+**Discard worktree** deletes the copy and everything in it that you haven't applied.
+
 ## Check your usage
 
 The two bars above the gear in the sidebar show what's left of your plan limits, with Codex in blue on top and Antigravity in green below. Claude joins them in orange, in the middle, if you turn its limits on. A bar's background turns red at 20% or less. Hover over them to see every limit and when it resets, or click to keep the panel open.
@@ -113,7 +136,7 @@ With more than one project open, **Threads** groups them by project. Choose **Sh
 
 ## Edit an earlier message
 
-Point to one of your messages and choose the pencil. Sending the edited message replaces it and everything after it. **Changes the agent already made to your files stay.**
+Point to one of your messages and choose the pencil. Sending the edited message replaces it and everything after it. **Changes the agent already made to your files stay.** To take those back, [undo the turn](#review-and-undo-changes), either before you edit the message or from **Changes** afterward.
 
 The agent forgets the replaced messages too. If it can't go back to that point, Nimbus starts a new session and gives it the recent messages before your edit.
 
@@ -136,6 +159,7 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | **Ctrl+O** | Open a project |
 | **Ctrl+K** | List and search threads |
 | **Ctrl+F** | Find in the conversation |
+| **Ctrl+Shift+D** | Show the thread's changes |
 | **F2** | Rename session |
 | **Ctrl+B** | Show or hide the sidebar |
 | **Ctrl+,** | Settings |
@@ -168,8 +192,8 @@ If you used the Windows installer, Nimbus checks GitHub for a new version when i
 
 ## What Nimbus keeps
 
-Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
+Nimbus remembers your settings, your saved prompts, the folders you've opened, where the window was and which agents have reported plan limits. It also saves your threads, including archived ones, attachments and messages you haven't sent, on this computer, along with copies of your project's files from before and after each turn. The files aren't encrypted. [Security](../SECURITY.md) says where they are.
 
 Closing the window stops every agent and terminal. When you send your next message in a saved thread, the agent picks up its session where it left off, in the permission mode you chose. If the agent doesn't support that, Nimbus starts a new session and gives it the recent messages. A queue comes back paused, so nothing is sent until you choose **Resume**. Terminals aren't saved.
 
-Closing a session deletes Nimbus's copy of it. Agents may keep their own history, and any changes they made to your files stay.
+Closing a session deletes Nimbus's copy of it, so its changes can't be undone afterward. Agents may keep their own history, and any changes they made to your files stay.

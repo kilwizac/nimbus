@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte'
   import { X } from '@lucide/svelte'
 
-  let { name, detail, title, image, icon, onopen, onremove, removeLabel = 'Remove ' + name }: {
+  let { name, detail, title, image, icon, onopen, onremove, openLabel = 'Preview ' + name, removeLabel = 'Remove ' + name }: {
     name: string
     detail?: string
     title?: string
@@ -10,6 +10,7 @@
     icon?: Snippet
     onopen?: () => void
     onremove?: () => void
+    openLabel?: string
     removeLabel?: string
   } = $props()
 </script>
@@ -22,7 +23,7 @@
 
 <div class={['chip', { removable: onremove }]} {title}>
   {#if onopen}
-    <button type="button" class={['open', { picture: image }]} aria-label={'Preview ' + name} onclick={onopen}>{@render content()}</button>
+    <button type="button" class={['open', { picture: image }]} aria-label={openLabel} onclick={onopen}>{@render content()}</button>
   {:else}
     <div class="open">{@render content()}</div>
   {/if}

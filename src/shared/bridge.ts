@@ -208,7 +208,7 @@ export const maxAttachmentText = 100_000
 export type Attachment =
   // Image data is base64.
   | { id: string; kind: 'image'; name: string; mimeType: ImageType; data: string }
-  | { id: string; kind: 'text' | 'diff' | 'output' | 'link'; name: string; text: string; url?: string }
+  | { id: string; kind: 'text' | 'diff' | 'output' | 'link' | 'comments'; name: string; text: string; url?: string }
 
 export interface Prompt extends SessionKey {
   text: string
@@ -273,12 +273,117 @@ export interface WorktreeInfo {
   path: string
   branch: string
   parentProject: string
+  // The commit it started from, and the files as they were last applied to the project.
+  base?: string
+  applied?: string
 }
 
 export interface WorktreeDiffResult {
   changedFiles: string[]
   diffStat: string
   patch: string
+}
+
+// The part of a file that both sides changed. Everything around it is text they agree on.
+export type ConflictPart = string | { project: string; worktree: string }
+export interface Conflict {
+  path: string
+  project: 'changed' | 'deleted'
+  worktree: 'changed' | 'deleted'
+  // Missing when one whole version has to be chosen.
+  parts?: ConflictPart[]
+}
+
+export interface Resolution {
+  // Which files the choices were made for.
+  version: string
+  // One text for each conflict in a file, or the side to take all of it from.
+  files: Record<string, 'project' | 'worktree' | string[]>
+}
+
+export interface ApplyResult {
+  applied: boolean
+  message: string
+  conflicts?: Conflict[]
+  version?: string
+}
+
+export interface Hunk {
+  // Depends only on what changed, not on where it is.
+  id: string
+  oldStart: number
+  oldLines: number
+  newStart: number
+  newLines: number
+  heading: string
+  // Each starts with a space, +, − or \, as in a patch.
+  lines: string[]
+}
+
+export interface FileChange {
+  id: string
+  path: string
+  oldPath?: string
+  status: 'added' | 'deleted' | 'modified' | 'renamed'
+  added: number
+  removed: number
+  hunks: Hunk[]
+  binary?: boolean
+  // Too long to show.
+  large?: boolean
+}
+
+export interface TurnInfo {
+  id: string
+  project: string
+  label: string
+  agent: AgentId
+  at: number
+  files: number
+  added: number
+  removed: number
+  // Another thread worked in the same folder at the time.
+  shared?: boolean
+  undone?: boolean
+}
+
+export interface ChangeRequest {
+  threadId: string
+  project: string
+  // Everything in the thread when there's no turn.
+  turn?: string
+}
+
+// The two versions a diff is between.
+export interface Versions {
+  from: string
+  to: string
+}
+
+export type Changes =
+  // The folder isn't in a Git repository.
+  | { state: 'none' }
+  | Versions & { state: 'ready'; files: FileChange[]; skipped: string[]; turns: TurnInfo[] }
+
+export type FileRequest = Omit<ChangeRequest, 'turn'> & Versions & { path: string; oldPath?: string }
+export type RejectRequest = Omit<ChangeRequest, 'turn'> & Versions & { path: string; hunk?: string }
+export type ChangeReviewRequest = Omit<ChangeRequest, 'turn'> & Versions & { id: string; reviewer: AgentId }
+
+export const severities = ['high', 'medium', 'low'] as const
+export interface Finding {
+  id: string
+  path: string
+  side: 'old' | 'new'
+  line?: number
+  severity: (typeof severities)[number]
+  title: string
+  detail: string
+}
+
+export interface ChangeReview {
+  agent: AgentId
+  summary: string
+  findings: Finding[]
 }
 
 export interface Command {
@@ -315,6 +420,8 @@ export type SessionUpdate =
   | { type: 'commands'; commands: Command[] }
   | { type: 'status'; text: string }
   | { type: 'error'; text: string }
+  // The files a turn changed, once it's over.
+  | { type: 'changes'; turn: TurnInfo }
 
 export interface HomeDraft {
   text: string
@@ -419,7 +526,15 @@ export interface Nimbus {
   copyText(text: string): Promise<void>
   createWorktree(project: string, label: string): Promise<WorktreeInfo>
   diffWorktree(worktreePath: string): Promise<WorktreeDiffResult>
-  applyWorktree(worktreePath: string): Promise<{ applied: boolean; message: string }>
+  applyWorktree(worktreePath: string, resolution?: Resolution): Promise<ApplyResult>
   discardWorktree(worktreePath: string): Promise<void>
+  changes(request: ChangeRequest): Promise<Changes>
+  changedFile(request: FileRequest): Promise<{ old: string; new: string }>
+  // Undoes a turn or a rejection, or puts it back.
+  toggleTurn(threadId: string, id: string): Promise<TurnInfo>
+  // Returns an ID that toggleTurn undoes it with.
+  rejectChange(request: RejectRequest): Promise<string>
+  reviewChanges(request: ChangeReviewRequest): Promise<ChangeReview>
+  cancelReview(id: string): Promise<void>
   onUpdate(callback: (id: string, update: SessionUpdate) => void): () => void
 }

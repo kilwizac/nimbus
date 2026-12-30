@@ -47,6 +47,7 @@ function count(number: number, noun: string) {
 
 // A chip only has room for the most useful part.
 export function describe(item: TextAttachment, short = false) {
+  if (item.kind === 'comments') return short ? '' : 'Sent with the lines they’re on'
   if (item.kind === 'link' && item.url) return URL.parse(item.url)?.hostname.replace(/^www\./, '') ?? ''
   if (item.kind === 'diff') {
     const { files, added, removed } = diffLines(item.text)

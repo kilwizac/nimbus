@@ -1,5 +1,16 @@
 import { methods, type ClientConnection, type SessionConfigOption, type SessionModeState } from '@agentclientprotocol/sdk/unstable'
-import type { Configuration, Setting, Settings } from '../shared/bridge'
+import type { Choice, Configuration, Setting, Settings } from '../shared/bridge'
+
+type Option = Choice['options'][number]
+
+export function isReadOnly({ value, name }: Option) {
+  return /read[- ]?only/i.test(value) || /read[- ]?only/i.test(name)
+}
+
+// Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
+export function readOnlyMode(options: Option[]) {
+  return options.find(isReadOnly) ?? options.find(option => option.value === 'plan')
+}
 
 // Prefer configOptions when both ACP APIs are present. Older agents publish
 // their mode catalog separately and accept session/set_mode.

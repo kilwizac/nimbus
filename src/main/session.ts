@@ -5,7 +5,7 @@ import {
   type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk/unstable'
 import {
-  agents, type AgentId, type Answer, type Attachment, type Choice, type Configuration, type Cursor, type ForkSessionResult,
+  agents, type AgentId, type Answer, type Attachment, type Configuration, type Cursor, type ForkSessionResult,
   type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Setting, type Tool
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
@@ -15,15 +15,7 @@ import { parseForm } from './forms'
 import { buildPromptBlocks } from './handoff'
 import type { SavedSession } from './history'
 import { Reviews } from './reviews'
-import { SessionSettings } from './settings'
-
-const READ_ONLY_MODE_RE = /read[- ]?only/i
-
-// Claude and Antigravity have no read-only mode. Plan is the one that doesn't edit files.
-function readOnlyMode(options: Choice['options']) {
-  return options.find(option => READ_ONLY_MODE_RE.test(option.value) || READ_ONLY_MODE_RE.test(option.name))
-    ?? options.find(option => option.value === 'plan')
-}
+import { readOnlyMode, SessionSettings } from './settings'
 
 export class Session {
   private connection?: ClientConnection
@@ -44,6 +36,8 @@ export class Session {
   private outputTimer?: NodeJS.Timeout
   private reviews = new Reviews(update => this.emit(update))
   private operation?: 'configuring' | 'connecting' | 'prompting'
+  // Connected, but the prompt is waiting for something else. Stopping doesn't need to end the connection.
+  private preparing = false
   private startup?: Promise<void>
   private prompted = false
   private stopping = false
@@ -573,14 +567,19 @@ export class Session {
     }
   }
 
-  async prompt(text: string, context?: PromptContextPayload, attachments: Attachment[] = []): Promise<PromptOutcome> {
+  async prompt(
+    text: string, context?: PromptContextPayload, attachments: Attachment[] = [], { ready, note }: { ready?: Promise<unknown>; note?: string } = {}
+  ): Promise<PromptOutcome> {
     if (this.closed) throw new Error('Session closed. Start a new session to continue.')
     if (this.operation) throw new Error('This agent is already working.')
     if (context?.readOnly) this.readOnly = true
     this.operation = 'connecting'
     try {
       await this.ensureStarted()
-      if (this.closed || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
+      this.preparing = true
+      await ready
+      this.preparing = false
+      if (this.closed || this.stopping || !this.sessionId || !this.connection) return this.stopping ? 'stopped' : 'failed'
       if (!this.canReadImages && attachments.some(item => item.kind === 'image')) {
         this.emit({ type: 'error', text: agents[this.agent].name + ' can’t read images. Remove them and send again.' })
         return 'unsent'
@@ -605,7 +604,7 @@ export class Session {
       if (this.canSteer) this.emit({ type: 'steerable' })
       const prompt = withAttachments(context
         ? buildPromptBlocks(text, context, this._canEmbeddedContext)
-        : [{ type: 'text', text }], attachments, this._canEmbeddedContext)
+        : [{ type: 'text', text }], attachments, this._canEmbeddedContext, note)
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt
       })
@@ -641,6 +640,7 @@ export class Session {
         }
       }
       this.stopping = false
+      this.preparing = false
       this.operation = undefined
     }
   }
@@ -665,7 +665,7 @@ export class Session {
     this.stopping = true
     this.reviews.cancel()
     const connection = this.connection
-    if (this.operation === 'connecting') return connection?.close()
+    if (this.operation === 'connecting') return this.preparing ? undefined : connection?.close()
     if (!this.sessionId || !connection) return
     const stop = () => {
       if (this.stopping && this.connection === connection) connection.close()

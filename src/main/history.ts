@@ -36,7 +36,9 @@ export const homeDraft = z.object({
 
 const stateFile = z.object({
   projects: z.array(z.object({ path: z.string(), usedAt: z.number() })).catch([]),
-  worktrees: z.array(z.object({ path: z.string(), branch: z.string(), parentProject: z.string() })).catch([]),
+  worktrees: z.array(z.object({
+    path: z.string(), branch: z.string(), parentProject: z.string(), base: z.string().optional(), applied: z.string().optional()
+  })).catch([]),
   draft: homeDraft.optional().catch(undefined)
 })
 type State = z.infer<typeof stateFile>
@@ -118,7 +120,7 @@ export class History {
         unreadable++
       }
     }
-    return { saved, unreadable }
+    return { saved, unreadable, ids: names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)) }
   }
 
   private prepare(id: string, sessions: Record<string, SavedSession>, thread: string) {

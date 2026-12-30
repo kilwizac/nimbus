@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, isAbsolute } from 'node:path'
@@ -12,9 +13,11 @@ import {
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
 import { attachmentsSchema, readDiff, readLink, searchFiles } from './attachments'
+import { Checkpoints } from './checkpoints'
 import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
 import { History, homeDraft, type SavedSession } from './history'
 import { listPastSessions } from './past'
+import { reviewChanges } from './review'
 import { applyScale, getScale, rememberBounds, savedBounds, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
@@ -115,6 +118,16 @@ const auditReviewSchema = z.object({
   }).passthrough()
 })
 
+const versions = { from: z.string().regex(/^[0-9a-f]{40,64}$/), to: z.string().regex(/^[0-9a-f]{40,64}$/) }
+const changesSchema = z.object({ threadId: z.uuid(), project: z.string() })
+const changedFileSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), oldPath: z.string().max(4_000).optional() })
+const rejectSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), hunk: z.string().max(100).optional() })
+const changeReviewSchema = changesSchema.extend({ ...versions, id: z.uuid(), reviewer: z.enum(agentIds) })
+const resolutionSchema = z.object({
+  version: z.string().max(200),
+  files: z.record(z.string(), z.union([z.enum(['project', 'worktree']), z.array(z.string().max(2_000_000)).max(10_000)]))
+})
+
 function setupBridge(window: BrowserWindow) {
   const sessions = new Map<string, Session>()
   const terminals = new Map<string, ClaudeTerminal>()
@@ -125,6 +138,8 @@ function setupBridge(window: BrowserWindow) {
   const history = new History(join(app.getPath('userData'), 'history'))
   const worktrees = new WorktreeManager(join(app.getPath('userData'), 'worktrees'), history.worktrees,
     saved => history.saveWorktrees(saved))
+  const checkpoints = new Checkpoints(join(app.getPath('userData'), 'checkpoints'))
+  const changeReviews = new Map<string, AbortController>()
   // How to pick up each session that was saved in an earlier run.
   const savedSessions = new Map<string, SavedSession>()
   // What each agent last listed. Only these can be imported.
@@ -162,6 +177,13 @@ function setupBridge(window: BrowserWindow) {
       throw new Error('Open this project first.')
     }
     return value
+  }
+
+  // Changing files under a running agent would confuse it, and make the change part of its turn.
+  function requireIdle(project: string) {
+    if ([...sessions.values()].some(session => session.project === project && session.running)) {
+      throw new Error('An agent is working in this folder. Wait for it to finish, or stop it first.')
+    }
   }
 
   const channels: string[] = []
@@ -421,12 +443,25 @@ function setupBridge(window: BrowserWindow) {
     session.configureOptions({ readOnly: !!request.readOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
     useProject(request.project)
+    const threadId = request.threadId ?? request.id
+    const turn = randomUUID()
+    const update = (value: SessionUpdate) => {
+      if (sessions.get(request.id) === session && !window.isDestroyed()) window.webContents.send('session:update', request.id, value)
+    }
+    const note = checkpoints.note(threadId)
+    const ready = checkpoints.begin(threadId, turn, request).then(problem => { if (problem) update({ type: 'status', text: problem }) })
+    let sent = true
     try {
-      const outcome = await session.prompt(request.text, request.context, request.attachments)
+      const outcome = await session.prompt(request.text, request.context, request.attachments, { ready, note })
+      sent = outcome !== 'unsent'
       if (outcome) ledger.recordOutcome(request.id, outcome)
       return outcome
     } finally {
       void updateLimits(request.agent, 30_000)
+      await ready
+      // The turn isn't over until its files are captured. The next one can't start before that.
+      const changes = await checkpoints.finish(threadId, turn, sent)
+      if (changes) update({ type: 'changes', turn: changes })
     }
   })
   handle('session:steer', async (value: unknown) => {
@@ -545,7 +580,8 @@ function setupBridge(window: BrowserWindow) {
     return saved
   }
   handle('history:load', (): SavedHistory => {
-    const { saved, unreadable } = history.load()
+    const { saved, unreadable, ids } = history.load()
+    checkpoints.prune(new Set(ids))
     savedSessions.clear()
     for (const file of saved) {
       knownThreads.add(file.thread.id)
@@ -560,7 +596,11 @@ function setupBridge(window: BrowserWindow) {
     const thread = savedThreadSchema.parse(value)
     await history.save(thread.id, sessionsOf(thread), thread.data)
   })
-  handle('history:delete', (value: unknown) => history.delete(z.uuid().parse(value)))
+  handle('history:delete', async (value: unknown) => {
+    const id = z.uuid().parse(value)
+    history.delete(id)
+    await checkpoints.delete(id)
+  })
   handle('history:draft', (value: unknown) => history.saveDraft(homeDraft.parse(value)))
   // Answers a blocking call, so the window can't close before its last changes are saved.
   const flush = (event: Electron.IpcMainEvent, threads: unknown, draft: unknown) => {
@@ -644,16 +684,48 @@ function setupBridge(window: BrowserWindow) {
     if (!worktrees.has(path)) throw new Error('Worktree not found.')
     return worktrees.diffWorktree(path)
   })
-  handle('worktree:apply', async (worktreePath: unknown) => {
-    const path = z.string().max(1_000).parse(worktreePath)
-    if (!worktrees.has(path)) throw new Error('Worktree not found.')
-    return worktrees.applyWorktree(path)
+  handle('worktree:apply', async (worktreePath: unknown, resolution: unknown) => {
+    const { path, parentProject } = worktrees.get(z.string().max(1_000).parse(worktreePath))
+    requireIdle(parentProject)
+    return worktrees.applyWorktree(path, resolutionSchema.optional().parse(resolution))
   })
   handle('worktree:discard', async (worktreePath: unknown) => {
     const path = z.string().max(1_000).parse(worktreePath)
     if (!worktrees.has(path)) return
     await worktrees.discardWorktree(path)
   })
+  handle('changes:read', async (value: unknown) => {
+    const request = changesSchema.extend({ turn: z.uuid().optional() }).parse(value)
+    const project = projectPath(request.project)
+    return checkpoints.changes(request, worktrees.has(project) ? await worktrees.baseOf(worktrees.get(project)) : undefined)
+  })
+  handle('changes:file', (value: unknown) => {
+    const request = changedFileSchema.parse(value)
+    return checkpoints.file(request.threadId, projectPath(request.project), request)
+  })
+  handle('changes:toggle', (threadId: unknown, id: unknown) =>
+    checkpoints.toggle(z.uuid().parse(threadId), z.uuid().parse(id), project => requireIdle(projectPath(project))))
+  handle('changes:reject', (value: unknown) => {
+    const request = rejectSchema.parse(value)
+    requireIdle(projectPath(request.project))
+    return checkpoints.reject(request)
+  })
+  handle('changes:review', async (value: unknown) => {
+    const { id, threadId, project, from, to, reviewer } = changeReviewSchema.parse(value)
+    projectPath(project)
+    const launch = getLaunch(reviewer)
+    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    const controller = new AbortController()
+    changeReviews.set(id, controller)
+    try {
+      const files = await checkpoints.show(threadId, project, from, to)
+      return await reviewChanges(launch, reviewer, project, files, controller.signal)
+    } finally {
+      changeReviews.delete(id)
+      void updateLimits(reviewer, 30_000)
+    }
+  })
+  handle('changes:cancel-review', (id: unknown) => changeReviews.get(z.uuid().parse(id))?.abort())
   handle('session:notify', (value: unknown) => {
     const { id, title, body } = alertSchema.parse(value)
     if ((!sessions.has(id) && !terminals.has(id) && !knownThreads.has(id)) || window.isFocused() || !Notification.isSupported()) return
@@ -706,6 +778,8 @@ function setupBridge(window: BrowserWindow) {
     cliCheck = undefined
     for (const controller of accounts.values()) controller.abort()
     accounts.clear()
+    for (const controller of changeReviews.values()) controller.abort()
+    changeReviews.clear()
     for (const { cancel } of limitReads.values()) cancel.abort()
     limitReads.clear()
     limitsReadAt.clear()

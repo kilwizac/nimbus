@@ -11,7 +11,8 @@ const keys = {
   notifications: 'notifications',
   terminalSize: 'terminal-size',
   claudeLimits: 'claude-limits',
-  groupThreads: 'group-threads'
+  groupThreads: 'group-threads',
+  splitDiff: 'split-diff'
 }
 
 const saved = (key: keyof typeof keys) => localStorage.getItem(keys[key])
@@ -30,7 +31,8 @@ export const preferences = $state({
   notifications: savedNotifications(),
   terminalSize: terminalSizes.find(size => String(size) === saved('terminalSize')) ?? 14,
   claudeLimits: saved('claudeLimits') === 'true',
-  groupThreads: saved('groupThreads') !== 'false'
+  groupThreads: saved('groupThreads') !== 'false',
+  splitDiff: saved('splitDiff') === 'true'
 })
 
 export function setPreference<K extends keyof typeof keys>(key: K, value: (typeof preferences)[K]) {

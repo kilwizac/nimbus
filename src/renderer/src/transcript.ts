@@ -18,7 +18,7 @@ export function transcript(thread: Thread, now = new Date()) {
   for (const message of thread.messages) {
     const attached = message.attachments?.map(item => item.name).join(', ')
     if (message.type === 'thought' || !(message.text.trim() || attached)) continue
-    const isStep = message.type === 'tool'
+    const isStep = message.type === 'tool' || message.type === 'changes'
     const next = message.type === 'user' ? 'You' : agents[message.agent ?? thread.agent].name
     if (message.type === 'divider') {
       lines.push('', '---', '', `_${message.text}_`)

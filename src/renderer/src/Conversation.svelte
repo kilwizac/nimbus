@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Check, ChevronDown, CircleAlert, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
+  import { Check, ChevronDown, CircleAlert, FileDiff, GitBranch, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Attachments from './Attachments.svelte'
@@ -14,9 +14,14 @@
   } from './workspace'
 
   let {
-    thread, onbranch, onpromote, onedit
+    thread, hidden = false, onbranch, onpromote, onedit, onreview, ontoggle
   }: {
     thread: Thread
+    // Stays on the page behind the changes, so it keeps its place.
+    hidden?: boolean
+    onreview: (turn: string) => void
+    // Undoes what a turn did to the files, or puts it back.
+    ontoggle: (turn: string) => Promise<void>
     // Replaces a message and everything after it.
     onedit?: (messageId: string, text: string) => void
     onbranch?: (messageId: string) => void
@@ -40,6 +45,12 @@
   }
 
   let editing = $state<{ id: string; text: string }>()
+  let toggling = $state(false)
+
+  async function toggleTurn(turn: string) {
+    toggling = true
+    await ontoggle(turn).finally(() => toggling = false)
+  }
 
   function resend() {
     if (!editing?.text.trim() || thread.busy) return
@@ -106,6 +117,8 @@
     window.addEventListener('keydown', onscrollup)
     content.addEventListener('click', onclick)
     const observer = new ResizeObserver(() => {
+      // Hidden behind the changes, it has no size and is at no particular place.
+      if (!log.clientHeight) return
       if (follow) {
         log.scrollTop = log.scrollHeight
         previous = log.scrollTop
@@ -137,8 +150,8 @@
   }
 </script>
 
-{#if finding}<FindBar bind:this={findBar} {content} onclose={() => finding = false} />{/if}
-<div class="log" role="log" aria-label="Conversation">
+{#if finding && !hidden}<FindBar bind:this={findBar} {content} onclose={() => finding = false} />{/if}
+<div class="log" role="log" aria-label="Conversation" {hidden}>
   <div class="messages" bind:this={content} {@attach watchSize}>
     {#each thread.messages as message (message.id)}
       {#if message.type === 'user'}
@@ -178,6 +191,19 @@
               <summary>Context details<ChevronDown size={13} /></summary>
               <pre>{message.contextDetail}</pre>
             </details>
+          {/if}
+        </div>
+      {:else if message.turn}
+        {const turn = $derived(message.turn)}
+        <div class={['notice turn', { undone: turn.undone }]} role="group" aria-label="File changes">
+          <FileDiff size={15} />
+          <span>{turn.files} {turn.files === 1 ? 'file' : 'files'} changed {#if turn.added || !turn.removed}<ins>+{turn.added}</ins>{/if} {#if turn.removed}<del>−{turn.removed}</del>{/if}</span>
+          {#if turn.undone}<small>Undone</small>{/if}
+          <!-- A discarded worktree took its files with it. -->
+          {#if turn.project === thread.project.path}
+            <button type="button" onclick={() => onreview(turn.id)}>Review</button>
+            <button type="button" disabled={thread.busy || toggling} title={thread.busy ? 'Wait for the agent to finish' : undefined}
+              onclick={() => toggleTurn(turn.id)}>{turn.undone ? 'Redo' : 'Undo'}</button>
           {/if}
         </div>
       {:else if message.type === 'text'}
@@ -306,6 +332,7 @@
 
 <style>
   .log { min-height: 0; flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; user-select: text; overflow-anchor: none; }
+  .log[hidden] { display: none; }
   .messages { width: var(--content); margin: auto; padding: 28px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   p, .notice { overflow-wrap: anywhere; white-space: pre-wrap; }
   p { font-size: 15px; line-height: 1.65; }
@@ -400,6 +427,15 @@
   .plan-title { display: flex; align-items: center; gap: 8px; }
   .notice { color: var(--muted); font-size: 13px; line-height: 18px; }
   .failure { color: #ffacac; }
+  .turn { gap: 10px; }
+  .turn ins, .turn del { text-decoration: none; font-variant-numeric: tabular-nums; }
+  .turn ins { margin-left: 4px; color: #7fd1a5; }
+  .turn del { color: #f08d95; }
+  .undone > span { opacity: .6; text-decoration: line-through; }
+  .turn small { margin: 0; }
+  .turn button { color: var(--accent); }
+  .turn button:hover:enabled { text-decoration: underline; }
+  .turn button:disabled { opacity: .45; cursor: default; }
   .time { margin-left: -5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .latest {
     margin: 0;

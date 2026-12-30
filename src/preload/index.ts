@@ -78,8 +78,14 @@ const nimbus: Nimbus = {
   copyText: (text) => ipcRenderer.invoke('app:copy', text),
   createWorktree: (project, label) => ipcRenderer.invoke('worktree:create', project, label),
   diffWorktree: (worktreePath) => ipcRenderer.invoke('worktree:diff', worktreePath),
-  applyWorktree: (worktreePath) => ipcRenderer.invoke('worktree:apply', worktreePath),
+  applyWorktree: (worktreePath, resolution) => ipcRenderer.invoke('worktree:apply', worktreePath, resolution),
   discardWorktree: (worktreePath) => ipcRenderer.invoke('worktree:discard', worktreePath),
+  changes: request => ipcRenderer.invoke('changes:read', request),
+  changedFile: request => ipcRenderer.invoke('changes:file', request),
+  toggleTurn: (threadId, id) => ipcRenderer.invoke('changes:toggle', threadId, id),
+  rejectChange: request => ipcRenderer.invoke('changes:reject', request),
+  reviewChanges: request => ipcRenderer.invoke('changes:review', request),
+  cancelReview: id => ipcRenderer.invoke('changes:cancel-review', id),
   onUpdate(callback) {
     const listener = (_event: Electron.IpcRendererEvent, id: string, update: SessionUpdate) =>
       callback(id, update)

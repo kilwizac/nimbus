@@ -10,7 +10,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import {
-    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, FileText, Folder, LoaderCircle, MessagesSquare, Paperclip,
+    ArrowRight, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, FileText, Folder, LoaderCircle, MessageSquareText, MessagesSquare, Paperclip,
     Shield, Square, Terminal
   } from '@lucide/svelte'
   import {
@@ -52,7 +52,7 @@
     history = [], listOutputs, onprompts, onsteer, onedit, onremove, onresume,
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
-    attachedThreads = [], onattach, ondetach, attachableThreads = [],
+    attachedThreads = [], onattach, ondetach, attachableThreads = [], comments = 0, oncomments, onclearcomments,
     onhandoff, oncontinuewith, otherAvailableAgents = []
   }: {
     id: string
@@ -89,6 +89,10 @@
     onattach?: (threadId: string) => void
     ondetach?: (threadId: string) => void
     attachableThreads?: { id: string; title: string; agents: AgentId[]; project: string }[]
+    // Comments on lines of the diff, which go with the next message.
+    comments?: number
+    oncomments?: () => void
+    onclearcomments?: () => void
     onhandoff?: () => void
     oncontinuewith?: (agent: AgentId) => void
     otherAvailableAgents?: AgentId[]
@@ -155,7 +159,7 @@
   })
   let available = $derived(started || chatAvailable(launchers[agent]))
   let hasEffort = $derived(available && (!settings || !!settings.thought_level))
-  let canSend = $derived(!configuring && !attaching.length && hasContent({ draft: value, attachments }) && available)
+  let canSend = $derived(!configuring && !attaching.length && (comments > 0 || hasContent({ draft: value, attachments })) && available)
   let showCommands = $derived(
     available && !picker && (!!pick || (token?.sign === '/' && (value === '/' || matches.length > 0)))
   )
@@ -576,7 +580,7 @@
     </div>
   {:else}
     <div class={['composer', { dragging }]} bind:this={box}>
-      {#if contextMode || attachedThreads.length || attachments?.length || attaching.length}
+      {#if contextMode || attachedThreads.length || comments || attachments?.length || attaching.length}
         <div class="context">
           {#if contextMode}
             <ContextTag {agent} mode={contextMode} onmode={next => {
@@ -593,6 +597,12 @@
                 </AttachmentChip>
               {/each}
             </div>
+          {/if}
+          {#if comments}
+            <AttachmentChip name={comments + (comments === 1 ? ' comment' : ' comments')} title="Comments on the changes" removeLabel="Remove comments"
+              onopen={oncomments} openLabel="Show comments" onremove={onclearcomments}>
+              {#snippet icon()}<MessageSquareText size={12} />{/snippet}
+            </AttachmentChip>
           {/if}
           {#if attachments?.length}
             <div class="attached" role="group" aria-label="Attachments">

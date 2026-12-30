@@ -53,6 +53,7 @@
       ['Archive session', modifier + ' Shift A'],
       ['Rename session', 'F2'],
       ['Find in conversation', modifier + ' F'],
+      ['Show changes', modifier + ' Shift D'],
       ['Search threads', modifier + ' K'],
       ['Open project', modifier + ' O'],
       ['Toggle sidebar', modifier + ' B'],

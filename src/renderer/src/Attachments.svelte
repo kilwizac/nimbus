@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ClipboardList, FileDiff, Globe, SquareTerminal } from '@lucide/svelte'
+  import { ClipboardList, FileDiff, Globe, MessageSquareText, SquareTerminal } from '@lucide/svelte'
   import type { Attachment } from '../../shared/bridge'
   import { describe, diffLines, shorten } from './attachments'
   import AttachmentChip from './AttachmentChip.svelte'
@@ -12,7 +12,7 @@
     oninline?: (id: string) => void
   } = $props()
 
-  const icons = { text: ClipboardList, diff: FileDiff, output: SquareTerminal, link: Globe }
+  const icons = { text: ClipboardList, diff: FileDiff, output: SquareTerminal, link: Globe, comments: MessageSquareText }
   let opened = $state<string>()
   let preview = $derived(items.find(item => item.id === opened))
 

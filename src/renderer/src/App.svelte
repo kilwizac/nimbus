@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import {
-    BookOpen, Bug, Copy, GitBranch, GitPullRequest, PanelLeft, X
+    BookOpen, Bug, Copy, FileDiff, GitBranch, GitPullRequest, PanelLeft, X
   } from '@lucide/svelte'
   import {
-    agentIds, agentInstalled, chatAvailable,
-    type AgentId, type AgentSetupUpdate, type Configuration, type ContextMode, type HandoffCapsule,
-    type PastSession, type PromptContextPayload, type PromptOutcome, type Workspace, type WorktreeInfo
+    agentIds, agentInstalled, chatAvailable, maxAttachments,
+    type AgentId, type AgentSetupUpdate, type ApplyResult, type Configuration, type ContextMode, type HandoffCapsule,
+    type PastSession, type PromptContextPayload, type PromptOutcome, type Resolution, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
     activeSession, agents, append, canArchive, contextModes, editPoint, ensureSessions, errorText, findThreadBySession,
@@ -16,9 +16,13 @@
   } from './workspace'
   import { savedThread, stored, unsaved } from './history'
   import { transcript } from './transcript'
+  import { commentsAttachment } from './changes'
+  import { stopReview } from './review'
   import BlackboardPanel from './BlackboardPanel.svelte'
+  import ChangesView from './ChangesView.svelte'
   import ClaudeTerminal from './ClaudeTerminal.svelte'
   import Composer, { type OutputSource } from './Composer.svelte'
+  import ConflictsPanel from './ConflictsPanel.svelte'
   import Conversation from './Conversation.svelte'
   import Dialog from './Dialog.svelte'
   import HandoffDialog, { type HandoffConfirmOptions } from './HandoffDialog.svelte'
@@ -38,7 +42,7 @@
   import UsagePanel from './UsagePanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Tags' | 'Past sessions'
+  type Panel = 'Threads' | 'Settings' | 'Close session' | 'Hand off' | 'Tags' | 'Past sessions' | 'Resolve conflicts'
   const starters = [
     { name: 'Explore codebase', icon: BookOpen, prompt: 'Walk me through the project structure and explain how the main pieces fit together.' },
     { name: 'Review changes', icon: GitPullRequest, prompt: 'Review the current changes for bugs, regressions, and missing tests.' },
@@ -111,6 +115,10 @@
   let handoffError = $state('')
   let worktreeBusy = $state(false)
   let worktreeMessage = $state<{ text: string; tone: 'ok' | 'warn' }>()
+  let conflicts = $state.raw<ApplyResult>()
+  // Shows the open thread's changes instead of its conversation, and only one turn's when there's a turn.
+  let reviewing = $state(false)
+  let reviewedTurn = $state<string>()
   // The model each agent would use next: the open session's, or the newest one that has started.
   let models = $derived({ codex: modelFor('codex'), claude: modelFor('claude'), antigravity: modelFor('antigravity') })
   let otherAvailableAgents = $derived(
@@ -135,6 +143,13 @@
     if (!workspace || !active || !rev) return []
     const requester = rev.agent ?? active.agent
     return agentIds.filter(a => a !== requester && chatAvailable(workspace!.launchers[a]))
+  })
+  // Whoever made the changes comes last. A fresh session can still catch something.
+  let changeReviewers = $derived.by(() => {
+    if (!workspace || !active) return []
+    const { launchers } = workspace
+    const authors = threadParticipants(active)
+    return agentIds.filter(a => chatAvailable(launchers[a])).sort((a, b) => Number(authors.includes(a)) - Number(authors.includes(b)))
   })
   let handoffRecommendedAgent = $derived.by(() => {
     if (!workspace || !handoffSource || handoffSource.terminal || handoffSource.agent === 'claude') return undefined
@@ -582,6 +597,7 @@
 
   function newSession(nextPath?: string) {
     navigation = undefined
+    showConversation()
     worktreeMessage = undefined
     if (nextPath && nextPath !== path) {
       path = nextPath
@@ -602,8 +618,36 @@
     tick().then(() => composer?.focus())
   }
 
+  function showConversation() {
+    reviewing = false
+    reviewedTurn = undefined
+  }
+
+  function showChanges(turn?: string) {
+    reviewedTurn = turn
+    reviewing = true
+  }
+
+  function toggleChanges() {
+    if (reviewing) showConversation()
+    else showChanges()
+  }
+
+  async function findInConversation() {
+    showConversation()
+    await tick()
+    conversation?.find()
+  }
+
+  async function toggleTurn(thread: Thread, id: string) {
+    const turn = await api.toggleTurn(thread.id, id)
+    const message = thread.messages.find(m => m.turn?.id === id)
+    if (message) message.turn = turn
+  }
+
   function select(thread: Thread) {
     navigation = undefined
+    if (thread !== active) showConversation()
     panel = undefined
     worktreeMessage = undefined
     active = thread
@@ -755,7 +799,7 @@
 
   function fallbackMessagesFor(thread: Thread) {
     if (thread.terminal) return []
-    const messages = thread.messages.filter(m => m.type !== 'thought' && m.type !== 'divider')
+    const messages = thread.messages.filter(m => m.type !== 'thought' && m.type !== 'divider' && m.type !== 'changes')
     // The first message says what the thread is for. After that, the latest ones matter most.
     return (messages.length > 300 ? [messages[0], ...messages.slice(-299)] : messages)
       .map(m => ({
@@ -980,15 +1024,21 @@
     if (options.sendNow && goalText) await send()
   }
 
-  async function applyActiveWorktree() {
-    const wt = active?.handoff?.worktree
+  async function applyActiveWorktree(resolution?: Resolution) {
+    const thread = active
+    const wt = thread?.handoff?.worktree
     if (!wt || worktreeBusy) return
     worktreeBusy = true
     worktreeMessage = undefined
     try {
-      const res = await api.applyWorktree(wt.path)
-      worktreeMessage = { text: res.message || (res.applied ? 'Applied to project.' : 'Could not apply changes.'), tone: res.applied ? 'ok' : 'warn' }
+      const res = await api.applyWorktree(wt.path, resolution)
+      if (active !== thread) return
+      worktreeMessage = { text: res.message, tone: res.applied ? 'ok' : 'warn' }
+      conflicts = res.conflicts && res
+      if (conflicts) show('Resolve conflicts')
+      else if (panel === 'Resolve conflicts') panel = undefined
     } catch (e) {
+      if (panel === 'Resolve conflicts') panel = undefined
       worktreeMessage = { text: errorText(e), tone: 'warn' }
     } finally {
       worktreeBusy = false
@@ -1105,11 +1155,20 @@
     if (!hasContent(current) || current.configuring || active?.closed) return
     if (!project) return openProject()
     const text = current.draft.trim()
-    const message: QueuedMessage = { id: crypto.randomUUID(), text, attachments: current.attachments }
+    const comments = active?.comments?.length ? active.comments : undefined
+    if (comments && (current.attachments?.length ?? 0) >= maxAttachments) {
+      error = 'Remove an attachment to make room for your comments.'
+      return
+    }
+    const attachments = comments ? [commentsAttachment(comments), ...current.attachments ?? []] : current.attachments
+    const message: QueuedMessage = { id: crypto.randomUUID(), text, attachments }
     if (text) history = [...history.filter(item => item !== text), text].slice(-100)
     if (active) {
       active.draft = ''
       active.attachments = undefined
+      active.comments = undefined
+      // The reply is in the conversation.
+      showConversation()
     }
     if (active?.busy) {
       active.queue = [...active.queue ?? [], message]
@@ -1367,6 +1426,7 @@
 
   async function closeSession(thread: Thread) {
     const { id } = thread
+    stopReview(thread)
     await Promise.allSettled(threadSessionIds(thread).map(sid => api.closeSession(sid)))
     if (thread.handoff?.worktree) {
       void api.discardWorktree(thread.handoff.worktree.path).catch(() => {})
@@ -1445,6 +1505,9 @@
       } else if (lower === 'h' && active && !active.busy) {
         void openHandoff()
         event.preventDefault()
+      } else if (lower === 'd' && active && !active.terminal) {
+        toggleChanges()
+        event.preventDefault()
       }
       return
     }
@@ -1453,7 +1516,7 @@
       case 'k': show('Threads'); break
       case 'f':
         if (!active || active.terminal) return
-        conversation?.find()
+        void findInConversation()
         break
       case 'o': void openProject(); break
       case 'b': toggleSidebar(); break
@@ -1510,10 +1573,14 @@
           {#if contextUsed >= 75}
             <span class="usage" title="Latest context use reported by the agent">{contextUsed}% context used</span>
           {/if}
+          {#if !active.terminal}
+            <button class={['changes', { on: reviewing }]} aria-pressed={reviewing} title={`${reviewing ? 'Back to the conversation' : 'See what changed'} (${modifier}+Shift+D)`}
+              onclick={toggleChanges}><FileDiff size={15} />Changes</button>
+          {/if}
           <SessionMenu thread={active} {modifier} {revealLabel} onopen={open => menuOpen = open}
             onrename={() => threadTitle?.edit()}
             ontags={() => show('Tags')}
-            onfind={() => conversation?.find()}
+            onfind={findInConversation}
             oncopy={() => active && copyTranscript(active)}
             onexport={() => active && exportTranscript(active)}
             onhandoff={() => openHandoff()}
@@ -1532,7 +1599,7 @@
             {#if worktreeMessage}
               <span class={['wt-msg', worktreeMessage.tone]} role="status">{worktreeMessage.text}</span>
             {/if}
-            <button class="wt-action apply" disabled={worktreeBusy} onclick={applyActiveWorktree}>
+            <button class="wt-action apply" disabled={worktreeBusy} onclick={() => applyActiveWorktree()}>
               Apply to project
             </button>
             <button class="wt-action discard" disabled={worktreeBusy} onclick={discardActiveWorktree}>
@@ -1577,8 +1644,14 @@
           {#if !active?.terminal}
             {#if active}
               {#key active.id}
-                <Conversation bind:this={conversation} thread={active} onbranch={id => openHandoff(id)} onpromote={promoteMessage}
-                  onedit={(id, text) => active && resend(active, id, text)} />
+                {const thread = $derived(active)}
+                <Conversation bind:this={conversation} {thread} hidden={reviewing} onbranch={id => openHandoff(id)} onpromote={promoteMessage}
+                  onedit={(id, text) => resend(thread, id, text)} onreview={showChanges}
+                  ontoggle={turn => toggleTurn(thread, turn).catch(e => { error = errorText(e) })} />
+                {#if reviewing}
+                  <ChangesView {thread} reviewers={changeReviewers} bind:turn={reviewedTurn} ontoggle={turn => toggleTurn(thread, turn)}
+                    onreviewed={agent => notify(thread, 'finished its review', 'completion', agent)} />
+                {/if}
               {/key}
               {#if active.reviews?.length}
                 {#key active.reviews[0].id}
@@ -1612,6 +1685,8 @@
               onattach={attachThread}
               ondetach={detachThread}
               attachableThreads={active ? attachableThreads : []}
+              comments={active?.comments?.length} oncomments={() => showChanges()}
+              onclearcomments={() => { if (active) active.comments = undefined }}
               onhandoff={active && !active.busy ? () => openHandoff() : undefined}
               oncontinuewith={active ? (agent => switchThreadAgent(agent, 'relay')) : undefined}
               otherAvailableAgents={active ? otherAvailableAgents : undefined}
@@ -1637,7 +1712,7 @@
 
 {#if panel && workspace}
   <Dialog title={panel} onclose={() => { if (panel === 'Hand off') clearHandoff(); panel = undefined }}
-    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
+    --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Resolve conflicts' ? '860px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
     {#if panel === 'Threads'}
       <ThreadsPanel {threads} {active} bind:query hasOther={matchingStarters.length > 0}
         onselect={select} onclose={confirmClose} onarchive={archiveThreads}
@@ -1684,6 +1759,8 @@
     {:else if panel === 'Past sessions'}
       <ImportPanel available={agentIds.filter(agent => workspace && chatAvailable(workspace.launchers[agent]))} project={project?.path}
         onopen={openImported} onimport={importSession} onsetup={agent => show('Settings', agent)} />
+    {:else if panel === 'Resolve conflicts' && conflicts}
+      <ConflictsPanel result={conflicts} busy={worktreeBusy} onapply={applyActiveWorktree} oncancel={() => panel = undefined} />
     {:else if panel === 'Tags' && active}
       <TagsPanel thread={active} known={knownTags} />
     {:else if panel === 'Close session'}
@@ -1742,6 +1819,9 @@
     --content: min(690px, 100% - 40px);
   }
   .session-bar { display: flex; align-items: center; flex-shrink: 0; height: 62px; padding-inline: 18px; gap: 12px; }
+  .changes { flex: none; gap: 7px; height: 30px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }
+  .changes:hover { color: var(--text); background: #ffffff0f; }
+  .changes.on { color: var(--text); background: var(--selected); }
   .worktree-bar {
     display: flex;
     align-items: center;
