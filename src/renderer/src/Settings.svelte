@@ -11,7 +11,7 @@
   import AgentPanel from './AgentPanel.svelte'
   import Wordmark from './Wordmark.svelte'
 
-  let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal, onrestart }: {
+  let { workspace, checkingClis = false, modifier, setupAgent, ondefaultagent, onchecked, onaccount, onterminal, onrestart, onforget }: {
     workspace: Workspace
     checkingClis?: boolean
     modifier: string
@@ -21,6 +21,7 @@
     onaccount?: (agent: AgentId, state: AccountState) => void
     onterminal?: () => void
     onrestart: () => void
+    onforget: (path: string) => Promise<void>
   } = $props()
 
   const tabs = [
@@ -47,6 +48,8 @@
       ['New session', modifier + ' N'],
       ['Hand off thread', modifier + ' Shift H'],
       ['Archive session', modifier + ' Shift A'],
+      ['Rename session', 'F2'],
+      ['Find in conversation', modifier + ' F'],
       ['Search threads', modifier + ' K'],
       ['Open project', modifier + ' O'],
       ['Toggle sidebar', modifier + ' B'],
@@ -115,6 +118,12 @@
   function toggleClaudeLimits(on: boolean) {
     error = ''
     setClaudeLimits(on, workspace).catch(() => error = 'Couldn’t change the Claude limits setting.')
+  }
+
+  async function forget(path: string) {
+    error = ''
+    try { await onforget(path) }
+    catch (e) { error = errorText(e) }
   }
 
   function open(link: Link) {
@@ -237,6 +246,18 @@
           {/snippet}
           {@render setting('terminal-size', 'Terminal text size', 'For the Claude Code terminal.', terminalSize)}
         </div>
+        {#if workspace.projects.length}
+          <h4>Trusted folders</h4>
+          <ul class="group" aria-label="Trusted folders">
+            {#each workspace.projects as project (project.path)}
+              <li>
+                <div class="text"><span class="truncate">{project.name}</span><p class="truncate" title={project.path}>{project.path}</p></div>
+                <button aria-label={'Remove ' + project.name} onclick={() => forget(project.path)}>Remove</button>
+              </li>
+            {/each}
+          </ul>
+          <p class="footnote">Agents can start in these folders without asking. Removing one keeps its files and threads, but you’ll need to open it again to continue them.</p>
+        {/if}
       {:else if id === 'agents'}
         <AgentPanel launchers={workspace.launchers} {checkingClis} initialAgent={setupAgent}
           onchecked={setup => {
@@ -283,7 +304,7 @@
             </button>
           {/each}
         </div>
-        <p class="footnote">Projects and chats close with Nimbus. Agents may keep their own history, and changes to your files stay.</p>
+        <p class="footnote">Your threads are saved on this computer until you close them in Nimbus. Agents keep their own history, and changes to your files stay.</p>
       {/if}
     </div>
   {/each}
@@ -315,6 +336,12 @@
   h3 + h4 { margin-top: 0; }
   p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   .error { margin-bottom: 12px; color: #ffc097; }
+  ul { padding: 0; list-style: none; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 8px 14px; }
+  li .text { display: flex; flex-direction: column; }
+  li p { font-size: 12px; }
+  li button { flex: none; font-size: 13px; font-weight: 500; color: var(--accent); }
+  li button:hover { text-decoration: underline; }
   .setting { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 58px; padding: 10px 14px; }
   .text { min-width: 0; }
   .text p { margin-top: 1px; }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { diffLines } from 'diff'
-  import type { Diff } from '@agentclientprotocol/sdk'
+  import type { Diff } from '@agentclientprotocol/sdk/unstable'
   import type { Tool } from '../../shared/bridge'
   import { isToolRunning, maxOutput, plainOutput } from './workspace'
 

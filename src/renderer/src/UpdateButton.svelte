@@ -1,7 +1,7 @@
 <script lang="ts">
   let { version, ask, onrestart, onopen }: {
     version: string
-    // Whether restarting would lose anything.
+    // Whether restarting would interrupt anything.
     ask: boolean
     onrestart: () => void
     onopen: (open: boolean) => void
@@ -19,7 +19,7 @@
   onclick={ask ? undefined : onrestart}>Restart to update</button>
 <div id="update" class="confirm" popover="auto" role="dialog" aria-label="Restart to update" bind:this={popover}
   ontoggle={event => onopen(event.newState === 'open')}>
-  <p>Restarting stops running agents and clears your conversations. Or keep working, and Nimbus updates when you close it.</p>
+  <p>Restarting stops running agents and closes terminals. Your conversations will be here when Nimbus opens again. Or keep working, and Nimbus updates when you close it.</p>
   <button onclick={onrestart}>Restart</button>
 </div>
 

@@ -2,13 +2,12 @@ import { execFile } from 'node:child_process'
 import { constants as fsConstants } from 'node:fs'
 import { access, copyFile, mkdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   client, methods,
   type ContentBlock, type SessionUpdate as AcpUpdate
-} from '@agentclientprotocol/sdk'
+} from '@agentclientprotocol/sdk/unstable'
 import type {
   AgentId, Answer, GitSnapshot, HandoffCapsule, HandoffDecision, HandoffPrepareRequest,
   NegativeSpaceItem, PromptContextPayload, PromptOutcome, ReviewAuditResult, SessionUpdate,
@@ -161,7 +160,7 @@ function describeTool(tool: Tool, fallbackTitle?: string): string {
   return locations.length ? `${title} (${locations.slice(0, 3).join(', ')})` : title
 }
 
-// Strictly in-memory per SECURITY.md: never written to disk or logged.
+// Only for this run. Never written to disk or logged.
 export class ThreadLedger {
   private sessions = new Map<string, SessionLedger>()
 
@@ -401,8 +400,11 @@ export async function buildHandoffCapsule(
   let entries: LedgerEntry[] = request.sourceSessionIds.flatMap(id => ledger.getEntries(id))
   const defaultAgent: AgentId = request.sourceAgents[0] ?? 'codex'
 
-  if (!entries.length && request.fallbackMessages?.length) {
-    entries = request.fallbackMessages.map(msg => ({
+  // The ledger starts empty after a restart, an import or an edit, so the thread can go back further.
+  const messages = request.fallbackMessages ?? []
+  const prompts = messages.filter(msg => msg.type === 'user').length
+  if (messages.length && (!entries.length || prompts > entries.filter(entry => entry.kind === 'prompt').length)) {
+    entries = [...messages.map((msg): LedgerEntry => ({
       id: msg.id,
       sessionId: '',
       agent: msg.agent ?? defaultAgent,
@@ -410,7 +412,7 @@ export async function buildHandoffCapsule(
       text: msg.text,
       toolStatus: msg.toolStatus,
       locations: msg.locations
-    }))
+    })), ...entries.filter(entry => entry.kind === 'rejected-review')]
   }
 
   if (request.fromMessageId) {
@@ -741,8 +743,15 @@ function isSafeRelativePath(parent: string, rel: string): boolean {
 }
 
 export class WorktreeManager {
-  private worktrees = new Map<string, WorktreeInfo>()
-  private readonly root = join(tmpdir(), 'nimbus-worktrees')
+  private worktrees: Map<string, WorktreeInfo>
+
+  constructor(
+    private readonly root: string,
+    saved: WorktreeInfo[],
+    private readonly save: (worktrees: WorktreeInfo[]) => void
+  ) {
+    this.worktrees = new Map(saved.map(info => [info.path, info]))
+  }
 
   has(worktreePath: string): boolean {
     return this.worktrees.has(worktreePath)
@@ -771,6 +780,7 @@ export class WorktreeManager {
 
     const info: WorktreeInfo = { path: worktreePath, branch, parentProject }
     this.worktrees.set(worktreePath, info)
+    this.save([...this.worktrees.values()])
     return info
   }
 
@@ -851,13 +861,9 @@ export class WorktreeManager {
     const info = this.worktrees.get(worktreePath)
     if (!info) return
     this.worktrees.delete(worktreePath)
+    this.save([...this.worktrees.values()])
     await execGit(info.parentProject, ['worktree', 'remove', '--force', info.path], 10_000)
     await execGit(info.parentProject, ['branch', '-D', info.branch], 10_000)
     await rm(info.path, { recursive: true, force: true }).catch(() => {})
-  }
-
-  async cleanupAll(): Promise<void> {
-    const paths = [...this.worktrees.keys()]
-    await Promise.allSettled(paths.map(path => this.discardWorktree(path)))
   }
 }

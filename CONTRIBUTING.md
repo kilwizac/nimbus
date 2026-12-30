@@ -28,7 +28,9 @@ Nimbus uses Electron and Svelte 5. The main process runs chat sessions over [ACP
 | `src/main/index.ts` | Electron window, project selection and IPC validation |
 | `src/main/agents.ts`, `validation.ts`, `acp.ts` and `accounts.ts` | Launcher discovery, CLI validation, stdio transport, account checks and sign-in |
 | `src/main/updates.ts` | Background updates for copies installed on Windows |
-| `src/main/scale.ts` | Saved interface size, window zoom and native title bar controls |
+| `src/main/scale.ts` | Saved interface size and window position, window zoom and native title bar controls |
+| `src/main/history.ts` and `src/renderer/src/history.ts` | Threads, drafts, folders and worktrees saved between runs |
+| `src/main/past.ts` | Past sessions listed from each agent's own history |
 | `src/main/session.ts`, `settings.ts`, `reviews.ts` and `forms.ts` | ACP sessions, configuration, permission requests and questions |
 | `src/main/usage.ts` and `src/renderer/src/usage.svelte.ts` | Plan limits from each agent, and when to refresh them |
 | `src/main/terminal.ts` and `src/renderer/src/ClaudeTerminal.svelte` | Interactive Claude Code process and its terminal display |
