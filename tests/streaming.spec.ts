@@ -136,6 +136,32 @@ test('the conversation follows the latest reply until someone scrolls up', async
   }
 })
 
+test('sending a follow-up resumes the conversation after inspecting a long command', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const { page, log, send, finish } = await openThread(app)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await send({ type: 'text', text: 'Earlier notes.\n\n'.repeat(24) })
+    await send({ type: 'tool', tool: { toolCallId: 'c', title: 'Check files', status: 'completed',
+      kind: 'execute', rawOutput: 'checked\n'.repeat(80) } })
+    await finish()
+    await expect(log.getByText('Earlier notes.')).toHaveCount(24)
+    await log.locator('summary').click()
+    const jump = page.getByRole('button', { name: 'Jump to latest' })
+    await expect(jump).toBeVisible()
+    const message = page.getByRole('textbox', { name: 'Message' })
+    await message.fill('Continue')
+    await message.press('Enter')
+    await expect(log.getByText('Continue', { exact: true })).toBeInViewport()
+    await expect(jump).toBeHidden()
+    await send({ type: 'text', text: 'The next reply.' })
+    await expect(log.getByText('The next reply.')).toBeInViewport()
+    await finish()
+  } finally {
+    await app.close()
+  }
+})
+
 test('a reply that arrives at once is spread out, and streaming keeps selected text and earlier blocks', async ({}, info) => {
   const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
   try {

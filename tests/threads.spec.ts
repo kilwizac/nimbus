@@ -94,7 +94,7 @@ test('Ctrl+K counts thread matches, keeps projects readable and recovers without
     await expect(dialog.getByRole('status')).toHaveText('1 thread')
     const project = dialog.getByText('atlas', { exact: true })
     expect(await project.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
-    await search.press('Control+a')
+    await search.press('ControlOrMeta+a')
     await search.press('Backspace')
     await expect(filter).toHaveAttribute('aria-pressed', 'false')
     await expect(dialog.getByRole('status')).toBeEmpty()

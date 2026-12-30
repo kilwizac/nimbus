@@ -1359,6 +1359,7 @@
       active.comments = undefined
       // The reply is in the conversation.
       showConversation()
+      if (!active.busy) conversation?.followReply()
     }
     if (active?.busy) {
       queueMessage(active, message)

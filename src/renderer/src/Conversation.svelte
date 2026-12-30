@@ -45,6 +45,10 @@
     finding = true
   }
 
+  export function followReply() {
+    jumpToLatest?.()
+  }
+
   let editing = $state<{ id: string; text: string }>()
   let toggling = $state(false)
   let copyResult = $state<{ id: string; failed: boolean }>()
@@ -135,7 +139,10 @@
     }
     function onclick(event: MouseEvent) {
       // Keep the row under the pointer when it opens. Following would scroll it away.
-      if (event.target instanceof Element && event.target.closest('summary')) follow = false
+      if (event.target instanceof Element && event.target.closest('summary')) {
+        follow = false
+        updateJump()
+      }
     }
     function resize() {
       // Hidden behind the changes, it has no size and is at no particular place.
