@@ -9,7 +9,6 @@ let status: UpdateStatus = { state: 'unsupported' }
 let updater: AppUpdater | undefined
 
 // On Windows, only the installer can replace a copy of Nimbus. The zip has no uninstaller beside the app.
-// A Mac can run a downloaded app from a read-only place until it's moved to Applications.
 function canUpdate() {
   if (!app.isPackaged) return false
   if (process.platform === 'darwin') return app.isInApplicationsFolder()
@@ -32,7 +31,11 @@ export async function checkForUpdate() {
 
 // Downloads in the background and installs when Nimbus quits. Restarting ends every session, so only the user starts that.
 export async function startUpdates(onChange: (status: UpdateStatus) => void) {
-  if (!canUpdate()) return
+  if (!canUpdate()) {
+    // macOS runs a downloaded app from a read-only place until someone moves it to Applications in Finder.
+    if (app.isPackaged && process.platform === 'darwin') status = { state: 'misplaced' }
+    return
+  }
   const change = (next: UpdateStatus) => {
     // Once an update has been downloaded, only macOS refusing it makes it less ready.
     if (status.state === 'ready' && !(process.platform === 'darwin' && next.state === 'failed')) return

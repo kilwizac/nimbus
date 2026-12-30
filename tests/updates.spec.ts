@@ -89,3 +89,18 @@ test('a copy that can’t update itself doesn’t offer to', async ({}, info) =>
     await app.close()
   }
 })
+
+test('a Mac copy outside Applications says how to get updates', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('tab', { name: 'About' }).click()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update:status', { state: 'misplaced' }))
+    const status = page.getByRole('tabpanel').getByRole('status')
+    await expect(status).toHaveText('To get updates, quit Nimbus and use Finder to move it to Applications.')
+    await expect(page.getByRole('button', { name: /^(Check now|Try again|Restart to update)$/ })).toHaveCount(0)
+  } finally {
+    await app.close()
+  }
+})

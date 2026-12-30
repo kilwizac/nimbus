@@ -89,6 +89,7 @@
       : update.state === 'downloading' ? `Downloading Nimbus ${update.version}…`
       : update.state === 'checking' ? 'Checking for updates…'
       : update.state === 'failed' ? 'Couldn’t check for updates'
+      : update.state === 'misplaced' ? 'To get updates, quit Nimbus and use Finder to move it to Applications.'
       : 'Nimbus is up to date')
 
   function checkForUpdate() {

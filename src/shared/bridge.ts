@@ -92,7 +92,7 @@ export const links = {
 export type Link = keyof typeof links
 
 export type UpdateStatus =
-  | { state: 'unsupported' | 'checking' | 'current' | 'failed' }
+  | { state: 'unsupported' | 'misplaced' | 'checking' | 'current' | 'failed' }
   | { state: 'downloading' | 'ready'; version: string }
 
 export interface Workspace extends AgentSetup {

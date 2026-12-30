@@ -1959,8 +1959,8 @@
     border-bottom: 1px solid #26282d;
     -webkit-app-region: drag;
   }
-  /* The window buttons keep their size when the interface scales. */
-  .mac header { padding-left: calc(92px * 100 / var(--scale, 100)); }
+  /* The window buttons keep their size when the interface scales. They're wider from macOS 26. */
+  .mac header { padding-left: calc(108px * 100 / var(--scale, 100)); }
   .brand {
     gap: 10px;
     height: 23px;

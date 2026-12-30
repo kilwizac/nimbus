@@ -213,7 +213,7 @@ Press **Ctrl+,** or choose the gear in the sidebar. Changes apply right away.
 
 If you used the Windows installer, or Nimbus is in **Applications** on your Mac, it checks GitHub for a new version when it starts and every six hours, and downloads it in the background. **Restart to update** then appears in the title bar. Restarting stops running agents and closes terminals, so Nimbus asks first if you have any threads or unsent messages. Your conversations are still there afterward. It never restarts by itself. If you don't restart, the update installs when you close Nimbus. On a Mac, that means quitting it, not just closing the window.
 
-**Settings → About** shows the update status and lets you check again. If you use the Windows zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
+**Settings → About** shows the update status and lets you check again. On a Mac, it also tells you if Nimbus has to be moved to **Applications** first. If you use the Windows zip or run Nimbus from source, get new versions from the [releases page](https://github.com/kilwizac/nimbus/releases).
 
 ## What Nimbus keeps
 
