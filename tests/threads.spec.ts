@@ -348,3 +348,104 @@ test('a background Claude Code terminal bell raises quiet attention without leak
     await app.close()
   }
 })
+
+test('a long thread opens at its latest message, from every way in', async ({}, info) => {
+  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(1100, 700)
+      const handle = (name: string, action: Parameters<typeof ipcMain.handle>[1]) => {
+        ipcMain.removeHandler(name)
+        ipcMain.handle(name, action)
+      }
+      const project = { name: 'atlas', path: 'atlas' }
+      const reply = (name: string, i: number) => `Reply ${i} of ${name}.\n\n` + 'It explains the change in detail. '.repeat(20) +
+        '\n\n- one\n- two\n\n```ts\nconst ready = true\n```\n\n' + 'And then some more.\n\n'.repeat(6)
+      const threads = ['Amber', 'Birch', 'Cedar'].map((title, at) => ({
+        id: crypto.randomUUID(), title, agent: 'codex', project, draft: '', createdAt: at + 1,
+        messages: Array.from({ length: 12 }, (_, i) => [
+          { id: crypto.randomUUID(), type: 'user', text: `Question ${i}` },
+          { id: crypto.randomUUID(), type: 'text', text: reply(title, i) }
+        ]).flat()
+      }))
+      handle('history:load', () => ({ threads, resumable: [] }))
+      handle('workspace', () => ({
+        projects: [project], platform: process.platform, claudeTerminal: false,
+        launchers: { codex: { source: 'installed' }, claude: { source: 'installed' }, antigravity: { source: 'installed' } }
+      }))
+      handle('history:past', (_event, agent: string) => ({
+        state: 'ready', sessions: agent === 'codex' ? [{ id: 'past', title: 'Dogwood', project, updatedAt: 1 }] : []
+      }))
+      handle('history:import', () => ({
+        project, settings: {}, title: 'Dogwood', updates: Array.from({ length: 12 }, (_, i) => [
+          { type: 'user', messageId: 'u' + i, text: `Question ${i}` },
+          { type: 'text', messageId: 'a' + i, text: reply('Dogwood', i) }
+        ]).flat()
+      }))
+      for (const name of ['session:preload', 'session:configure']) handle(name, () => ({}))
+    })
+    await page.reload()
+    const rail = page.getByRole('navigation', { name: 'Workspace' })
+    const log = page.getByRole('log')
+    const keys = page.keyboard
+    await expect(rail.locator('.thread')).toHaveCount(3)
+
+    // Where the log was in each frame. A message sent from a frame arrives once it's drawn.
+    await page.evaluate(`
+      frames = []
+      const { port1, port2 } = new MessageChannel()
+      port1.onmessage = () => {
+        const log = document.querySelector('.log')
+        if (log?.clientHeight) frames.push({
+          thread: /Reply 0 of (\\w+)/.exec(log.textContent)?.[1], top: log.scrollTop,
+          fromEnd: log.scrollHeight - log.scrollTop - log.clientHeight
+        })
+        requestAnimationFrame(() => port2.postMessage(0))
+      }
+      port2.postMessage(0)
+    `)
+    type Frame = { thread?: string; top: number; fromEnd: number }
+    let last = ''
+    async function opens(name: string, open: () => Promise<unknown>) {
+      await page.evaluate('frames = []')
+      await open()
+      await expect(log).toContainText(`Reply 11 of ${name}.`)
+      await page.waitForTimeout(300)
+      const frames = (await page.evaluate('frames') as Frame[]).filter(({ thread }) => thread === name || thread !== last)
+      const end = frames.at(-1)!.top
+      expect(end).toBeGreaterThan(5000)
+      // A font that loads late can still move the end a little.
+      expect(frames.filter(({ thread, top, fromEnd }) => thread !== name || top < end - 200 || fromEnd >= 2)).toEqual([])
+      last = name
+    }
+    await opens('Amber', () => rail.getByRole('button', { name: /^Amber/ }).click())
+    await opens('Birch', () => rail.getByRole('button', { name: /^Birch/ }).click())
+    await opens('Cedar', () => keys.press('Control+3'))
+    await opens('Amber', () => keys.press('Control+Tab'))
+    await opens('Birch', async () => {
+      await keys.press('Control+k')
+      await page.getByRole('searchbox', { name: 'Search threads' }).fill('Birch')
+      await keys.press('Enter')
+    })
+    await opens('Birch', async () => {
+      await keys.press('Control+Shift+D')
+      await expect(log).toBeHidden()
+      await page.evaluate('frames = []')
+      await keys.press('Control+Shift+D')
+    })
+    await opens('Birch', async () => {
+      await keys.press('Control+n')
+      await expect(log).toHaveCount(0)
+      await page.evaluate('frames = []')
+      await rail.getByRole('button', { name: /^Birch/ }).click()
+    })
+    await opens('Dogwood', async () => {
+      await keys.press('Control+k')
+      await page.getByRole('button', { name: 'Open a past session…' }).click()
+      await page.getByRole('dialog', { name: 'Past sessions' }).getByText('Dogwood').click()
+    })
+  } finally {
+    await app.close()
+  }
+})
