@@ -709,7 +709,7 @@ function setupBridge(window: BrowserWindow) {
     const base = worktrees.has(project) ? await worktrees.baseOf(worktrees.get(project)).catch(() => undefined) : undefined
     const result = await checkpoints.changes({ threadId, project }, base).catch(() => ({ state: 'none' as const }))
     if (result.state !== 'ready') return undefined
-    return summarizeCheckpoint(result.files, result.turns.length > 0, checkpoints.undoneFiles(threadId))
+    return summarizeCheckpoint(result.files, result.turns.length > 0, checkpoints.undoneFiles(threadId).slice(0, 50))
   }
 
   const configuration = sessionSchema.extend({
