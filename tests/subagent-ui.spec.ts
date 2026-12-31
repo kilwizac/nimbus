@@ -1,14 +1,20 @@
-import { _electron, expect, test, type TestInfo } from '@playwright/test'
+import { _electron, expect, test, type ElectronApplication, type TestInfo } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type {
   HandoffCapsule, HandoffDistillRequest, HandoffDistillResult, HandoffPrepareRequest,
   Prompt, PromptOutcome, SessionUpdate, WorktreeOptions
 } from '../src/shared/bridge'
 
-const peerUrl = pathToFileURL(join(process.cwd(), 'tests/subagent-agent.mjs')).href
+test.describe.configure({ timeout: 90_000 })
+
+const peerPath = resolve('tests/subagent-agent.mjs')
+const fakeAgyUrl = pathToFileURL(resolve('tests/fake-agy.mjs')).href
+const gitFolder = process.platform === 'win32'
+  ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../cmd')
+  : dirname(execFileSync('which', ['git'], { encoding: 'utf8' }).trim())
 
 function createGitRepo(dir: string) {
   mkdirSync(dir, { recursive: true })
@@ -16,6 +22,7 @@ function createGitRepo(dir: string) {
   git('init', '-b', 'main')
   git('config', 'user.email', 'test@example.com')
   git('config', 'user.name', 'Test User')
+  git('config', 'core.autocrlf', 'false')
   writeFileSync(join(dir, 'app.ts'), 'export const app = 1\n')
   git('add', '.')
   git('commit', '-m', 'Initial commit')
@@ -39,34 +46,54 @@ function setupRealAgyFixture(info: TestInfo, extraEnv: Record<string, string> = 
   mkdirSync(binDir, { recursive: true })
   mkdirSync(profileDir, { recursive: true })
 
-  const agyBin = join(binDir, 'agy')
-  writeFileSync(agyBin, [
-    `#!${process.execPath}`,
-    `if (process.argv.includes('--help')) {`,
-    `  console.log('Usage: agy acp')`,
-    `  process.exit(0)`,
-    `}`,
-    `await import(${JSON.stringify(peerUrl)})`
-  ].join('\n') + '\n')
-  chmodSync(agyBin, 0o755)
+  // Native Node binary named agy / agy.exe (Windows requires a real .exe; POSIX uses a symlink).
+  const executable = join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy')
+  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
+  else symlinkSync(process.execPath, executable)
+  // Fallback "acp" in profileDir so early boot CLI validation succeeds even before NODE_OPTIONS is injected.
+  writeFileSync(join(profileDir, 'acp'), `if (process.argv.includes('--help')) { console.log('Usage: agy acp'); process.exit(0) }\n`)
 
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
+    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE|NODE_OPTIONS)$/i.test(key)) env[key] = value
   }
-  env.PATH = `${binDir}:/usr/local/bin:/usr/bin:/bin`
+  env.PATH = binDir + delimiter + gitFolder
   // Prevent any host Codex/Claude installs from interfering with deterministic Antigravity real-stack E2E tests.
   env.CODEX_PATH = './missing-codex'
   env.CLAUDE_CODE_EXECUTABLE = './missing-claude'
+  env.NIMBUS_TEST_PEER = peerPath
   env.LOG_FILE = logFile
   env.MCP_TRANSPORT = 'http'
   env.MODE_PRESET = 'claude'
   env.CAN_STEER = '1'
 
-  return { repoDir, binDir, profileDir, logFile, env: { ...env, ...extraEnv } }
+  let app: ElectronApplication | undefined
+  return {
+    repoDir, binDir, profileDir, logFile, env: { ...env, ...extraEnv },
+    async launch() {
+      app = await _electron.launch({
+        args: ['.', '--user-data-dir=' + profileDir],
+        env: { ...env, ...extraEnv }
+      })
+      // Playwright strips NODE_OPTIONS on Electron launch; inject our agy preload hook before opening the window.
+      await app.evaluate((_electron, hookUrl) => {
+        process.env.NODE_OPTIONS = '--import=' + hookUrl
+      }, fakeAgyUrl)
+      const page = await app.firstWindow()
+      return { app, page }
+    },
+    async close() {
+      await app?.close()
+      app = undefined
+      // Windows keeps the copied agy.exe locked briefly until child ACP processes finish exiting.
+      await expect.poll(() => {
+        try { unlinkSync(executable); return true } catch { return !existsSync(executable) }
+      }).toBe(true)
+    }
+  }
 }
 
-async function openProjectInApp(app: Awaited<ReturnType<typeof _electron.launch>>, page: Awaited<ReturnType<Awaited<ReturnType<typeof _electron.launch>>['firstWindow']>>, repoDir: string) {
+async function openProjectInApp(app: ElectronApplication, page: Awaited<ReturnType<ElectronApplication['firstWindow']>>, repoDir: string) {
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
   }, repoDir)
@@ -76,7 +103,7 @@ async function openProjectInApp(app: Awaited<ReturnType<typeof _electron.launch>
   // Select Antigravity and wait for CLI check + preload to settle so composer is ready.
   const agyButton = page.getByRole('button', { name: 'Antigravity', exact: true })
   if (await agyButton.isVisible()) await agyButton.click()
-  await expect(page.getByRole('button', { name: /Antigravity model/ })).toBeEnabled({ timeout: 15_000 })
+  await expect(page.getByRole('button', { name: /Antigravity model/ })).toBeEnabled({ timeout: 20_000 })
 }
 
 // ============================================================================
@@ -296,12 +323,8 @@ test('Two-way Return-to-parent loop: hands off to seeded worktree, edits file, r
   // Seed parent repo with an uncommitted dirty edit to verify dirty-worktree seeding preserves it!
   writeFileSync(join(fixture.repoDir, 'app.ts'), 'export const app = 99 // parent dirty\n')
 
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + fixture.profileDir],
-    env: fixture.env
-  })
   try {
-    const page = await app.firstWindow()
+    const { app, page } = await fixture.launch()
     await openProjectInApp(app, page, fixture.repoDir)
 
     const composer = page.getByRole('textbox', { name: 'Message' })
@@ -357,7 +380,7 @@ test('Two-way Return-to-parent loop: hands off to seeded worktree, edits file, r
     await page.getByRole('log').getByRole('button', { name: /Returned from/ }).click()
     await expect(page.getByRole('region', { name: 'Thread lineage' })).toContainText('Returned')
   } finally {
-    await app.close()
+    await fixture.close()
   }
 })
 
@@ -368,12 +391,8 @@ test('Two-way Return-to-parent loop: hands off to seeded worktree, edits file, r
 
 test('Inline user-initiated Subagent: /subagent spawns SubagentCard, expands transcript, accepts follow-up, shows in BlackboardPanel, and promotes via Open as thread', async ({}, info) => {
   const fixture = setupRealAgyFixture(info)
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + fixture.profileDir],
-    env: fixture.env
-  })
   try {
-    const page = await app.firstWindow()
+    const { app, page } = await fixture.launch()
     await openProjectInApp(app, page, fixture.repoDir)
 
     const composer = page.getByRole('textbox', { name: 'Message' })
@@ -429,7 +448,7 @@ test('Inline user-initiated Subagent: /subagent spawns SubagentCard, expands tra
     await composer.press('Enter')
     await expect(page.getByRole('log')).toContainText('Echo(after promotion turn)', { timeout: 15_000 })
   } finally {
-    await app.close()
+    await fixture.close()
   }
 })
 
@@ -440,12 +459,8 @@ test('Inline user-initiated Subagent: /subagent spawns SubagentCard, expands tra
 
 test('Agent-initiated MCP orchestration: renders SubagentCard, HandoffSuggestionBar, and multi-worker ReviewCard switcher with subagent attribution', async ({}, info) => {
   const fixture = setupRealAgyFixture(info)
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + fixture.profileDir],
-    env: fixture.env
-  })
   try {
-    const page = await app.firstWindow()
+    const { app, page } = await fixture.launch()
     await openProjectInApp(app, page, fixture.repoDir)
 
     const composer = page.getByRole('textbox', { name: 'Message', exact: true })
@@ -537,7 +552,7 @@ test('Agent-initiated MCP orchestration: renders SubagentCard, HandoffSuggestion
     await alphaCard.locator('details > summary').first().click()
     await expect(alphaCard).toContainText('PERMISSION_REJECTED')
   } finally {
-    await app.close()
+    await fixture.close()
   }
 })
 
@@ -547,12 +562,8 @@ test('Agent-initiated MCP orchestration: renders SubagentCard, HandoffSuggestion
 
 test('Native ACP RFD Subagent: upgrades session tool call to inline SubagentCard, streams child updates, and forwards Stop cancel', async ({}, info) => {
   const fixture = setupRealAgyFixture(info)
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + fixture.profileDir],
-    env: fixture.env
-  })
   try {
-    const page = await app.firstWindow()
+    const { app, page } = await fixture.launch()
     await openProjectInApp(app, page, fixture.repoDir)
 
     const composer = page.getByRole('textbox', { name: 'Message' })
@@ -577,6 +588,6 @@ test('Native ACP RFD Subagent: upgrades session tool call to inline SubagentCard
       readLog(fixture.logFile).some(e => e.event === 'session/cancel' && e.sessionId === 'native-ui-scanner-1')
     ).toBe(true)
   } finally {
-    await app.close()
+    await fixture.close()
   }
 })

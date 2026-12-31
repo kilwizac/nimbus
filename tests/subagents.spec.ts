@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -26,6 +27,7 @@ function createGitRepo(dir: string, withCommit = true) {
   git('init', '-b', 'main')
   git('config', 'user.email', 'test@example.com')
   git('config', 'user.name', 'Test User')
+  git('config', 'core.autocrlf', 'false')
   if (withCommit) {
     writeFileSync(join(dir, 'app.ts'), 'export const app = 1\n')
     writeFileSync(join(dir, 'util.ts'), 'export const util = 1\n')
@@ -513,13 +515,41 @@ test('NimbusMcpServer enforces auth & body limits and serves all 7 tools over St
     const getRes = await fetch(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } })
     expect(getRes.status).toBe(405)
 
-    // 413 on > 2 MB body
-    const oversize = await fetch(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', params: { pad: 'x'.repeat(2 * 1024 * 1024 + 512) } })
+    // 413 on > 2 MB body (use node:http so early 413 + Connection: close does not race undici's writer with EPIPE on macOS)
+    const postRawStatus = (payload: string, chunked = false) => new Promise<{ status?: number; connection?: string }>((resolveRes, rejectRes) => {
+      const headers: Record<string, string | number> = {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      }
+      if (!chunked) headers['Content-Length'] = Buffer.byteLength(payload)
+      const req = httpRequest(url, { method: 'POST', headers }, res => {
+        res.resume()
+        res.on('end', () => resolveRes({ status: res.statusCode, connection: res.headers.connection }))
+      })
+      let responded = false
+      req.on('response', () => { responded = true })
+      req.on('error', err => {
+        // Ignore expected EPIPE/ECONNRESET when server closes socket immediately after sending 413.
+        if (responded || /^(EPIPE|ECONNRESET)$/.test((err as NodeJS.ErrnoException).code ?? '')) return
+        rejectRes(err)
+      })
+      if (chunked) {
+        for (let i = 0; i < payload.length; i += 64 * 1024) {
+          if (req.destroyed || responded) break
+          req.write(payload.slice(i, i + 64 * 1024))
+        }
+        req.end()
+      } else {
+        req.end(payload)
+      }
     })
-    expect(oversize.status).toBe(413)
+    const oversizePayload = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', params: { pad: 'x'.repeat(2 * 1024 * 1024 + 512) } })
+    const oversizeDeclared = await postRawStatus(oversizePayload, false)
+    expect(oversizeDeclared.status).toBe(413)
+    expect(oversizeDeclared.connection).toBe('close')
+    const oversizeChunked = await postRawStatus(oversizePayload, true)
+    expect(oversizeChunked.status).toBe(413)
+    expect(oversizeChunked.connection).toBe('close')
 
     const postRpc = async (payload: unknown) => {
       const res = await fetch(url, {
