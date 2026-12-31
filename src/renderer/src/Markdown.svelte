@@ -103,8 +103,9 @@
   function stream(node: HTMLElement) {
     const draw = drawer(node)
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-    let target = ''
-    let shown = 0
+    // Decided now. By the time the effect runs, the thread counts as open and its old replies would stream in too.
+    let target = untrack(() => live ? '' : text)
+    let shown = target.length
     let rate = 0
     let drawn = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -121,7 +122,7 @@
     }
 
     $effect(() => {
-      const paced = !still && text.startsWith(target) && (target || untrack(() => live))
+      const paced = !still && text.startsWith(target)
       target = text
       if (!paced) shown = text.length
       const waiting = text.length - shown
