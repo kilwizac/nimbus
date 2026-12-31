@@ -8,13 +8,18 @@ import {
   type Cursor,
   type HandoffCapsule,
   type HandoffMode,
+  type HandoffReturnPayload,
+  type HandoffSuggestion,
   type IssueRef,
   type Project,
   type PromptContextPayload,
   type PromptOutcome,
   type Review,
+  type ReviewSource,
   type SessionUpdate,
   type Settings,
+  type SubagentRun,
+  type SubagentUpdate,
   type Tool,
   type TurnInfo,
   type Usage,
@@ -47,6 +52,10 @@ export interface ThreadHandoffMeta {
   parentAgents: AgentId[]
   mode: HandoffMode
   fromMessageId?: string
+  fromMessageExcerpt?: string
+  returnedAt?: number
+  returnSummary?: string
+  origin?: 'handoff' | 'fanout' | 'promoted-subagent'
 }
 
 export interface AttachedThreadRef {
@@ -57,9 +66,17 @@ export interface AttachedThreadRef {
   touchedFiles: string[]
 }
 
+export interface RejectedReview {
+  id: string
+  agent: AgentId
+  summary: string
+  at: number
+  turnIndex: number
+}
+
 export interface Message {
   id: string
-  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider' | 'changes'
+  type: 'user' | 'text' | 'thought' | 'error' | 'status' | 'tool' | 'plan' | 'divider' | 'changes' | 'subagent'
   text: string
   attachments?: Attachment[]
   // Sent into a turn that was already running.
@@ -77,9 +94,19 @@ export interface Message {
   contextMode?: ContextMode
   contextDetail?: string
   promoted?: boolean
+  // Anchors a managed subagent or links a native subagent tool call to its SubagentView.
+  subagentId?: string
+  // Target thread for a clickable handoff or return divider.
+  linkedThreadId?: string
   // Where the agent can branch: just before this message, and right after it.
   cursor?: Cursor
   cursorAfter?: Cursor
+}
+
+export interface SubagentView extends SubagentRun {
+  messages: Message[]
+  expanded?: boolean
+  steerable?: boolean
 }
 
 export interface TaggedReview {
@@ -87,8 +114,12 @@ export interface TaggedReview {
   id: string
   review: Review
   refreshed?: boolean
+  source?: ReviewSource
   agent?: AgentId
   sessionId?: string
+  subagentId?: string
+  subagentTitle?: string
+  project?: string
 }
 
 export interface QueuedMessage {
@@ -96,6 +127,7 @@ export interface QueuedMessage {
   text: string
   attachments?: Attachment[]
   steering?: boolean
+  handoffReturn?: HandoffReturnPayload
 }
 
 export interface Draft {
@@ -135,6 +167,8 @@ export interface Thread extends Draft {
   pendingContextMode?: ContextMode
   // What a hand-off prepared for the first message.
   pendingContext?: PromptContextPayload
+  // A child-thread return staged for the next message without bypassing context bridging.
+  pendingReturn?: HandoffReturnPayload
   handoff?: ThreadHandoffMeta
   // The copy of the project it works in, if it has one of its own.
   worktree?: WorktreeInfo
@@ -156,6 +190,12 @@ export interface Thread extends Draft {
   accepted?: string[]
   // What another agent found in the changes.
   codeReview?: CodeReview
+  // Managed and native subagents spawned inside this thread.
+  subagents?: SubagentView[]
+  // Declined reviews persisted so negative space survives restarts.
+  rejectedReviews?: RejectedReview[]
+  // Agent-proposed handoffs waiting for user confirmation (transient).
+  handoffSuggestions?: HandoffSuggestion[]
 }
 
 // What an agent joining a thread sees along with your next message.
@@ -254,7 +294,55 @@ export function threadSessionIds(thread: Thread): string[] {
       if (session?.sessionId) ids.add(session.sessionId)
     }
   }
+  for (const subagent of thread.subagents ?? []) {
+    if (subagent.origin !== 'native' && subagent.id) ids.add(subagent.id)
+  }
   return [...ids]
+}
+
+export function parentThreadOf(threads: Thread[], thread: Thread): Thread | undefined {
+  const parentId = thread.handoff?.parentThreadId
+  return parentId ? threads.find(t => t.id === parentId) : undefined
+}
+
+export function childThreadsOf(threads: Thread[], thread: Thread): Thread[] {
+  return threads.filter(t => t.handoff?.parentThreadId === thread.id)
+}
+
+export function isSubagentActive(subagent: Pick<SubagentRun, 'status'>): boolean {
+  return subagent.status === 'starting' || subagent.status === 'running' || subagent.status === 'waiting'
+}
+
+export function activeSubagents(thread: Thread): SubagentView[] {
+  return (thread.subagents ?? []).filter(isSubagentActive)
+}
+
+export function findSubagent(thread: Thread, id: string): SubagentView | undefined {
+  return thread.subagents?.find(s => s.id === id || s.nativeSessionId === id || s.parentToolCallId === id)
+}
+
+export function toolSessionId(tool?: Tool): string | undefined {
+  for (const item of tool?.content ?? []) {
+    if (item.type === 'session' && item.sessionId) return item.sessionId
+  }
+  return undefined
+}
+
+const maxRejectedReviews = 50
+
+export function recordRejectedReview(
+  thread: Thread,
+  entry: Omit<RejectedReview, 'at' | 'turnIndex'> & { at?: number; turnIndex?: number }
+) {
+  const item: RejectedReview = {
+    id: entry.id,
+    agent: entry.agent,
+    summary: entry.summary,
+    at: entry.at ?? Date.now(),
+    turnIndex: entry.turnIndex ?? turnCount(thread)
+  }
+  const existing = (thread.rejectedReviews ?? []).filter(r => r.id !== item.id)
+  thread.rejectedReviews = [...existing, item].slice(-maxRejectedReviews)
 }
 
 export function findThreadBySession(
@@ -297,26 +385,45 @@ export function threadParticipants(thread: Thread): AgentId[] {
   for (const agent of thread.participants ?? []) seen.add(agent)
   for (const agent of Object.keys(thread.sessions ?? {}) as AgentId[]) seen.add(agent)
   for (const message of thread.messages) {
-    if (message.type !== 'divider' && message.agent) seen.add(message.agent)
+    if (message.type !== 'divider' && message.type !== 'subagent' && message.agent) seen.add(message.agent)
   }
   if (!seen.size) seen.add(thread.agent)
   return [...seen]
 }
 
-function collectTouchedFiles(thread: Thread): string[] {
+function collectToolPaths(tool: Tool | undefined, target: Set<string>, limit: number) {
+  if (!tool || target.size >= limit) return
+  for (const loc of tool.locations ?? []) {
+    if (loc.path) target.add(loc.path)
+    if (target.size >= limit) return
+  }
+  for (const item of tool.content ?? []) {
+    if (item.type === 'diff' && item.path) target.add(item.path)
+    if (target.size >= limit) return
+  }
+}
+
+export function collectTouchedFiles(thread: Thread, limit = 60): string[] {
   const files = new Set<string>()
   for (const message of thread.messages) {
-    const tool = message.tool
-    if (!tool) continue
-    for (const loc of tool.locations ?? []) {
-      if (loc.path) files.add(loc.path)
-    }
-    for (const item of tool.content ?? []) {
-      if (item.type === 'diff' && item.path) files.add(item.path)
-    }
-    if (files.size >= 20) break
+    collectToolPaths(message.tool, files, limit)
+    if (files.size >= limit) break
   }
-  return [...files].slice(0, 20)
+  if (files.size < limit) {
+    for (const subagent of thread.subagents ?? []) {
+      for (const file of subagent.touchedFiles ?? []) {
+        if (file) files.add(file)
+        if (files.size >= limit) break
+      }
+      if (files.size >= limit) break
+      for (const message of subagent.messages) {
+        collectToolPaths(message.tool, files, limit)
+        if (files.size >= limit) break
+      }
+      if (files.size >= limit) break
+    }
+  }
+  return [...files].slice(0, limit)
 }
 
 export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef {
@@ -340,7 +447,7 @@ export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef 
     title: thread.title,
     agents: threadParticipants(thread),
     summary: parts.join('\n') || thread.title,
-    touchedFiles: collectTouchedFiles(thread)
+    touchedFiles: collectTouchedFiles(thread, 20)
   }
 }
 
@@ -348,7 +455,8 @@ export function formatCapsuleMarkdown(
   capsule: HandoffCapsule,
   selectedDecisions: string[],
   selectedNegativeSpace: string[],
-  includeGit: boolean
+  includeGit: boolean,
+  options?: { includeReplies?: boolean }
 ): string {
   const sourceLabel = capsule.sourceAgents.map(id => agents[id].name).join(' → ')
   const lines: string[] = [
@@ -360,19 +468,12 @@ export function formatCapsuleMarkdown(
   if (capsule.objective.trim()) {
     lines.push('', '## Objective', capsule.objective.trim())
   }
-  if (includeGit && capsule.git.isRepo) {
-    lines.push('', '## Workspace state')
-    if (capsule.git.branch) lines.push(`- **Branch:** \`${capsule.git.branch}\``)
-    if (capsule.git.changedFiles.length) {
-      lines.push(`- **Changed files (${capsule.git.changedFiles.length}):** ${capsule.git.changedFiles.join(', ')}`)
-    } else {
-      lines.push('- **Working tree:** clean')
-    }
-    if (capsule.git.diffStat.trim()) {
-      lines.push('', '```', capsule.git.diffStat.trim(), '```')
-    }
-    if (capsule.git.diffExcerpt.trim()) {
-      lines.push('', '```diff', capsule.git.diffExcerpt.trim(), '```')
+  if (options?.includeReplies !== false && capsule.recentReplies?.length) {
+    lines.push('', '## Recent findings')
+    for (const reply of capsule.recentReplies) {
+      const text = reply.text.trim()
+      if (!text) continue
+      lines.push('', `### ${agents[reply.agent].name}`, text)
     }
   }
   const decisions = capsule.decisions.filter(item => selectedDecisions.includes(item.id))
@@ -385,17 +486,91 @@ export function formatCapsuleMarkdown(
     lines.push('', '## Negative space (avoid / failed)')
     for (const { summary } of negativeSpace) lines.push(`- ${summary}`)
   }
+  // Keep touched files ahead of long diff excerpts so truncation never drops them.
   if (capsule.touchedFiles.length) {
     lines.push('', '## Touched files')
     for (const file of capsule.touchedFiles) lines.push(`- \`${file}\``)
   }
+  const checkpoint = capsule.checkpoint
+  if (includeGit && (capsule.git.isRepo || checkpoint)) {
+    lines.push('', '## Workspace state')
+    if (capsule.git.branch) lines.push(`- **Branch:** \`${capsule.git.branch}\``)
+    if (checkpoint) {
+      lines.push(`- **Thread changes:** ${checkpoint.files} ${checkpoint.files === 1 ? 'file' : 'files'} (+${checkpoint.added} −${checkpoint.removed})`)
+      if (checkpoint.undoneFiles?.length) {
+        lines.push(`- **Undone or rejected files:** ${checkpoint.undoneFiles.join(', ')}`)
+      }
+    }
+    const changedFiles = capsule.git.changedFiles.length ? capsule.git.changedFiles : checkpoint?.changedFiles ?? []
+    if (changedFiles.length) {
+      lines.push(`- **Changed files (${changedFiles.length}):** ${changedFiles.join(', ')}`)
+    } else if (capsule.git.isRepo) {
+      lines.push('- **Working tree:** clean')
+    }
+    const diffStat = checkpoint?.diffStat.trim() || capsule.git.diffStat.trim()
+    if (diffStat) {
+      lines.push('', '```', diffStat, '```')
+    }
+    const diffExcerpt = checkpoint?.diffExcerpt.trim() || capsule.git.diffExcerpt.trim()
+    if (diffExcerpt) {
+      lines.push('', '```diff', diffExcerpt, '```')
+    }
+  }
   return lines.join('\n')
 }
 
+export function formatReturnMarkdown(payload: HandoffReturnPayload): string {
+  const from = payload.childAgents.map(id => agents[id].name).join(' → ')
+  const lines: string[] = [
+    `# Return from: ${payload.childTitle}`,
+    '',
+    `- **Agents:** ${from || 'Child session'}`
+  ]
+  if (payload.outcome) lines.push(`- **Outcome:** ${payload.outcome}`)
+  if (payload.worktreeBranch) {
+    lines.push(`- **Worktree branch:** \`${payload.worktreeBranch}\`${payload.appliedToProject ? ' (applied to project)' : ''}`)
+  }
+  if (payload.touchedFiles.length) {
+    lines.push('', '## Touched files', ...payload.touchedFiles.map(file => `- \`${file}\``))
+  }
+  if (payload.summary.trim()) {
+    lines.push('', '## Summary', payload.summary.trim())
+  }
+  if (payload.git?.isRepo && payload.git.diffStat.trim()) {
+    lines.push('', '## Diff summary', '```', payload.git.diffStat.trim(), '```')
+  }
+  return lines.join('\n')
+}
+
+export function seedReturnSummary(thread: Thread, capsule?: HandoffCapsule): string {
+  const parts: string[] = []
+  const replies = capsule?.recentReplies?.length
+    ? capsule.recentReplies
+    : thread.messages
+        .filter(m => m.type === 'text' && m.text.trim())
+        .slice(-2)
+        .map(m => ({ id: m.id, agent: m.agent ?? thread.agent, text: m.text.trim() }))
+  if (replies.length) {
+    parts.push(replies.at(-1)!.text.slice(0, 3_000))
+  }
+  const files = capsule?.touchedFiles?.length ? capsule.touchedFiles : collectTouchedFiles(thread)
+  if (files.length) {
+    parts.push('Touched files:\n' + files.slice(0, 20).map(file => `- ${file}`).join('\n'))
+  }
+  if (capsule?.negativeSpace.length) {
+    parts.push('Issues encountered:\n' + capsule.negativeSpace.slice(0, 5).map(item => `- ${item.summary}`).join('\n'))
+  }
+  return parts.join('\n\n') || thread.title
+}
+
+export function anyRunning(thread: Thread) {
+  return anySessionBusy(thread) || activeSubagents(thread).length > 0 || !!thread.codeReview?.running
+}
+
 export function threadState(thread: Thread): ThreadState {
-  if (thread.reviews?.length) return 'waiting'
+  if (thread.reviews?.length || activeSubagents(thread).some(s => s.status === 'waiting')) return 'waiting'
   if (anySessionStopping(thread)) return 'stopping'
-  if (anySessionBusy(thread)) return 'working'
+  if (anyRunning(thread)) return 'working'
   if (thread.attention === 'terminal') return 'waiting'
   if (thread.attention === 'problem') return 'problem'
   if (thread.attention === 'ready') return 'ready'
@@ -416,11 +591,12 @@ export function threadStatusLabel(thread: Thread) {
 }
 
 export function isRunning(thread: Thread) {
-  return anySessionBusy(thread) || (!!thread.terminal && !thread.closed)
+  return anySessionBusy(thread) || activeSubagents(thread).length > 0 || (!!thread.terminal && !thread.closed)
 }
 
 export function canArchive(thread: Thread) {
-  return !thread.terminal && !thread.archived && !anySessionBusy(thread) && !thread.reviews?.length
+  return !thread.terminal && !thread.archived && !anySessionBusy(thread) && !activeSubagents(thread).length &&
+    !thread.codeReview?.running && !thread.reviews?.length
 }
 
 export function isSettledForArchive(thread: Thread) {
@@ -439,12 +615,150 @@ export function highestAttention(threads: Thread[]): AttentionSignal | undefined
   return signal
 }
 
+type MessageUpdate =
+  | Extract<SessionUpdate, { type: 'user' | 'text' | 'thought' | 'tool' | 'output' | 'plan' | 'removePlan' | 'status' | 'error' | 'changes' }>
+  | { type: 'user'; text: string; messageId?: string; attachments?: Attachment[]; steered?: boolean }
+
+function appendMessage(
+  messages: Message[],
+  update: MessageUpdate,
+  { agent, sessionId, defaultAgent, defaultSessionId, coldRead = false, subagentId }: {
+    agent: AgentId
+    sessionId?: string
+    defaultAgent: AgentId
+    defaultSessionId?: string
+    coldRead?: boolean
+    subagentId?: string
+  }
+) {
+  if (update.type === 'tool') {
+    const { tool } = update
+    const existing = messages.findLast(
+      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+    )
+    const text = tool.title ?? tool.name ?? 'Tool call'
+    if (existing?.type === 'tool') {
+      if (isToolRunning(existing.tool) !== isToolRunning(tool)) existing.since = Date.now()
+      Object.assign(existing, { text, tool, ...(subagentId && { subagentId }) })
+    } else {
+      messages.push({
+        id: crypto.randomUUID(), type: 'tool', text, tool, agent, sessionId, since: Date.now(),
+        ...(subagentId && { subagentId })
+      })
+    }
+  } else if (update.type === 'changes') {
+    const { turn } = update
+    const text = `Changed ${turn.files} ${turn.files === 1 ? 'file' : 'files'} (+${turn.added} −${turn.removed})`
+    messages.push({ id: crypto.randomUUID(), type: 'changes', text, turn, agent, sessionId })
+  } else if (update.type === 'output') {
+    const command = messages.findLast(
+      m => m.tool?.toolCallId === update.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
+    )
+    if (command) command.output = ((update.replace ? '' : command.output ?? '') + update.text).slice(-maxOutput)
+  } else if (update.type === 'plan') {
+    const { plan } = update
+    const existing = messages.find(
+      m => m.plan?.planId === plan.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
+    )
+    const text = plan.type === 'items' ? plan.entries.map(item => item.content).join('\n') : plan.content
+    if (existing) Object.assign(existing, { text, plan })
+    else messages.push({ id: crypto.randomUUID(), type: 'plan', text, plan, agent, sessionId })
+  } else if (update.type === 'removePlan') {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.plan?.planId === update.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)) {
+        messages.splice(i, 1)
+      }
+    }
+  } else {
+    const last = messages.at(-1)
+    if (
+      (update.type === 'text' || update.type === 'thought') &&
+      last?.type === update.type &&
+      last.messageId === update.messageId &&
+      (last.agent ?? defaultAgent) === agent &&
+      (last.sessionId ?? defaultSessionId) === sessionId &&
+      (update.type !== 'text' || (last.contextMode === 'cold-read') === coldRead)
+    ) {
+      last.text += update.text
+      return
+    }
+    // The parts of one prompt in an imported conversation.
+    if (update.type === 'user' && update.messageId && last?.type === 'user' && last.messageId === update.messageId) {
+      last.text += '\n' + update.text
+      return
+    }
+    messages.push({
+      id: crypto.randomUUID(),
+      ...update,
+      agent,
+      sessionId,
+      since: Date.now(),
+      ...(coldRead ? { contextMode: 'cold-read' as const } : {})
+    })
+  }
+}
+
+function linkSubagentAnchor(thread: Thread, sub: SubagentView) {
+  const toolMsg = thread.messages.findLast(m =>
+    m.type === 'tool' && (
+      (sub.parentToolCallId && m.tool?.toolCallId === sub.parentToolCallId) ||
+      (sub.nativeSessionId && (m.subagentId === sub.nativeSessionId || toolSessionId(m.tool) === sub.nativeSessionId)) ||
+      m.subagentId === sub.id
+    )
+  )
+  if (toolMsg) {
+    toolMsg.subagentId = sub.id
+    if (!sub.parentToolCallId && toolMsg.tool?.toolCallId) sub.parentToolCallId = toolMsg.tool.toolCallId
+    // Remove any standalone anchor created before the parent tool call arrived.
+    for (let i = thread.messages.length - 1; i >= 0; i--) {
+      const m = thread.messages[i]
+      if (m.type === 'subagent' && m.subagentId === sub.id) thread.messages.splice(i, 1)
+    }
+    return
+  }
+  const existing = thread.messages.find(m => m.type === 'subagent' && m.subagentId === sub.id)
+  if (existing) {
+    existing.text = sub.title
+    return
+  }
+  thread.messages.push({
+    id: crypto.randomUUID(),
+    type: 'subagent',
+    text: sub.title,
+    agent: sub.agent,
+    sessionId: sub.parentSessionId,
+    subagentId: sub.id,
+    since: sub.startedAt
+  })
+}
+
+function dismissThreadReview(thread: Thread, id: string) {
+  // Time spent waiting for approval isn't time spent running.
+  const tagged = thread.reviews?.find(item => item.id === id)
+  const review = tagged?.review
+  if (review?.kind === 'permission') {
+    const targetMessages = tagged?.subagentId
+      ? findSubagent(thread, tagged.subagentId)?.messages
+      : thread.messages
+    const command = targetMessages?.findLast(m => m.tool?.toolCallId === review.tool.toolCallId)
+    if (command) command.since = Date.now()
+  }
+  thread.reviews = thread.reviews?.filter(item => item.id !== id)
+  if (tagged?.subagentId) {
+    const sub = findSubagent(thread, tagged.subagentId)
+    if (sub?.status === 'waiting' && !thread.reviews?.some(item => item.subagentId === sub.id)) {
+      sub.status = 'running'
+    }
+  }
+}
+
 export function append(
   thread: Draft | Thread,
   update:
     | SessionUpdate
     | { type: 'user'; text: string; messageId?: string; attachments?: Attachment[]; steered?: boolean }
-    | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string },
+    | { type: 'divider'; text: string; agent?: AgentId; contextMode?: ContextMode; contextDetail?: string; linkedThreadId?: string },
   meta?: { agent?: AgentId; sessionId?: string }
 ) {
   const isThread = 'messages' in thread
@@ -505,18 +819,21 @@ export function append(
       (update.toolCallId ? m.tool?.toolCallId === update.toolCallId : m.messageId === update.messageId))
     if (place) place.cursorAfter = update.cursor
   } else if (update.type === 'review') {
+    if (thread.reviews?.some(item => item.id === update.id)) return
+    const source = update.source
+    const matchedSub = source?.subagentId ? findSubagent(thread, source.subagentId) : undefined
     const tagged: TaggedReview = {
       ...update,
-      agent: speaker,
-      sessionId
+      agent: source?.agent ?? speaker,
+      sessionId,
+      ...(source?.subagentId && { subagentId: matchedSub?.id ?? source.subagentId }),
+      ...(source?.subagentTitle && { subagentTitle: source.subagentTitle }),
+      ...(source?.project && { project: source.project })
     }
     thread.reviews = [...thread.reviews ?? [], tagged]
+    if (matchedSub && isSubagentActive(matchedSub)) matchedSub.status = 'waiting'
   } else if (update.type === 'dismiss') {
-    // Time spent waiting for approval isn't time spent running.
-    const review = thread.reviews?.find(item => item.id === update.id)?.review
-    const command = review?.kind === 'permission' && thread.messages.findLast(m => m.tool?.toolCallId === review.tool.toolCallId)
-    if (command) command.since = Date.now()
-    thread.reviews = thread.reviews?.filter(item => item.id !== update.id)
+    dismissThreadReview(thread, update.id)
   } else if (update.type === 'divider') {
     thread.messages.push({
       id: crypto.randomUUID(),
@@ -524,68 +841,141 @@ export function append(
       text: update.text,
       agent: update.agent ?? meta?.agent,
       contextMode: update.contextMode,
-      contextDetail: update.contextDetail
+      contextDetail: update.contextDetail,
+      ...(update.linkedThreadId && { linkedThreadId: update.linkedThreadId })
     })
   } else if (update.type === 'tool') {
     const { tool } = update
-    const existing = thread.messages.findLast(
-      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
-    )
-    const text = tool.title ?? tool.name ?? 'Tool call'
-    if (existing?.type === 'tool') {
-      if (isToolRunning(existing.tool) !== isToolRunning(tool)) existing.since = Date.now()
-      Object.assign(existing, { text, tool })
-    } else {
-      thread.messages.push({ id: crypto.randomUUID(), type: 'tool', text, tool, agent: speaker, sessionId, since: Date.now() })
-    }
-  } else if (update.type === 'changes') {
-    const { turn } = update
-    const text = `Changed ${turn.files} ${turn.files === 1 ? 'file' : 'files'} (+${turn.added} −${turn.removed})`
-    thread.messages.push({ id: crypto.randomUUID(), type: 'changes', text, turn, agent: speaker, sessionId })
-  } else if (update.type === 'output') {
-    const command = thread.messages.findLast(
-      m => m.tool?.toolCallId === update.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
-    )
-    if (command) command.output = ((update.replace ? '' : command.output ?? '') + update.text).slice(-maxOutput)
-  } else if (update.type === 'plan') {
-    const { plan } = update
-    const existing = thread.messages.find(
-      m => m.plan?.planId === plan.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
-    )
-    const text = plan.type === 'items' ? plan.entries.map(item => item.content).join('\n') : plan.content
-    if (existing) Object.assign(existing, { text, plan })
-    else thread.messages.push({ id: crypto.randomUUID(), type: 'plan', text, plan, agent: speaker, sessionId })
-  } else if (update.type === 'removePlan') {
-    thread.messages = thread.messages.filter(
-      m => !(m.plan?.planId === update.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
-    )
-  } else {
-    const last = thread.messages.at(-1)
-    const coldRead = update.type === 'text' && targetSession?.role === 'cold-read'
-    if (
-      (update.type === 'text' || update.type === 'thought') &&
-      last?.type === update.type &&
-      last.messageId === update.messageId &&
-      (last.agent ?? thread.agent) === speaker &&
-      (last.sessionId ?? thread.id) === sessionId &&
-      (update.type !== 'text' || (last.contextMode === 'cold-read') === coldRead)
-    ) {
-      last.text += update.text
-      return
-    }
-    // The parts of one prompt in an imported conversation.
-    if (update.type === 'user' && update.messageId && last?.type === 'user' && last.messageId === update.messageId) {
-      last.text += '\n' + update.text
-      return
-    }
-    thread.messages.push({
-      id: crypto.randomUUID(),
-      ...update,
+    const linkedSession = toolSessionId(tool)
+    const matchedSub =
+      (linkedSession ? findSubagent(thread, linkedSession) : undefined) ??
+      (tool.toolCallId ? thread.subagents?.find(s => s.parentToolCallId === tool.toolCallId) : undefined)
+    const subagentId = matchedSub?.id ?? linkedSession
+    appendMessage(thread.messages, update, {
       agent: speaker,
       sessionId,
-      since: Date.now(),
-      ...(coldRead ? { contextMode: 'cold-read' as const } : {})
+      defaultAgent: thread.agent,
+      defaultSessionId: thread.id,
+      subagentId
     })
+    if (matchedSub) linkSubagentAnchor(thread, matchedSub)
+  } else {
+    const coldRead = update.type === 'text' && targetSession?.role === 'cold-read'
+    appendMessage(thread.messages, update, {
+      agent: speaker,
+      sessionId,
+      defaultAgent: thread.agent,
+      defaultSessionId: thread.id,
+      coldRead
+    })
+  }
+}
+
+export function appendSubagentUpdate(thread: Thread, update: SubagentUpdate) {
+  if (update.type === 'created') {
+    const { run } = update
+    thread.subagents ??= []
+    let sub = thread.subagents.find(s =>
+      s.id === run.id ||
+      (run.nativeSessionId && s.nativeSessionId === run.nativeSessionId) ||
+      (run.parentToolCallId && s.parentToolCallId === run.parentToolCallId)
+    )
+    if (sub) {
+      Object.assign(sub, run)
+    } else {
+      sub = { ...run, messages: [] }
+      thread.subagents.push(sub)
+    }
+    if (run.nativeSessionId) {
+      for (const review of thread.reviews ?? []) {
+        if (review.subagentId === run.nativeSessionId) review.subagentId = sub.id
+      }
+    }
+    linkSubagentAnchor(thread, sub)
+    return
+  }
+
+  if (update.type === 'removed') {
+    const sub = findSubagent(thread, update.id)
+    const id = sub?.id ?? update.id
+    thread.subagents = thread.subagents?.filter(s => s.id !== id)
+    for (let i = thread.messages.length - 1; i >= 0; i--) {
+      const m = thread.messages[i]
+      if (m.type === 'subagent' && m.subagentId === id) thread.messages.splice(i, 1)
+      else if (m.type === 'tool' && m.subagentId === id) m.subagentId = undefined
+    }
+    thread.reviews = thread.reviews?.filter(item => item.subagentId !== id && item.sessionId !== id)
+    return
+  }
+
+  const sub = findSubagent(thread, update.id)
+  if (!sub) return
+
+  if (update.type === 'patch') {
+    Object.assign(sub, update.patch)
+    if (update.patch.parentToolCallId || update.patch.nativeSessionId || update.patch.title) {
+      linkSubagentAnchor(thread, sub)
+    }
+    if (sub.status === 'completed' || sub.status === 'failed' || sub.status === 'cancelled') {
+      thread.reviews = thread.reviews?.filter(item => item.subagentId !== sub.id && item.sessionId !== sub.id)
+      if (sub.status === 'cancelled') {
+        for (const message of sub.messages) {
+          if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
+        }
+      }
+    }
+    return
+  }
+
+  const inner = update.update
+  if (inner.type === 'settings' || inner.type === 'commands' || inner.type === 'cursor') {
+    return
+  } else if (inner.type === 'steerable') {
+    sub.steerable = true
+  } else if (inner.type === 'usage') {
+    sub.usage = { ...inner.usage, cost: inner.usage.cost ?? sub.usage?.cost }
+  } else if (inner.type === 'title') {
+    const clean = inner.title.replace(/\s+/g, ' ').trim()
+    if (clean && (!sub.title || sub.title === sub.task)) {
+      sub.title = clean.length > 120 ? clean.slice(0, 119) + '…' : clean
+      linkSubagentAnchor(thread, sub)
+    }
+  } else if (inner.type === 'closed') {
+    thread.reviews = thread.reviews?.filter(item => item.subagentId !== sub.id && item.sessionId !== sub.id)
+    for (const message of sub.messages) {
+      if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
+    }
+  } else if (inner.type === 'review') {
+    if (thread.reviews?.some(item => item.id === inner.id)) return
+    const tagged: TaggedReview = {
+      ...inner,
+      agent: inner.source?.agent ?? sub.agent,
+      sessionId: sub.origin === 'native' ? sub.parentSessionId : sub.id,
+      subagentId: sub.id,
+      subagentTitle: inner.source?.subagentTitle ?? sub.title,
+      project: inner.source?.project ?? sub.project
+    }
+    thread.reviews = [...thread.reviews ?? [], tagged]
+    if (isSubagentActive(sub)) sub.status = 'waiting'
+  } else if (inner.type === 'dismiss') {
+    dismissThreadReview(thread, inner.id)
+  } else {
+    appendMessage(sub.messages, inner, {
+      agent: sub.agent,
+      sessionId: sub.id,
+      defaultAgent: sub.agent,
+      defaultSessionId: sub.id
+    })
+    if (inner.type === 'tool') {
+      const files = new Set(sub.touchedFiles ?? [])
+      collectToolPaths(inner.tool, files, 60)
+      if (files.size) sub.touchedFiles = [...files]
+      sub.currentStep = isToolRunning(inner.tool)
+        ? (inner.tool.kind === 'execute' ? 'Running ' : '') + (inner.tool.title ?? inner.tool.name ?? 'Tool call')
+        : subagentStep(sub).text
+    } else if (inner.type === 'changes') {
+      sub.changes = { files: inner.turn.files, added: inner.turn.added, removed: inner.turn.removed }
+    }
   }
 }
 
@@ -631,7 +1021,9 @@ export function editPoint(thread: Thread, messageId: string) {
   if (index < 0) return
   const message = thread.messages[index]
   const agent = message.agent ?? thread.agent
-  const earlier = thread.messages.slice(0, index).filter(m => m.type !== 'divider' && (m.agent ?? thread.agent) === agent)
+  const earlier = thread.messages.slice(0, index).filter(
+    m => m.type !== 'divider' && m.type !== 'subagent' && (m.agent ?? thread.agent) === agent
+  )
   const previous = earlier.findLast(m => m.type === 'user' || !!m.messageId || !!m.tool)
   return {
     index, agent,
@@ -641,19 +1033,33 @@ export function editPoint(thread: Thread, messageId: string) {
   }
 }
 
+function sanitizeMessage({ expanded: _expanded, tool, ...message }: Message) {
+  return {
+    ...message,
+    // Agents send a tool's result twice. The copy that's shown is in its content.
+    ...(tool && { tool: { ...tool, rawOutput: tool.content?.length ? undefined : tool.rawOutput } })
+  }
+}
+
 // What can't outlive the run: anything the agent sends again when it reconnects, and requests nobody can answer now.
 export function threadRecord(thread: Thread) {
   const {
     settings: _settings, commands: _commands, steerable: _steerable, reviews: _reviews,
-    configuring: _configuring, preloading: _preloading, stopping: _stopping, ...rest
+    configuring: _configuring, preloading: _preloading, stopping: _stopping,
+    handoffSuggestions: _handoffSuggestions, subagents, rejectedReviews, ...rest
   } = thread
   return {
     ...rest,
-    messages: thread.messages.map(({ expanded: _expanded, tool, ...message }) => ({
-      ...message,
-      // Agents send a tool's result twice. The copy that's shown is in its content.
-      ...(tool && { tool: { ...tool, rawOutput: tool.content?.length ? undefined : tool.rawOutput } })
-    })),
+    messages: thread.messages.map(sanitizeMessage),
+    ...(subagents?.length && {
+      subagents: subagents.map(({ expanded: _expanded, steerable: _steerable, messages, ...run }) => ({
+        ...run,
+        messages: messages.map(sanitizeMessage)
+      }))
+    }),
+    ...(rejectedReviews?.length && {
+      rejectedReviews: rejectedReviews.slice(-maxRejectedReviews)
+    }),
     sessions: thread.sessions && Object.fromEntries(Object.entries(thread.sessions).map(([agent, session]) => {
       const {
         settings: _settings, commands: _commands, steerable: _steerable,
@@ -678,6 +1084,21 @@ export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
   for (const message of thread.messages) {
     if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
   }
+  for (const subagent of thread.subagents ?? []) {
+    subagent.messages ??= []
+    for (const message of subagent.messages) {
+      if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
+    }
+    if (isSubagentActive(subagent)) {
+      subagent.status = 'cancelled'
+      subagent.finishedAt ??= Date.now()
+      subagent.currentStep = undefined
+      subagent.outcome ??= 'incomplete'
+    }
+    subagent.expanded = undefined
+    subagent.steerable = undefined
+  }
+  thread.handoffSuggestions = undefined
   if (interrupted) {
     thread.messages.push({
       id: crypto.randomUUID(), type: 'status', text: 'Nimbus closed before this turn finished.', agent: thread.agent
@@ -730,18 +1151,57 @@ export function isToolRunning(tool?: Tool) {
   return tool?.status === 'pending' || tool?.status === 'in_progress'
 }
 
+export function subagentStep(subagent: SubagentView): { text?: string; since?: number } {
+  let since = 0
+  for (const message of subagent.messages.toReversed()) {
+    if (message.type === 'user' || message.type === 'text' || message.type === 'thought') {
+      return {
+        text: message.type === 'thought' && !since ? 'Thinking' : subagent.currentStep,
+        since: since || message.since || subagent.startedAt
+      }
+    }
+    if (isToolRunning(message.tool)) {
+      return { text: (message.tool?.kind === 'execute' ? 'Running ' : '') + message.text, since: message.since ?? subagent.startedAt }
+    }
+    since = Math.max(since, message.since ?? 0)
+  }
+  return { text: subagent.currentStep, since: since || subagent.startedAt }
+}
+
 // What the agent is doing right now, and since when.
 export function currentStep(thread: Thread) {
+  const runningSubs = activeSubagents(thread).filter(s => s.status === 'starting' || s.status === 'running')
+  if (runningSubs.length > 1) {
+    const since = Math.min(...runningSubs.map(s => s.startedAt))
+    return { text: `${runningSubs.length} subagents running`, since }
+  }
   let since = 0
   for (const message of thread.messages.toReversed()) {
     // Anything still running from before the latest text is in the background.
     if (message.type === 'user' || message.type === 'text' || message.type === 'thought') {
+      if (runningSubs.length === 1 && !thread.busy) {
+        const sub = runningSubs[0]
+        const step = subagentStep(sub)
+        return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
+      }
       return { text: message.type === 'thought' && !since ? 'Thinking' : undefined, since: since || message.since }
+    }
+    if (message.type === 'subagent' || message.subagentId) {
+      const sub = message.subagentId ? findSubagent(thread, message.subagentId) : undefined
+      if (sub && (sub.status === 'starting' || sub.status === 'running')) {
+        const step = subagentStep(sub)
+        return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
+      }
     }
     if (isToolRunning(message.tool)) {
       return { text: (message.tool?.kind === 'execute' ? 'Running ' : '') + message.text, since: message.since }
     }
     since = Math.max(since, message.since ?? 0)
+  }
+  if (runningSubs.length === 1) {
+    const sub = runningSubs[0]
+    const step = subagentStep(sub)
+    return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
   }
   return { text: undefined, since: since || undefined }
 }

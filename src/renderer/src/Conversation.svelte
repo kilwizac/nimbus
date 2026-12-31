@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ArrowDown, Check, ChevronDown, CircleAlert, Copy, FileDiff, GitBranch, Lightbulb, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
+  import { ArrowDown, ArrowUpRight, Check, ChevronDown, CircleAlert, Copy, FileDiff, GitBranch, Lightbulb, LoaderCircle, Pencil, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
   import Attachments from './Attachments.svelte'
@@ -8,13 +8,16 @@
   import FindBar from './FindBar.svelte'
   import Markdown from './Markdown.svelte'
   import { preferences } from './preferences.svelte'
+  import SubagentCard from './SubagentCard.svelte'
   import ToolDetails from './ToolDetails.svelte'
   import {
-    agents, contextModes, currentStep, duration, isToolRunning, plainOutput, threadParticipants, type Message, type Thread
+    activeSubagents, agents, contextModes, currentStep, duration, findSubagent, isToolRunning, plainOutput, threadParticipants,
+    type Message, type Thread
   } from './workspace'
 
   let {
-    thread, hidden = false, onbranch, onpromote, onedit, onreview, ontoggle
+    thread, hidden = false, onbranch, onpromote, onedit, onreview, ontoggle,
+    onselectthread, onstopsubagent, onmessagesubagent, onapplysubagent, ondiscardsubagent, onopensubagentthread
   }: {
     thread: Thread
     // Stays on the page behind the changes, so it keeps its place.
@@ -26,9 +29,16 @@
     onedit?: (messageId: string, text: string) => void
     onbranch?: (messageId: string) => void
     onpromote?: (agent: AgentId, messageId: string) => void
+    onselectthread?: (threadId: string) => void
+    onstopsubagent?: (id: string) => void
+    onmessagesubagent?: (id: string, text: string) => void
+    onapplysubagent?: (id: string) => void
+    ondiscardsubagent?: (id: string) => void
+    onopensubagentthread?: (id: string) => void
   } = $props()
 
   let multiAgent = $derived(threadParticipants(thread).length > 1)
+  let runningSubagents = $derived(activeSubagents(thread))
   let step = $derived(currentStep(thread))
 
   // Replies that were already here when the thread opened show in full right away.
@@ -93,11 +103,16 @@
 
   let now = $state(Date.now())
   $effect(() => {
-    if (!thread.busy) return
+    if (!thread.busy && !runningSubagents.length) return
     now = Date.now()
     const timer = setInterval(() => now = Date.now(), 1000)
     return () => clearInterval(timer)
   })
+
+  function openSubagentSession(sessionId: string) {
+    const sub = findSubagent(thread, sessionId)
+    if (sub) sub.expanded = true
+  }
 
   // The latest lines of a command that's still going. Quick ones finish before this would show.
   function latestOutput({ tool, output, expanded, since }: Message) {
@@ -218,7 +233,14 @@
         <div class="divider">
           <div class="divider-line">
             {#if message.agent}<AgentIcon agent={message.agent} size={13} />{/if}
-            <span>{message.text}</span>
+            {#if message.linkedThreadId && onselectthread}
+              <button type="button" class="divider-link" onclick={() => onselectthread(message.linkedThreadId!)}>
+                <span>{message.text}</span>
+                <ArrowUpRight size={13} />
+              </button>
+            {:else}
+              <span>{message.text}</span>
+            {/if}
           </div>
           {#if message.contextDetail}
             <details class="context-detail">
@@ -227,6 +249,19 @@
             </details>
           {/if}
         </div>
+      {:else if message.type === 'subagent'}
+        {const sub = $derived(message.subagentId ? findSubagent(thread, message.subagentId) : undefined)}
+        {#if sub}
+          <SubagentCard
+            subagent={sub}
+            onstop={onstopsubagent}
+            onmessage={onmessagesubagent}
+            onapplyworktree={onapplysubagent}
+            ondiscardworktree={ondiscardsubagent}
+            onopenasthread={onopensubagentthread}
+            {onselectthread}
+          />
+        {/if}
       {:else if message.turn}
         {const turn = $derived(message.turn)}
         <div class={['notice turn', { undone: turn.undone }]} role="group" aria-label="File changes">
@@ -308,51 +343,68 @@
         </section>
       {:else if message.tool}
         {const tool = $derived(message.tool)}
-        {const showBranch = $derived(!!onbranch && hasDiff(tool))}
-        {#snippet toolSummary()}
-          <span class={['notice', { failure: tool.status === 'failed' }]}>
-            {#if multiAgent && message.agent}<AgentIcon agent={message.agent} size={13} />{/if}
-            {#if tool.status === 'failed'}<CircleAlert size={15} />
-            {:else if tool.status === 'completed'}<Check size={15} />
-            {:else}<Terminal size={15} />{/if}
-            <span>{message.text}</span>
-            {#if tool.status && tool.status !== 'completed'}
-              <!-- Claude leaves a command pending while it runs. -->
-              <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
-                {(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}
-              </small>
-            {/if}
-          </span>
-        {/snippet}
-        {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null || message.output}
-          {const latest = $derived(latestOutput(message))}
-          <div class={['tool-wrap', { branchable: showBranch }]}>
-            <details open={message.expanded}>
-              <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
-              {#if message.expanded}
-                <div class="output">
-                  <div {@attach thread.busy && isToolRunning(tool) && watchSize}><ToolDetails {tool} output={message.output} /></div>
-                </div>
+        {const linkedSub = $derived(message.subagentId ? findSubagent(thread, message.subagentId) : undefined)}
+        {#if linkedSub}
+          <SubagentCard
+            subagent={linkedSub}
+            fallbackTool={tool}
+            onstop={onstopsubagent}
+            onmessage={onmessagesubagent}
+            onapplyworktree={onapplysubagent}
+            ondiscardworktree={ondiscardsubagent}
+            onopenasthread={onopensubagentthread}
+            {onselectthread}
+          />
+        {:else}
+          {const showBranch = $derived(!!onbranch && hasDiff(tool))}
+          {const canOpenSession = $derived(!!tool.content?.some(item => item.type === 'session' && findSubagent(thread, item.sessionId)))}
+          {#snippet toolSummary()}
+            <span class={['notice', { failure: tool.status === 'failed' }]}>
+              {#if multiAgent && message.agent}<AgentIcon agent={message.agent} size={13} />{/if}
+              {#if tool.status === 'failed'}<CircleAlert size={15} />
+              {:else if tool.status === 'completed'}<Check size={15} />
+              {:else}<Terminal size={15} />{/if}
+              <span>{message.text}</span>
+              {#if tool.status && tool.status !== 'completed'}
+                <!-- Claude leaves a command pending while it runs. -->
+                <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
+                  {(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}
+                </small>
               {/if}
-            </details>
-            {#if latest}<pre class="latest" aria-label="Latest output" aria-live="off">{latest}</pre>{/if}
-            {#if showBranch}
+            </span>
+          {/snippet}
+          {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null || message.output}
+            {const latest = $derived(latestOutput(message))}
+            <div class={['tool-wrap', { branchable: showBranch }]}>
+              <details open={message.expanded}>
+                <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
+                {#if message.expanded}
+                  <div class="output">
+                    <div {@attach thread.busy && isToolRunning(tool) && watchSize}>
+                      <ToolDetails {tool} output={message.output} onopensession={canOpenSession ? openSubagentSession : undefined} />
+                    </div>
+                  </div>
+                {/if}
+              </details>
+              {#if latest}<pre class="latest" aria-label="Latest output" aria-live="off">{latest}</pre>{/if}
+              {#if showBranch}
+                <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
+                  onclick={() => onbranch?.(message.id)}>
+                  <GitBranch size={13} /><span>Branch from here</span>
+                </button>
+              {/if}
+            </div>
+          {:else if showBranch}
+            <div class="tool-wrap branchable">
+              {@render toolSummary()}
               <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
                 onclick={() => onbranch?.(message.id)}>
                 <GitBranch size={13} /><span>Branch from here</span>
               </button>
-            {/if}
-          </div>
-        {:else if showBranch}
-          <div class="tool-wrap branchable">
+            </div>
+          {:else}
             {@render toolSummary()}
-            <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
-              onclick={() => onbranch?.(message.id)}>
-              <GitBranch size={13} /><span>Branch from here</span>
-            </button>
-          </div>
-        {:else}
-          {@render toolSummary()}
+          {/if}
         {/if}
       {:else}
         <div class={['notice', { failure: message.type === 'error' }]}>
@@ -361,13 +413,19 @@
         </div>
       {/if}
     {/each}
-    {#if thread.busy && !thread.reviews?.length}
+    {#if (thread.busy || runningSubagents.length > 0) && !thread.reviews?.length}
       <div class="notice activity">
         <LoaderCircle class="spin" size={15} />
         {#if thread.stopping}
           Stopping {agents[thread.agent].name}…
         {:else}
-          <span class="truncate">{step.text ?? agents[thread.agent].name + ' is working…'}</span>
+          <span class="truncate">
+            {step.text ?? (thread.busy
+              ? agents[thread.agent].name + ' is working…'
+              : runningSubagents.length === 1
+                ? 'Running ' + runningSubagents[0].title
+                : runningSubagents.length + ' subagents running')}
+          </span>
           {#if step.since && now - step.since >= 2000}<span class="time" aria-hidden="true">· {duration(now - step.since)}</span>{/if}
         {/if}
       </div>
@@ -531,6 +589,15 @@
     height: 1px;
     background: var(--line);
   }
+  .divider-link {
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    line-height: 16px;
+  }
+  .divider-link:hover { color: var(--accent); background: var(--hover); }
   .context-detail { width: 100%; }
   .context-detail summary {
     justify-content: center;

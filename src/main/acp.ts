@@ -94,7 +94,7 @@ export function initializeChat(connection: ClientConnection) {
   stderr.set(connection, '')
   return initialize(connection, undefined, {
     // Cursors mark where a conversation can branch, which editing an earlier message needs.
-    session: { notices: {}, cursors: {} }, elicitation: { form: {} }, plan: {},
+    session: { notices: {}, cursors: {} }, subagents: {}, elicitation: { form: {} }, plan: {},
     // Codex and Claude send a command's output as it runs to clients that ask for it.
     _meta: { terminal_output_delta: true }
   })

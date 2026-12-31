@@ -1,11 +1,32 @@
 <script lang="ts">
+  import { ArrowUpRight, Check, Copy, Layers } from '@lucide/svelte'
   import { diffLines } from 'diff'
   import type { Diff } from '@agentclientprotocol/sdk/unstable'
   import type { Tool } from '../../shared/bridge'
   import { blockCopy } from './Markdown.svelte'
   import { isToolRunning, maxOutput, plainOutput } from './workspace'
 
-  let { tool, output = '' }: { tool: Tool; output?: string } = $props()
+  let { tool, output = '', onopensession }: {
+    tool: Tool
+    output?: string
+    onopensession?: (sessionId: string) => void
+  } = $props()
+
+  let copiedSession = $state<{ id: string; failed?: boolean }>()
+  $effect(() => {
+    if (!copiedSession) return
+    const timer = setTimeout(() => copiedSession = undefined, 2000)
+    return () => clearTimeout(timer)
+  })
+
+  async function copySessionId(sessionId: string) {
+    try {
+      await window.nimbus.copyText(sessionId)
+      copiedSession = { id: sessionId }
+    } catch {
+      copiedSession = { id: sessionId, failed: true }
+    }
+  }
 
   let printed = $derived(plainOutput(output))
   // Codex sends the full output again if some of it was missed.
@@ -74,7 +95,30 @@
         <small>Attached {item.content.type}</small>
       {/if}
     {:else if item.type === 'session'}
-      <small>Session {item.sessionId}</small>
+      {const shortId = $derived(item.sessionId.length > 16 ? item.sessionId.slice(0, 12) + '…' : item.sessionId)}
+      <div class="session-row">
+        {#if onopensession}
+          <button type="button" class="session-chip" title={'Inspect subagent session ' + item.sessionId}
+            onclick={() => onopensession(item.sessionId)}>
+            <Layers size={13} />
+            <span>Subagent session</span>
+            <code>{shortId}</code>
+            <ArrowUpRight size={13} />
+          </button>
+        {:else}
+          <button type="button" class="session-chip" title={'Copy session ID: ' + item.sessionId}
+            onclick={() => copySessionId(item.sessionId)}>
+            <Layers size={13} />
+            <span>Subagent session</span>
+            <code>{shortId}</code>
+            {#if copiedSession?.id === item.sessionId}
+              {#if copiedSession.failed}<span class="failed">Copy failed</span>{:else}<Check size={12} color="var(--success)" /><span class="copied">Copied</span>{/if}
+            {:else}
+              <Copy size={12} />
+            {/if}
+          </button>
+        {/if}
+      </div>
     {/if}
   {/each}
   {#if tool.rawInput != null}
@@ -111,7 +155,24 @@
   .result pre { background: none; padding-top: 0; }
   small, b { color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
   .exit { color: var(--danger); }
-  span { display: block; margin-inline: calc(-1 * var(--space-3)); padding-inline: var(--space-3); }
+  pre span { display: block; margin-inline: calc(-1 * var(--space-3)); padding-inline: var(--space-3); }
   .added { background: var(--diff-add); color: var(--success); }
   .removed { background: var(--diff-remove); color: var(--danger); }
+  .session-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .session-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 2px 9px;
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .session-chip:hover { color: var(--text); border-color: var(--edge-strong); background: var(--hover); }
+  .session-chip code { color: var(--text); font-size: 12px; }
+  .session-chip .copied { color: var(--success); }
+  .session-chip .failed { color: var(--danger); }
 </style>

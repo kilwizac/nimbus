@@ -1,16 +1,32 @@
 <script lang="ts">
-  import { Check, CircleAlert, LoaderCircle, Terminal } from '@lucide/svelte'
-  import { agents, threadParticipants, threadState, type Thread } from './workspace'
+  import { Check, CircleAlert, GitBranch, LoaderCircle, Terminal } from '@lucide/svelte'
+  import { activeSubagents, agents, subagentStep, threadParticipants, threadState, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
-  let { thread }: { thread: Thread } = $props()
+  let { thread, parent }: {
+    thread: Thread
+    parent?: Thread
+  } = $props()
+
   let state = $derived(threadState(thread))
   let participants = $derived(thread.terminal ? [] : threadParticipants(thread))
+  let parentTitle = $derived(parent?.title ?? thread.handoff?.parentTitle)
+  let activeSubs = $derived(activeSubagents(thread))
+  let waitingSubs = $derived(activeSubs.filter(s => s.status === 'waiting').length)
   let reply = $derived(thread.messages.findLast(m => m.type === 'text' || m.type === 'error'))
   let tool = $derived(thread.messages.findLast(m => m.type === 'tool' || m.type === 'user'))
-  let activity = $derived(thread.reviews?.length ? 'Waiting for your response' :
-    thread.stopping ? 'Stopping…' :
-    tool?.type === 'tool' && tool.tool?.status !== 'completed' ? tool.text : 'Working…')
+  let activity = $derived.by(() => {
+    if (thread.reviews?.length) return 'Waiting for your response'
+    if (thread.stopping) return 'Stopping…'
+    if (tool?.type === 'tool' && tool.tool?.status !== 'completed') return tool.text
+    if (activeSubs.length > 1) return `${activeSubs.length} subagents running`
+    if (activeSubs.length === 1) {
+      const sub = activeSubs[0]
+      const step = subagentStep(sub).text
+      return step ? `${sub.title}: ${step}` : `Running ${sub.title}`
+    }
+    return 'Working…'
+  })
 </script>
 
 <div class="preview" role="status">
@@ -18,19 +34,43 @@
     {#if thread.terminal}
       <Terminal size={15} /> Claude Code terminal
     {:else if participants.length > 1}
-      {const from = $derived(participants[0])}
-      {const to = $derived(participants[participants.length - 1])}
-      <AgentIcon agent={from} size={14} />
-      <span class="pair truncate">{agents[from].name} → {agents[to].name}</span>
-      <AgentIcon agent={to} size={14} />
+      <span class="participants" title={participants.map(a => agents[a].name).join(' → ')}>
+        {#each participants as agent, idx (agent)}
+          {#if idx > 0}<span class="arrow" aria-hidden="true">→</span>{/if}
+          <span class="participant">
+            <AgentIcon {agent} size={13} />
+            <span class="truncate">{agents[agent].name}</span>
+          </span>
+        {/each}
+      </span>
     {:else}
       <AgentIcon agent={thread.agent} size={15} /> {agents[thread.agent].name}
     {/if}
     <span class="label">Preview</span>
   </div>
-  {#if thread.handoff}
-    <div class="lineage truncate" title="Handed off from “{thread.handoff.parentTitle}”">
-      Handed off from “{thread.handoff.parentTitle}”
+  {#if parentTitle}
+    <div class="lineage truncate" title="Handed off from “{parentTitle}”">
+      Handed off from “{parentTitle}”
+    </div>
+  {/if}
+  {#if thread.worktree}
+    <div class="meta-row">
+      <span class="wt-chip truncate" title={thread.worktree.branch + '\n' + thread.worktree.path}>
+        <GitBranch size={12} />
+        <code class="truncate">{thread.worktree.branch}</code>
+      </span>
+    </div>
+  {/if}
+  {#if activeSubs.length > 0}
+    <div class={['subagents-line', { waiting: waitingSubs > 0 }]}>
+      {#if waitingSubs > 0}
+        <CircleAlert size={12} />
+      {:else}
+        <LoaderCircle size={12} class="spin" />
+      {/if}
+      <span class="truncate">
+        {activeSubs.length} active {activeSubs.length === 1 ? 'subagent' : 'subagents'}{#if waitingSubs > 0} · {waitingSubs} waiting{/if}{#if activeSubs.length === 1} · {activeSubs[0].title}{/if}
+      </span>
     </div>
   {/if}
   {#if thread.terminal}
@@ -79,11 +119,49 @@
     border-top: 1px solid var(--edge);
     letter-spacing: -.01em;
   }
-  .author, .activity, .instructions { display: flex; align-items: center; gap: 7px; font-size: var(--text-sm); }
-  .author { font-weight: 550; height: 18px; }
-  .pair { min-width: 0; }
-  .author .label, .instructions span { margin-left: auto; color: var(--muted); font-weight: 450; }
+  .author, .activity, .instructions, .subagents-line, .meta-row { display: flex; align-items: center; gap: 7px; font-size: var(--text-sm); }
+  .author { font-weight: 550; min-height: 18px; }
+  .participants {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  .participant {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .arrow { color: var(--muted); flex: none; font-weight: 400; }
+  .author .label, .instructions span { margin-left: auto; flex: none; color: var(--muted); font-weight: 450; }
   .lineage { font-size: var(--text-sm); line-height: 15px; color: var(--muted); margin-top: -4px; }
+  .meta-row { margin-top: -4px; }
+  .wt-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 1px 7px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--accent);
+    font-size: 12px;
+    line-height: 17px;
+  }
+  .wt-chip code { color: var(--text); font-size: inherit; }
+  .subagents-line {
+    margin-top: -4px;
+    gap: 5px;
+    line-height: 15px;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .subagents-line.waiting { color: var(--warning); }
   p {
     height: 63px;
     line-height: 21px;

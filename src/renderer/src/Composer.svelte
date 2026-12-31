@@ -43,7 +43,7 @@
   const groups = { model: 'Available models', thought_level: 'Effort levels', mode: 'Permission modes' }
 
   type List = 'thread' | 'output' | 'link'
-  type SlashItem = Command & { builtIn?: 'handoff' | 'diff' | 'prompts' | 'saved' | List }
+  type SlashItem = Command & { builtIn?: 'handoff' | 'subagent' | 'diff' | 'prompts' | 'saved' | List }
   // What's being typed after a / or an @, up to the cursor.
   type Token = { sign: '/' | '@'; query: string; start: number }
 
@@ -53,7 +53,7 @@
     modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
     attachedThreads = [], onattach, ondetach, attachableThreads = [], comments = 0, oncomments, onclearcomments,
-    onhandoff, oncontinuewith, otherAvailableAgents = [], onissue, modifier, shortcuts
+    onhandoff, onsubagent, oncontinuewith, otherAvailableAgents = [], onissue, modifier, shortcuts
   }: {
     id: string
     thread?: Thread
@@ -94,6 +94,7 @@
     oncomments?: () => void
     onclearcomments?: () => void
     onhandoff?: () => void
+    onsubagent?: () => void
     oncontinuewith?: (agent: AgentId) => void
     otherAvailableAgents?: AgentId[]
     onissue?: () => void
@@ -132,6 +133,9 @@
     if (thread && onhandoff) {
       items.push({ name: 'handoff', description: 'Hand off this thread to another agent', builtIn: 'handoff' })
     }
+    if (thread && onsubagent) {
+      items.push({ name: 'subagent', description: 'Run a subagent or parallel task in this thread', builtIn: 'subagent' })
+    }
     if (attachableThreads.length && onattach) {
       items.push({ name: 'thread', description: 'Attach another thread as context', builtIn: 'thread' })
     }
@@ -152,7 +156,7 @@
     const prefix = token.query.toLowerCase()
     // Agents only run a command at the start of a message. Attachments and saved prompts work anywhere.
     const combined: SlashItem[] = wholeCommand ? [...builtInCommands, ...commands]
-      : builtInCommands.filter(command => command.builtIn !== 'handoff' && command.builtIn !== 'prompts')
+      : builtInCommands.filter(command => command.builtIn !== 'handoff' && command.builtIn !== 'subagent' && command.builtIn !== 'prompts')
     return combined.filter(command => command.name.toLowerCase().startsWith(prefix))
   })
   let mentionMatches = $derived.by(() => {
@@ -287,6 +291,7 @@
     }
     replaceToken()
     if (builtIn === 'handoff') onhandoff?.()
+    else if (builtIn === 'subagent') onsubagent?.()
     else if (builtIn === 'prompts') onprompts()
     else if (builtIn === 'diff') attachDiff()
     else {

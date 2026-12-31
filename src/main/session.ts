@@ -1,21 +1,70 @@
 import {
   client, CreateElicitationRequest, methods, RequestError,
-  type ClientConnection, type ContentBlock, type RequestPermissionRequest, type RequestPermissionResponse,
-  type NewSessionRequest, type SessionConfigOption, type SessionModeState,
-  type SessionNotification, type SessionUpdate as AcpUpdate, type ToolCallUpdate
+  type ClientConnection, type ContentBlock, type McpServer, type RequestPermissionRequest,
+  type RequestPermissionResponse, type NewSessionRequest, type SessionConfigOption,
+  type SessionMessage as AcpSessionMessage, type SessionMessageChunk as AcpSessionMessageChunk,
+  type SessionModeState, type SessionNotification, type SessionUpdate as AcpUpdate,
+  type SubagentUpdate as AcpSubagentUpdate, type ToolCallUpdate
 } from '@agentclientprotocol/sdk/unstable'
 import {
   agents, type AgentId, type Answer, type Attachment, type Configuration, type Cursor, type ForkSessionResult,
-  type PromptContextPayload, type PromptOutcome, type SessionUpdate, type Setting, type Tool
+  type PromptContextPayload, type PromptOutcome, type ReviewSource, type SessionUpdate, type Setting,
+  type Settings, type Tool
 } from '../shared/bridge'
 import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { sentText, withAttachments } from './attachments'
 import { parseForm } from './forms'
-import { buildPromptBlocks } from './handoff'
+import { buildPromptBlocks, contextBlock, escapeTag } from './handoff'
 import type { SavedSession } from './history'
 import { Reviews } from './reviews'
 import { readOnlyMode, SessionSettings } from './settings'
+
+export interface SessionMcpCapabilities {
+  http: boolean
+  sse: boolean
+  acp: boolean
+}
+
+export type McpServersProvider = McpServer[] | ((capabilities: SessionMcpCapabilities) => McpServer[])
+export type PermissionPolicy = 'ask' | 'reject'
+export type NativeSubagentState = 'running' | 'idle' | 'requires_action' | 'unknown'
+
+export type NativeSubagentEvent =
+  | {
+    type: 'status'
+    sessionId: string
+    title?: string
+    description?: string
+    state?: NativeSubagentState
+    stopReason?: string
+    canCancel?: boolean
+    cwd?: string
+  }
+  | { type: 'reference'; sessionId: string; toolCallId: string }
+  | { type: 'update'; sessionId: string; update: SessionUpdate }
+
+export interface SessionOptions {
+  readOnly?: boolean
+  systemPrompt?: string
+  permissionPolicy?: PermissionPolicy
+  mcpServers?: McpServersProvider
+  reviewSource?: ReviewSource
+  onNativeSubagent?: (event: NativeSubagentEvent) => void
+}
+
+interface NativeChildState {
+  sessionId: string
+  title?: string
+  description?: string
+  cwd?: string
+  state?: NativeSubagentState
+  canCancel?: boolean
+  tools: Map<string, Tool>
+  outputs: Map<string, { text: string; replace: boolean }>
+  outputTimer?: NodeJS.Timeout
+  messageKinds: Map<string, 'user' | 'text'>
+}
 
 export class Session {
   private connection?: ClientConnection
@@ -26,15 +75,34 @@ export class Session {
   private _canEmbeddedContext = false
   private canReadImages = false
   private canSteer = false
+  private _mcpCapabilities: SessionMcpCapabilities = { http: false, sse: false, acp: false }
+  private mcpServersProvider?: McpServersProvider
+  private permissionPolicy: PermissionPolicy = 'ask'
+  private reviewSource?: ReviewSource
+  private onNativeSubagent?: (event: NativeSubagentEvent) => void
   private readOnly = false
   // The mode Nimbus switched away from to make this session read-only.
   private modeBeforeReadOnly?: { from: string; to: string }
   private systemPrompt?: string
+  private systemPromptInjected = false
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
   private tools = new Map<string, Tool>()
   private outputs = new Map<string, { text: string; replace: boolean }>()
   private outputTimer?: NodeJS.Timeout
-  private reviews = new Reviews(update => this.emit(update))
+  private pendingReviewSource?: ReviewSource
+  private reviewSourcesByTool = new Map<string, ReviewSource>()
+  private reviews = new Reviews(update => {
+    if (update.type === 'review') {
+      const source = this.pendingReviewSource
+        ?? (update.review.kind === 'permission' ? this.reviewSourcesByTool.get(update.review.tool.toolCallId) : undefined)
+        ?? this.reviewSource
+      this.emit(source ? { ...update, source } : update)
+      return
+    }
+    this.emit(update)
+  })
+  private nativeChildren = new Map<string, NativeChildState>()
+  private announcedRefs = new Set<string>()
   private operation?: 'configuring' | 'connecting' | 'prompting'
   // Connected, but the prompt is waiting for something else. Stopping doesn't need to end the connection.
   private preparing = false
@@ -57,10 +125,12 @@ export class Session {
     readonly agent: AgentId,
     readonly project: string,
     private readonly launch: Launch,
-    private readonly send: (update: SessionUpdate) => void,
-    saved?: Pick<SavedSession, 'sessionId' | 'choices' | 'modeBeforeReadOnly'>
+    private send: (update: SessionUpdate) => void,
+    saved?: Pick<SavedSession, 'sessionId' | 'choices' | 'modeBeforeReadOnly'>,
+    options?: SessionOptions
   ) {
     this.choices = saved?.choices
+    if (options) this.configureOptions(options)
     if (!saved?.sessionId) return
     this.sessionId = saved.sessionId
     this.modeBeforeReadOnly = saved.modeBeforeReadOnly
@@ -97,6 +167,18 @@ export class Session {
     return this._canEmbeddedContext
   }
 
+  get mcpCapabilities(): SessionMcpCapabilities {
+    return { ...this._mcpCapabilities }
+  }
+
+  get settingsValue(): Settings {
+    return this.settings.value
+  }
+
+  get steerable(): boolean {
+    return this.canSteer
+  }
+
   get running(): boolean {
     return this.operation === 'connecting' || this.operation === 'prompting'
   }
@@ -105,9 +187,31 @@ export class Session {
     return this.sessionId
   }
 
-  configureOptions(options: { readOnly?: boolean; systemPrompt?: string }) {
+  setSink(send: (update: SessionUpdate) => void) {
+    this.send = send
+  }
+
+  setMcpServers(provider?: McpServersProvider) {
+    this.mcpServersProvider = provider
+  }
+
+  configureOptions(options: SessionOptions) {
     if (options.readOnly !== undefined) this.readOnly = options.readOnly
-    if (options.systemPrompt !== undefined) this.systemPrompt = options.systemPrompt
+    if ('systemPrompt' in options) {
+      this.systemPrompt = options.systemPrompt
+      this.systemPromptInjected = false
+    }
+    if (options.permissionPolicy !== undefined) this.permissionPolicy = options.permissionPolicy
+    if ('mcpServers' in options) this.mcpServersProvider = options.mcpServers
+    if ('reviewSource' in options) this.reviewSource = options.reviewSource
+    if ('onNativeSubagent' in options) this.onNativeSubagent = options.onNativeSubagent
+  }
+
+  private resolveMcpServers(): McpServer[] {
+    if (!this.mcpServersProvider) return []
+    return typeof this.mcpServersProvider === 'function'
+      ? this.mcpServersProvider(this._mcpCapabilities)
+      : this.mcpServersProvider
   }
 
   private async applyReadOnlyMode(connection: ClientConnection, sessionId: string) {
@@ -132,42 +236,107 @@ export class Session {
     isReady: () => boolean,
     early: SessionNotification[]
   ) {
-    const canAsk = (sessionId: string) => isActive() && this.operation === 'prompting' && !this.stopping && sessionId === this.sessionId
+    const canAsk = (sessionId: string) => {
+      if (!isActive() || this.stopping) return false
+      if (sessionId === this.sessionId) return this.operation === 'prompting'
+      return this.nativeChildren.has(sessionId)
+    }
     return client({ name: 'Nimbus' })
       .onNotification(methods.client.session.update, ({ params }) => {
         if (!isActive()) return
         if (!isReady()) early.push(params)
-        else if (params.sessionId === this.sessionId) this.update(params.update)
+        else this.dispatchUpdate(params)
       })
       .onRequest(methods.client.session.requestPermission, ({ params, signal }) => {
         if (!canAsk(params.sessionId) || signal.aborted) return { outcome: { outcome: 'cancelled' } }
+        if (this.permissionPolicy === 'reject') {
+          const option = params.options.find(item => item.kind === 'reject_once')
+          return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } }
+        }
         return this.permission(params, signal)
       })
       .onRequest(methods.client.elicitation.create, async ({ params, signal }) => {
         if (!CreateElicitationRequest.isForm(params) || !('sessionId' in params) || !canAsk(params.sessionId)) {
           return { action: 'cancel' }
         }
+        if (this.permissionPolicy === 'reject') return { action: 'cancel' }
+        const child = params.sessionId !== this.sessionId ? this.nativeChildren.get(params.sessionId) : undefined
         const form = parseForm(params.requestedSchema)
         if (!form) {
-          this.emit({ type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' })
+          const notice: SessionUpdate = { type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' }
+          if (child) this.emitChild(child, notice)
+          else this.emit(notice)
           return { action: 'cancel' }
         }
-        const answer = await this.reviews.ask({ kind: 'form', form, message: params.message }, signal, params.toolCallId ?? undefined)
+        const source = child ? this.nativeChildReviewSource(child) : this.reviewSource
+        const answer = await this.askReview(
+          { kind: 'form', form, message: params.message },
+          signal,
+          source,
+          params.toolCallId ?? undefined
+        )
         if (signal.aborted || !canAsk(params.sessionId) || answer === undefined) return { action: 'cancel' }
         return answer && 'answers' in answer ? { action: 'accept', content: answer.answers } : { action: 'decline' }
       })
   }
 
+  private dispatchUpdate(params: SessionNotification) {
+    if (params.sessionId === this.sessionId) this.update(params.update)
+    else if (this.nativeChildren.has(params.sessionId)) this.updateChild(params.sessionId, params.update)
+  }
+
   private cacheCapabilities(info: Awaited<ReturnType<typeof initializeChat>>) {
     const sessionCaps = info.agentCapabilities?.sessionCapabilities
+    const mcpCaps = info.agentCapabilities?.mcpCapabilities
     this._canFork = !!(sessionCaps as { fork?: unknown } | undefined)?.fork
     this._canSystemPrompt = !!sessionCaps?.systemPrompt
     this._canSetTitle = !!sessionCaps?.title
     this._canEmbeddedContext = !!info.agentCapabilities?.promptCapabilities?.embeddedContext
     this.canReadImages = !!info.agentCapabilities?.promptCapabilities?.image
+    this._mcpCapabilities = { http: !!mcpCaps?.http, sse: !!mcpCaps?.sse, acp: !!mcpCaps?.acp }
     // An extension that the Codex and Claude adapters share.
     this.canSteer = (info._meta?.steering as { supported?: unknown } | undefined)?.supported === true
     return !!sessionCaps?.resume
+  }
+
+  private ensureNativeChild(childSessionId: string): NativeChildState {
+    let child = this.nativeChildren.get(childSessionId)
+    if (!child) {
+      child = {
+        sessionId: childSessionId,
+        tools: new Map(),
+        outputs: new Map(),
+        messageKinds: new Map()
+      }
+      this.nativeChildren.set(childSessionId, child)
+    }
+    return child
+  }
+
+  private nativeChildReviewSource(child: NativeChildState): ReviewSource {
+    return {
+      subagentId: child.sessionId,
+      subagentTitle: child.title ?? child.description ?? 'Subagent',
+      agent: this.agent,
+      project: child.cwd ?? this.project
+    }
+  }
+
+  private emitChild(child: NativeChildState, update: SessionUpdate) {
+    this.onNativeSubagent?.({ type: 'update', sessionId: child.sessionId, update })
+  }
+
+  private noteSessionReferences(tool: Tool) {
+    for (const item of tool.content ?? []) {
+      if (item.type === 'session' && typeof item.sessionId === 'string' && item.sessionId) {
+        this.ensureNativeChild(item.sessionId)
+        const refKey = `${tool.toolCallId}:${item.sessionId}`
+        if (!this.announcedRefs.has(refKey)) {
+          this.announcedRefs.add(refKey)
+          this.onNativeSubagent?.({ type: 'reference', sessionId: item.sessionId, toolCallId: tool.toolCallId })
+        }
+      }
+    }
   }
 
   private tool(update: ToolCallUpdate, requesting = false) {
@@ -196,9 +365,46 @@ export class Session {
       exitCode: exitCode ?? previous?.exitCode
     }
     this.tools.set(toolCallId, tool)
+    this.noteSessionReferences(tool)
     this.emit({ type: 'tool', tool })
-    if (tool.status === 'completed' || tool.status === 'failed') this.reviews.cancel(toolCallId)
-    else if (!requesting && (update.content || update.locations || update.rawInput != null || update.title || update.kind)) {
+    if (tool.status === 'completed' || tool.status === 'failed') {
+      this.reviews.cancel(toolCallId)
+      this.reviewSourcesByTool.delete(toolCallId)
+    } else if (!requesting && (update.content || update.locations || update.rawInput != null || update.title || update.kind)) {
+      this.reviews.refresh(tool)
+    }
+    return tool
+  }
+
+  private toolForChild(child: NativeChildState, update: ToolCallUpdate, requesting = false) {
+    const { toolCallId } = update
+    const previous = child.tools.get(toolCallId)
+    const exitCode = this.commandOutputForChild(child, update)
+    if (previous && Object.keys(update).every(key => ['sessionUpdate', 'toolCallId', '_meta'].includes(key))) return previous
+    let content = update.content ?? previous?.content
+    if (requesting && update.content && !update.content.some(item => item.type === 'diff')) {
+      const diffs = previous?.content?.filter(item => item.type === 'diff')
+      if (diffs?.length) content = [...diffs, ...update.content]
+    }
+    const tool: Tool = {
+      toolCallId,
+      title: update.title ?? previous?.title,
+      name: update.name ?? previous?.name,
+      kind: update.kind ?? previous?.kind,
+      status: update.status ?? previous?.status,
+      content,
+      locations: update.locations ?? previous?.locations,
+      rawInput: update.rawInput ?? previous?.rawInput,
+      rawOutput: update.rawOutput ?? previous?.rawOutput,
+      exitCode: exitCode ?? previous?.exitCode
+    }
+    child.tools.set(toolCallId, tool)
+    this.noteSessionReferences(tool)
+    this.emitChild(child, { type: 'tool', tool })
+    if (tool.status === 'completed' || tool.status === 'failed') {
+      this.reviews.cancel(toolCallId)
+      this.reviewSourcesByTool.delete(toolCallId)
+    } else if (!requesting && (update.content || update.locations || update.rawInput != null || update.title || update.kind)) {
       this.reviews.refresh(tool)
     }
     return tool
@@ -219,6 +425,20 @@ export class Session {
     return typeof exitCode === 'number' ? exitCode : undefined
   }
 
+  private commandOutputForChild(child: NativeChildState, { toolCallId, _meta }: ToolCallUpdate) {
+    const read = (key: string) => (_meta?.[key] ?? {}) as { data?: unknown; exit_code?: unknown }
+    const added = read('terminal_output_delta').data
+    const whole = read('terminal_output').data
+    if (typeof whole === 'string') child.outputs.set(toolCallId, { text: whole, replace: true })
+    if (typeof added === 'string') {
+      const waiting = child.outputs.get(toolCallId)
+      child.outputs.set(toolCallId, { text: (waiting?.text ?? '') + added, replace: !!waiting?.replace })
+    }
+    if (child.outputs.size) child.outputTimer ??= setTimeout(() => this.sendChildOutput(child), 50)
+    const exitCode = read('terminal_exit').exit_code
+    return typeof exitCode === 'number' ? exitCode : undefined
+  }
+
   private sendOutput() {
     clearTimeout(this.outputTimer)
     this.outputTimer = undefined
@@ -226,9 +446,35 @@ export class Session {
     this.outputs.clear()
   }
 
+  private sendChildOutput(child: NativeChildState) {
+    clearTimeout(child.outputTimer)
+    child.outputTimer = undefined
+    for (const [toolCallId, output] of child.outputs) this.emitChild(child, { type: 'output', toolCallId, ...output })
+    child.outputs.clear()
+  }
+
+  private finishChildTools(child: NativeChildState) {
+    this.sendChildOutput(child)
+    for (const tool of child.tools.values()) {
+      this.reviews.cancel(tool.toolCallId)
+      this.reviewSourcesByTool.delete(tool.toolCallId)
+      if (tool.status !== 'completed' && tool.status !== 'failed') {
+        this.emitChild(child, { type: 'tool', tool: { ...tool, status: 'cancelled' } })
+      }
+    }
+    child.tools.clear()
+  }
+
+  private finishAllNativeChildren() {
+    for (const child of this.nativeChildren.values()) this.finishChildTools(child)
+    this.nativeChildren.clear()
+    this.announcedRefs.clear()
+  }
+
   private finishTools() {
     this.sendOutput()
     for (const tool of this.tools.values()) {
+      this.reviewSourcesByTool.delete(tool.toolCallId)
       if (tool.status !== 'completed' && tool.status !== 'failed') {
         this.emit({ type: 'tool', tool: { ...tool, status: 'cancelled' } })
       }
@@ -247,8 +493,125 @@ export class Session {
     }
   }
 
+  private handleSubagentUpdate(update: AcpSubagentUpdate) {
+    const child = this.ensureNativeChild(update.sessionId)
+    const event: Extract<NativeSubagentEvent, { type: 'status' }> = {
+      type: 'status',
+      sessionId: child.sessionId
+    }
+    if (update.title !== undefined) {
+      child.title = update.title?.trim() || undefined
+      event.title = child.title
+    }
+    if (update.description !== undefined) {
+      child.description = update.description?.trim() || undefined
+      event.description = child.description
+    }
+    if (update.cwd !== undefined) {
+      child.cwd = update.cwd ?? undefined
+      event.cwd = child.cwd
+    }
+    if (update.capabilities !== undefined) {
+      child.canCancel = update.capabilities !== null && !!update.capabilities.cancel
+      event.canCancel = child.canCancel
+    }
+    if (update.state !== undefined) {
+      if (update.state === null) {
+        child.state = undefined
+      } else {
+        const rawState = update.state.state
+        const normalized: NativeSubagentState =
+          rawState === 'running' || rawState === 'idle' || rawState === 'requires_action' || rawState === 'unknown'
+            ? rawState
+            : 'unknown'
+        child.state = normalized
+        event.state = normalized
+        if (update.state.state === 'idle' && typeof update.state.stopReason === 'string') {
+          event.stopReason = update.state.stopReason
+        }
+        if (normalized === 'idle') this.finishChildTools(child)
+      }
+    }
+    this.onNativeSubagent?.(event)
+  }
+
+  private handleChildSessionMessage(child: NativeChildState, update: AcpSessionMessage) {
+    const kind: 'user' | 'text' = update.recipientSessionId === child.sessionId ? 'user' : 'text'
+    child.messageKinds.set(update.messageId, kind)
+    const text = (update.content ?? [])
+      .map(block => (block.type === 'text' ? block.text : ''))
+      .filter(Boolean)
+      .join('\n')
+    if (text) this.emitChild(child, { type: kind, text, messageId: update.messageId })
+  }
+
+  private handleChildSessionMessageChunk(child: NativeChildState, update: AcpSessionMessageChunk) {
+    if (update.content.type !== 'text' || !update.content.text) return
+    const kind = child.messageKinds.get(update.messageId) ?? 'text'
+    this.emitChild(child, { type: kind, text: update.content.text, messageId: update.messageId })
+  }
+
+  private updateChild(childSessionId: string, update: AcpUpdate) {
+    const child = this.nativeChildren.get(childSessionId)
+    if (!child) return
+    switch (update.sessionUpdate) {
+      case 'subagent_update':
+        this.handleSubagentUpdate(update)
+        break
+      case 'session_message':
+        this.handleChildSessionMessage(child, update)
+        break
+      case 'session_message_chunk':
+        this.handleChildSessionMessageChunk(child, update)
+        break
+      case 'user_message_chunk': {
+        const text = this.userText(update.content)
+        if (text) this.emitChild(child, { type: 'user', text, messageId: update.messageId ?? undefined })
+        break
+      }
+      case 'session_info_update':
+        if (update.title?.trim()) {
+          child.title = update.title.trim()
+          this.onNativeSubagent?.({ type: 'status', sessionId: child.sessionId, title: child.title })
+        }
+        break
+      case 'agent_message_chunk':
+      case 'agent_thought_chunk':
+        if (update.content.type === 'text') this.emitChild(child, {
+          type: update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thought',
+          text: update.content.text, messageId: update.messageId ?? undefined
+        })
+        break
+      case 'tool_call':
+      case 'tool_call_update':
+        this.toolForChild(child, update)
+        break
+      case 'notice':
+        this.emitChild(child, {
+          type: update.severity === 'error' ? 'error' : 'status',
+          text: [update.title, update.description].filter(Boolean).join(' — ')
+        })
+        break
+      case 'usage_update':
+        this.emitChild(child, { type: 'usage', usage: { used: update.used, size: update.size, cost: update.cost } })
+        break
+      case 'plan':
+        this.emitChild(child, { type: 'plan', plan: { type: 'items', planId: '', entries: update.entries } })
+        break
+      case 'plan_update':
+        this.emitChild(child, { type: 'plan', plan: update.plan })
+        break
+      case 'plan_removed':
+        this.emitChild(child, { type: 'removePlan', planId: update.planId })
+        break
+    }
+  }
+
   private update(update: AcpUpdate) {
     switch (update.sessionUpdate) {
+      case 'subagent_update':
+        this.handleSubagentUpdate(update)
+        break
       case 'user_message_chunk': {
         // Nimbus already shows what it sent. Only an imported conversation needs these.
         const text = this.replay && this.userText(update.content)
@@ -316,10 +679,34 @@ export class Session {
     this.reviews.answer(requestId, answer)
   }
 
+  private askReview(
+    review: Parameters<Reviews['ask']>[0],
+    signal: AbortSignal,
+    source?: ReviewSource,
+    toolCallId?: string
+  ) {
+    this.pendingReviewSource = source
+    try {
+      return this.reviews.ask(review, signal, toolCallId)
+    } finally {
+      this.pendingReviewSource = undefined
+    }
+  }
+
   private async permission(params: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
-    const tool = this.tool(params.toolCall, true)
+    const child = params.sessionId !== this.sessionId ? this.nativeChildren.get(params.sessionId) : undefined
+    const source = child ? this.nativeChildReviewSource(child) : this.reviewSource
+    if (source) this.reviewSourcesByTool.set(params.toolCall.toolCallId, source)
+    const tool = child ? this.toolForChild(child, params.toolCall, true) : this.tool(params.toolCall, true)
     if (tool.status === 'failed' || tool.status === 'completed') return { outcome: { outcome: 'cancelled' } }
-    const answer = await this.reviews.permission(tool, params.options, signal)
+    this.pendingReviewSource = source
+    let pending: ReturnType<Reviews['permission']>
+    try {
+      pending = this.reviews.permission(tool, params.options, signal)
+    } finally {
+      this.pendingReviewSource = undefined
+    }
+    const answer = await pending
     if (!answer || !('optionId' in answer) || signal.aborted || this.stopping || this.closed) {
       return { outcome: { outcome: 'cancelled' } }
     }
@@ -380,10 +767,11 @@ export class Session {
       const resumable = this.cacheCapabilities(info)
       if (resuming && !resumable) throw new Error('Resume unavailable.')
       if (load && (!resumable || !info.agentCapabilities?.loadSession)) throw new Error('Load unavailable.')
+      const sendSystemPrompt = !resuming && !!this.systemPrompt && this._canSystemPrompt
       const params: NewSessionRequest = {
-        cwd: this.project, mcpServers: [],
-        ...(!resuming && this.systemPrompt && this._canSystemPrompt && {
-          systemPrompt: { mode: 'append', content: [{ type: 'text', text: this.systemPrompt }] }
+        cwd: this.project, mcpServers: this.resolveMcpServers(),
+        ...(sendSystemPrompt && {
+          systemPrompt: { mode: 'append', content: [{ type: 'text', text: this.systemPrompt! }] }
         }),
         ...(this.agent === 'claude' && {
           _meta: { claudeCode: { options: { allowDangerouslySkipPermissions: false } } }
@@ -399,6 +787,7 @@ export class Session {
       if (!active() || this.stopping || connection.signal.aborted) throw new Error('Session closed.')
       this.sessionId = session.sessionId
       this.resumable = resumable
+      if (sendSystemPrompt) this.systemPromptInjected = true
       this.settings.read(session.configOptions ?? [], session.modes ?? null)
       await this.restoreChoices(connection, session.sessionId)
       const mode = this.settings.value.mode?.current
@@ -408,7 +797,7 @@ export class Session {
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
       ready = true
-      for (const params of early) if (params.sessionId === this.sessionId) this.update(params.update)
+      for (const item of early) this.dispatchUpdate(item)
       early.length = 0
     } catch (error) {
       this.connection = undefined
@@ -491,8 +880,10 @@ export class Session {
       const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
       const session = await connection.agent.request<
         { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
-        { sessionId: string; cwd: string; mcpServers: []; cursorId?: string }
-      >('session/fork', { sessionId: source, cwd: this.project, mcpServers: [], cursorId }, options)
+        { sessionId: string; cwd: string; mcpServers: McpServer[]; cursorId?: string }
+      >(methods.agent.session.fork, {
+        sessionId: source, cwd: this.project, mcpServers: this.resolveMcpServers(), ...(cursorId ? { cursorId } : {})
+      }, options)
       if (!active() || this.stopping || connection.signal.aborted) {
         throw new Error('Session closed.')
       }
@@ -507,7 +898,7 @@ export class Session {
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
       ready = true
-      for (const params of early) if (params.sessionId === this.sessionId) this.update(params.update)
+      for (const item of early) this.dispatchUpdate(item)
       early.length = 0
       return { forked: true, settings: this.settings.value }
     } catch (error) {
@@ -522,10 +913,18 @@ export class Session {
     }
   }
 
+  private hasActiveNativeChild() {
+    for (const child of this.nativeChildren.values()) {
+      if (child.state === 'running' || child.state === 'requires_action') return true
+    }
+    return false
+  }
+
   private disconnected(connection: ClientConnection) {
     this.connection = undefined
     this.reviews.cancel()
     this.finishTools()
+    this.finishAllNativeChildren()
     const cause = agentFailure(undefined, connection)
     if (!this.resumable) this.close()
     return ['Agent disconnected.', cause, this.resumable
@@ -589,9 +988,9 @@ export class Session {
         this.lostMode = undefined
         throw new Error('Permission mode changed on resume. Check the mode before sending your message again.')
       }
-      if (context?.readOnly) {
+      if (context?.readOnly || this.readOnly) {
         await this.applyReadOnlyMode(this.connection, this.sessionId)
-        if (!readOnlyMode(this.settings.value.mode?.options ?? [])) {
+        if (context?.readOnly && this.permissionPolicy !== 'reject' && !readOnlyMode(this.settings.value.mode?.options ?? [])) {
           this.emit({ type: 'status', text: agents[this.agent].name + ' has no read-only mode. It’s using its current permissions.' })
         }
       } else {
@@ -602,9 +1001,15 @@ export class Session {
       this.prompted = true
       this.operation = 'prompting'
       if (this.canSteer) this.emit({ type: 'steerable' })
-      const prompt = withAttachments(context
+      let baseBlocks: ContentBlock[] = context
         ? buildPromptBlocks(text, context, this._canEmbeddedContext)
-        : [{ type: 'text', text }], attachments, this._canEmbeddedContext, note)
+        : [{ type: 'text', text }]
+      if (this.systemPrompt && !this._canSystemPrompt && !this.systemPromptInjected) {
+        const body = `<subagent_brief>\n${escapeTag(this.systemPrompt, 'subagent_brief')}\n</subagent_brief>`
+        baseBlocks = [contextBlock('nimbus://context/subagent-brief', body, this._canEmbeddedContext), ...baseBlocks]
+        this.systemPromptInjected = true
+      }
+      const prompt = withAttachments(baseBlocks, attachments, this._canEmbeddedContext, note)
       const result = await this.connection.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId, prompt
       })
@@ -626,7 +1031,11 @@ export class Session {
       return !this.closed && this.operation !== 'prompting' ? 'unsent' : 'failed'
     } finally {
       clearTimeout(this.stopTimer)
-      this.reviews.cancel()
+      if (this.stopping || this.closed || !this.hasActiveNativeChild()) {
+        this.reviews.cancel()
+      } else {
+        for (const toolCallId of this.tools.keys()) this.reviews.cancel(toolCallId)
+      }
       if (this.stopping && !this.closed) {
         this.finishTools()
         const lost = this.connection?.signal.aborted
@@ -674,6 +1083,16 @@ export class Session {
     void connection.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId }).catch(stop)
   }
 
+  async cancelChild(childSessionId: string) {
+    const connection = this.connection
+    if (this.closed || !connection || !this.nativeChildren.has(childSessionId)) return
+    try {
+      await connection.agent.notify(methods.agent.session.cancel, { sessionId: childSessionId })
+    } catch {
+      // The connection may have closed while cancelling the child.
+    }
+  }
+
   // Release the child process for an archived session when the agent can resume later.
   park() {
     if (this.closed || this.operation || this.startup || !this.resumable || !this.sessionId) return false
@@ -690,6 +1109,7 @@ export class Session {
     clearTimeout(this.stopTimer)
     this.reviews.cancel()
     this.finishTools()
+    this.finishAllNativeChildren()
     this.connection?.close()
     this.emit({ type: 'closed' })
   }

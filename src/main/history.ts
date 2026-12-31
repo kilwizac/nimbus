@@ -11,7 +11,8 @@ const savedSession = z.object({
   project: z.string(),
   sessionId: z.string().optional(),
   choices: z.partialRecord(z.enum(['model', 'thought_level', 'mode']), z.string()),
-  modeBeforeReadOnly: z.object({ from: z.string(), to: z.string() }).optional()
+  modeBeforeReadOnly: z.object({ from: z.string(), to: z.string() }).optional(),
+  role: z.enum(['driver', 'cold-read', 'subagent']).optional()
 })
 export type SavedSession = z.infer<typeof savedSession>
 
@@ -37,7 +38,8 @@ export const homeDraft = z.object({
 const stateFile = z.object({
   projects: z.array(z.object({ path: z.string(), usedAt: z.number() })).catch([]),
   worktrees: z.array(z.object({
-    path: z.string(), branch: z.string(), parentProject: z.string(), base: z.string().optional(), applied: z.string().optional()
+    path: z.string(), branch: z.string(), parentProject: z.string(),
+    base: z.string().optional(), baseTree: z.string().optional(), seeded: z.boolean().optional(), applied: z.string().optional()
   })).catch([]),
   draft: homeDraft.optional().catch(undefined)
 })

@@ -11,6 +11,7 @@ This guide covers everyday use. To connect an agent for the first time, start wi
 - [Review requests](#review-requests)
 - [Follow an agent's work](#follow-an-agents-work)
 - [Hand off a session](#hand-off-a-session)
+- [Run subagents](#run-subagents)
 - [Review and undo changes](#review-and-undo-changes)
 - [Apply work from a worktree](#apply-work-from-a-worktree)
 - [Commit, push and open pull requests](#commit-push-and-open-pull-requests)
@@ -91,7 +92,9 @@ Agents run under your user account. They can access files outside the project an
 
 When an agent needs permission, a card appears above the message box. Check the folder, the changes and any commands, and scroll if the request is long. The agent supplies the choices, and some of them also cover future requests. If you aren't sure, reject the request or press **Esc** to stop.
 
-For another agent's assessment, choose **Second opinion** and pick a reviewer, or **Audit with** if there's only one. The opinion doesn't grant permission. **Stop waiting** ignores the result, but the review may continue in the background.
+For another agent's assessment, choose **Second opinion** and pick a reviewer, or **Audit with** if there's only one. The opinion doesn't grant permission. **Stop waiting** cancels the audit.
+
+When subagents or more than one agent ask for approval at the same time, the card header names the worker and folder behind each request and shows how many are waiting. Use the pills or arrows at the top of the card to switch between pending requests and answer them in any order.
 
 You can switch to another thread while a request is waiting. If the agent asks a series of questions, use **Back** to revise earlier answers before submitting.
 
@@ -109,9 +112,44 @@ If an agent disconnects, or doesn't stop within five seconds, Nimbus tries to re
 
 ## Hand off a session
 
-Choose **Hand off session** in the session menu. Use **Tab** to reach the agent or context choices and the arrow keys to change them. Check the next goal and open **Options** to choose which details to share. For the Claude Code terminal, Nimbus copies the brief for you to paste; it doesn't send it.
+You can bring another agent into the same thread, branch work into one or more new threads, or send findings back to the thread you branched from.
 
-To copy a file path, open **Thread overview** in the session menu and click the path or focus it and press **Enter** or **Space**.
+### Switch agents in the same thread
+
+Pick another agent in the message box, or start an empty message with `@codex`, `@claude` or `@antigravity`. Above the message box, the **will see:** tag chooses what the joining agent gets along with your next message:
+
+- **Summary.** The goal, the plan, code changes and what went wrong.
+- **Changes only.** Code changes and what went wrong, without the earlier plan, in a read-only mode for an unbiased review. After that turn finishes, choose **Let it make changes** under the reply if you want the agent to edit files next.
+- **Recent messages.** The last 24 messages along with code changes and what went wrong.
+
+### Hand off to a new thread
+
+Press **Ctrl+Shift+H**, type `/handoff` or choose **Hand off session** in the session menu — even while the current agent is still working. To branch from an earlier point in the conversation instead of the end, point to a message and choose **Branch from here**.
+
+- **Pick one or more agents.** Use **Tab** and the arrow keys to move through single-agent and context choices, or check **Multiple agents** to fan the task out to several agents in parallel.
+- **Review and refine the brief.** Check **Next goal** and expand **Brief preview** to read or edit the exact Markdown brief before sending. Choose **Distill with** an agent to condense a long thread into a focused brief, or **Reset** to restore the automatic summary.
+- **Tune what carries over.** Open **Options** to choose between **Summary**, **Recent messages**, **Full history** (a copy of the same agent's session, when supported) or **Changes only**, select individual plan items and problems, pick the target agent's model, effort or permission mode, or isolate the work in a Git worktree. When your repo has uncommitted edits, **Copy uncommitted changes into worktree** is checked by default so the new branch starts from your current files.
+- **Claude Code terminal.** Choosing **Claude Code terminal** copies the brief for you to paste; Nimbus doesn't send it automatically.
+
+An agent can also propose a hand-off on its own. When it does, a card appears above the message box where you can choose **Hand off now**, **Review & edit…** to adjust the details first, or **Dismiss**.
+
+### Return to parent
+
+On a handed-off thread, choose **Return to parent…** in the lineage bar under the title (or in the session menu or **Thread overview**) to bring the outcome back. Edit or **Distill** the summary, keep **Apply worktree changes to parent project first** checked if the child worked in its own worktree, optionally check **Archive this thread after returning**, and choose **Open in parent composer** or **Return & send**. If the parent thread is still running, **Return & send** queues the summary for the next turn, and worktree changes can be applied once the parent finishes.
+
+### Lineage and Thread overview
+
+Whenever a thread has a parent, branched children or subagents, a slim bar appears under the title. Choose **From …** to jump to the parent, click a child chip (or open the **branched** list when there are more than two) to switch to a branched thread, or click the subagent count to open **Thread overview**.
+
+Choose **Thread overview** in the session menu (shown whenever a thread uses multiple agents, subagents, a worktree or parent/child links) to see every participating agent, active and finished **Subagents** (with **Stop** and **Open as thread**), **Related threads** (parent, children and **Return to parent…**), plans, problems and touched files. To copy a file path, click it or focus it and press **Enter** or **Space**.
+
+## Run subagents
+
+Subagents run helper tasks inline inside your current thread so you can research, review or edit in parallel without leaving the conversation.
+
+- **Start one yourself.** Type `/subagent`, choose **Spawn subagent…** in the session menu, or switch to **Subagent** in the hand-off dialog (check **Multiple agents** to run several helpers at once). Choose **Read-only** to inspect without editing files, or **Can edit** to allow changes. In a Git repository with a commit, **Can edit** isolates the worker in its own Git worktree automatically so it stays out of your main folder's way.
+- **Agent-started and native subagents.** Agents can also start subagents on their own, including across providers — for example, Codex asking Claude for a review or a parallel fix. Editing workers started by an agent automatically get an isolated worktree seeded with your uncommitted edits. When an agent spawns its own built-in subagent, Nimbus shows it inline as a **Native** card in the same stream.
+- **Follow, steer and apply.** Each subagent appears as an expandable card in the conversation showing live progress, elapsed time, branch and changed files, with a **Stop** button while it runs. Expand a card to inspect its steps and output, copy its summary or touched file paths, or send a follow-up message directly inside the card. When a worker finishes in a worktree, choose **Apply to project** or **Discard worktree** right on the card. Choose **Open as thread** (or **Jump to thread** afterward) to promote a subagent into its own full thread, keeping its history and worktree.
 
 ## Review and undo changes
 
@@ -128,7 +166,7 @@ Nimbus compares your files before and after each turn, so it also counts edits t
 
 ## Apply work from a worktree
 
-When you hand off a session, open **Options** and choose **Isolate in Git worktree** to let the agent work in a separate copy of the project. **Apply to project** then brings its changes over, committed or not. Your own uncommitted work stays, and nothing is committed for you.
+When you hand off a session or start an editing subagent, **Isolate in Git worktree** gives the agent a separate copy of the project. With **Copy uncommitted changes into worktree** checked, the copy starts with your current uncommitted edits too. **Apply to project** (in the title bar, on a subagent card, or via **Return to parent…**) brings back only the changes made in that worktree, committed or not. Your own uncommitted work stays, and nothing is committed for you.
 
 If you both changed the same lines, Nimbus asks which version to use before it applies anything. Pick a side, keep both or edit the text. **First unresolved** takes you to the first missing decision without changing any choices. Once you've resolved every conflict, choose **Apply to project**.
 
@@ -171,7 +209,7 @@ Each open thread has an icon in the sidebar, in the order you created them. A bl
 - **Jump.** Press **Ctrl+1** through **Ctrl+9** to open a thread by its number. Peek shows the numbers.
 - **Archive.** Press **Ctrl+Shift+A** or choose **Archive session** in the session menu to move a settled chat off the sidebar without deleting it. Archived chats stay searchable with **Ctrl+K** and appear at the end of the **Threads** list, where you can also **Archive settled** threads at once. Sending a follow-up in an archived chat brings it back automatically, resuming the agent process when supported.
 
-**Threads** (the magnifying glass in the sidebar, or **Ctrl+K**) lists every active and archived chat and open terminal. Type to search titles, projects, tags and chat messages, including archived threads. Use **↑** and **↓** to move between matches and **Enter** to open one. Terminal output isn't searched. To search only the conversation you're in, press **Ctrl+F**.
+**Threads** (the magnifying glass in the sidebar, or **Ctrl+K**) lists every active and archived chat and open terminal, nesting handed-off child threads under their parent when you aren't filtering. Type to search titles, projects, tags, worktree branches, parent titles, subagent output and chat messages, including archived threads. Use **↑** and **↓** to move between matches and **Enter** to open one. Terminal output isn't searched. To search only the conversation you're in, press **Ctrl+F**.
 
 ## Organize your threads
 
@@ -206,6 +244,7 @@ On macOS, use **Command** in place of Ctrl, except for the three marked with \*,
 | Shortcut | Action |
 | --- | --- |
 | **Ctrl+N** | New session |
+| **Ctrl+Shift+H** | Hand off session |
 | **Ctrl+Shift+A** | Archive settled session |
 | **Ctrl+O** | Open a project |
 | **Ctrl+K** | List and search threads |

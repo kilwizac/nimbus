@@ -82,7 +82,7 @@ export function sentText(text: string) {
   if (attached) return `[Attached: ${attached[1]}]`
   const comments = /^<review_comments>\n.*\n\n([\s\S]*)\n<\/review_comments>$/.exec(body)
   if (comments) return comments[1].replace(/&lt;(\/?review_comments\b)/gi, '<$1')
-  return /^<(attached_threads|cold_read_context|handoff_context|file_changes)>/.test(body) ? '' : body
+  return /^<(attached_threads|cold_read_context|handoff_context|handoff_return|subagent_brief|file_changes)>/.test(body) ? '' : body
 }
 
 const listings = new Map<string, { at: number; paths: Promise<string[]> }>()

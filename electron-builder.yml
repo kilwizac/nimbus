@@ -15,6 +15,7 @@ electronUpdaterCompatibility: '>=2.16'
 files:
   - out/**
   - package.json
+  - resources/nimbus-mcp-bridge.mjs
   # Nimbus only runs CLIs the user installed, so leave out the adapters' own copies.
   - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
   - '!**/node_modules/@openai/codex-*/**'
