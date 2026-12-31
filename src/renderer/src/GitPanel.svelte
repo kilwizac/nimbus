@@ -4,9 +4,10 @@
   import GitChanges from './GitChanges.svelte'
   import PullRequestView from './PullRequestView.svelte'
   import type { Repository } from './repository.svelte'
+  import { createCopyState } from './ui.svelte'
   import { errorText } from './workspace'
 
-  let { repository, busy, writer, about, issue, branchHint, isolated, onsend, oncleaned, onclose }: {
+  let { repository, busy, writer, about, issue, isolated, onsend, oncleaned, onclose }: {
     repository: Repository
     // An agent is working in the folder.
     busy: boolean
@@ -15,7 +16,6 @@
     // What the open thread is about.
     about?: string
     issue?: IssueRef
-    branchHint?: string
     // The folder is a worktree that Nimbus made.
     isolated: boolean
     onsend: (text: string, attachments?: Attachment[]) => void
@@ -31,25 +31,10 @@
   let closeButton: HTMLButtonElement
   let status = $derived(repository.status?.state === 'ready' ? repository.status : undefined)
   let locked = $derived(busy ? 'Wait for the agent to finish' : working ? 'Working…' : undefined)
-  let copied = $state<{ branch: string; ok: boolean }>()
-  let feedback = $derived(copied?.branch === status?.branch ? copied : undefined)
-
-  async function copyBranch() {
-    const branch = status?.branch
-    if (!branch) return
-    try {
-      await api.copyText(branch)
-      copied = { branch, ok: true }
-    } catch {
-      copied = { branch, ok: false }
-    }
-  }
-
-  $effect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => copied = undefined, 2200)
-    return () => clearTimeout(timer)
-  })
+  const copy = createCopyState<string>(2200)
+  let feedback = $derived(
+    copy.key === status?.branch && (copy.status === 'ok' || copy.status === 'failed') ? copy.status : undefined
+  )
 
   // One thing at a time, because each changes what the next one starts from.
   async function run(action: string, work: () => Promise<unknown>) {
@@ -85,7 +70,7 @@
 
   function stopDraft() {
     if (!repository.drafting) return
-    void api.cancelDraft(repository.drafting.id).catch(() => {})
+    void api.cancelAsk(repository.drafting.id).catch(() => {})
     repository.drafting = undefined
   }
 
@@ -117,16 +102,16 @@
     <GitBranch size={15} />
     <h2 class="truncate" title={status?.branch}>{status ? status.branch ?? 'No branch checked out' : 'Git'}</h2>
     {#if status?.branch}
-      <button class="icon copy" aria-label="Copy branch name" title="Copy branch name" onclick={copyBranch}>
-        {#if feedback?.ok}<Check size={16} color="var(--success)" />
+      <button class="icon copy" aria-label="Copy branch name" title="Copy branch name" onclick={() => status?.branch && copy.copy(status.branch, status.branch)}>
+        {#if feedback === 'ok'}<Check size={16} color="var(--success)" />
         {:else if feedback}<CircleAlert size={16} color="var(--danger)" />
         {:else}<Copy size={15} />{/if}
       </button>
-      <div role="status" class="feedback">{#if feedback}<span class="ui-popover">{feedback.ok ? 'Branch name copied' : 'Couldn’t copy branch name'}</span>{/if}</div>
+      <div role="status" class="feedback">{#if feedback}<span class="ui-popover">{feedback === 'ok' ? 'Branch name copied' : 'Couldn’t copy branch name'}</span>{/if}</div>
     {/if}
     {#if status?.head}
       <button class="icon" aria-label="New branch" title="New branch" disabled={!!locked} onclick={() => {
-        name = branchHint ?? ''
+        name = ''
         naming = !naming
       }}><GitBranchPlus size={16} /></button>
     {/if}
@@ -203,7 +188,6 @@
   .git :global(textarea) { display: block; width: 100%; field-sizing: content; min-height: 62px; max-height: 260px; line-height: 1.5; resize: none; scrollbar-width: thin; }
   .git :global(form textarea) { min-height: 120px; }
   .git :global(select) { min-width: 0; max-width: 220px; height: 32px; padding: 0 6px; }
-  .git :global(::placeholder) { color: var(--muted); }
   .git :global(input[type="checkbox"]) { flex: none; width: 14px; height: 14px; margin: 0; cursor: pointer; }
   .git :global(.ui-button) { gap: var(--space-1); padding-inline: var(--space-2); white-space: nowrap; }
   .git :global(.ui-button.plain) { color: var(--muted); background: none; padding-inline: 4px; }

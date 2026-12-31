@@ -18,30 +18,29 @@
 
   onMount(check)
 
-  async function connect(event: SubmitEvent, connection: Connection) {
-    event.preventDefault()
+  async function run(tracker: Connection['tracker'], work: () => Promise<Connections>) {
     if (connecting) return
-    connecting = connection.tracker
+    connecting = tracker
     problem = undefined
     try {
-      connections = await api.connect($state.snapshot(connection))
-      linear = ''
-      jira = { site: '', email: '', token: '' }
+      connections = await work()
+      return true
     } catch (e) {
-      problem = { tracker: connection.tracker, text: errorText(e) }
+      problem = { tracker, text: errorText(e) }
     } finally {
       connecting = undefined
     }
   }
 
-  async function disconnect(tracker: Connection['tracker']) {
-    if (connecting) return
-    connecting = tracker
-    problem = undefined
-    try { connections = await api.disconnect(tracker) }
-    catch (e) { problem = { tracker, text: errorText(e) } }
-    finally { connecting = undefined }
+  async function connect(event: SubmitEvent, connection: Connection) {
+    event.preventDefault()
+    if (await run(connection.tracker, () => api.connect($state.snapshot(connection)))) {
+      linear = ''
+      jira = { site: '', email: '', token: '' }
+    }
   }
+
+  const disconnect = (tracker: Connection['tracker']) => run(tracker, () => api.disconnect(tracker))
 
   const open = (url: string) => api.openPage(url).catch(e => problem = { text: errorText(e) })
 </script>
@@ -93,7 +92,7 @@
       </div>
       {#if !connections.linear}
         <form onsubmit={event => connect(event, { tracker: 'linear', token: linear })}>
-          <input type="password" autocomplete="off" aria-label="Linear API key" placeholder="API key" bind:value={linear} />
+          <input class="ui-field" type="password" autocomplete="off" aria-label="Linear API key" placeholder="API key" bind:value={linear} />
           <button class="ui-button primary" disabled={!linear.trim() || !!connecting}>{connecting === 'linear' ? 'Connecting…' : 'Connect'}</button>
         </form>
       {/if}
@@ -111,9 +110,9 @@
       </div>
       {#if !connections.jira}
         <form onsubmit={event => connect(event, { tracker: 'jira', ...jira })}>
-          <input aria-label="Jira address" placeholder="example.atlassian.net" spellcheck="false" bind:value={jira.site} />
-          <input type="email" aria-label="Atlassian email" placeholder="Email" bind:value={jira.email} />
-          <input type="password" autocomplete="off" aria-label="Jira API token" placeholder="API token" bind:value={jira.token} />
+          <input class="ui-field" aria-label="Jira address" placeholder="example.atlassian.net" spellcheck="false" bind:value={jira.site} />
+          <input class="ui-field" type="email" aria-label="Atlassian email" placeholder="Email" bind:value={jira.email} />
+          <input class="ui-field" type="password" autocomplete="off" aria-label="Jira API token" placeholder="API token" bind:value={jira.token} />
           <button class="ui-button primary" disabled={!jira.site.trim() || !jira.email.trim() || !jira.token.trim() || !!connecting}>{connecting === 'jira' ? 'Connecting…' : 'Connect'}</button>
         </form>
       {/if}
@@ -141,8 +140,7 @@
   .service button[aria-label] { color: var(--muted); }
   .service button[aria-label]:hover:enabled { color: var(--danger); }
   form { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
-  input { flex: 1 1 160px; min-width: 0; padding: 7px 11px; font-size: var(--text-sm); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius-md); }
-  input::placeholder { color: var(--muted); }
+  input { flex: 1 1 160px; min-width: 0; width: auto; padding: 7px 11px; font-size: var(--text-sm); background: var(--panel); }
   .problem { margin-bottom: var(--space-3); color: var(--danger); }
   .group .problem { margin: 0; padding: 10px var(--space-4); }
 </style>

@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runAccountAction } from '../src/main/accounts'
 import type { Launch } from '../src/main/agents'
 import { Session } from '../src/main/session'
 import { agents, type AccountAction, type AgentId, type SessionUpdate } from '../src/shared/bridge'
+import { readLines } from './fixtures'
 
 const script = fileURLToPath(new URL('./account-agent.mjs', import.meta.url))
 const ready = { protocolVersion: 1, agentCapabilities: { auth: { status: {} } } }
@@ -27,7 +28,7 @@ function peer(...replies: (object | 'pending')[]) {
     file: process.execPath, args: [script], env: { REPLIES: JSON.stringify(replies), CALLS: log }, source: 'bundled'
   }
   return {
-    calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
+    calls: () => readLines(log),
     run: (agent: AgentId, action: AccountAction, cancel = new AbortController()) =>
       runAccountAction(agent, action, launch, cwd, cancel.signal),
     async session(agent: AgentId, run: (session: Session, updates: SessionUpdate[]) => Promise<void>) {

@@ -1,7 +1,8 @@
-import { _electron, expect as baseExpect, test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { openProject, setSize } from './electron'
+import { createAgyFixture, ghCheck as check, ghRollup as checks, ghThread, initGitRepo, readJsonLines } from './fixtures'
 
 // Every step here starts Git, the GitHub CLI or an agent, which takes a while on a busy machine.
 const expect = baseExpect.configure({ timeout: 15_000 })
@@ -10,64 +11,41 @@ test.describe.configure({ timeout: 120_000 })
 type Step = { when: string; files?: Record<string, string | null>; reply?: string; hang?: boolean }
 
 function setup(info: TestInfo, steps: Step[], hub: object = {}) {
-  // On Windows, Git only finds everything it needs to push when it's started from the folder its installer puts on the PATH.
-  const gitFolder = process.platform === 'win32' ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../cmd')
-    : dirname(execFileSync('which', ['git'], { encoding: 'utf8' }).trim())
-  const [cwd, bin, profile, remote] = ['atlas', 'bin', 'profile', 'remote.git'].map(name => info.outputPath(name))
-  for (const dir of [cwd, bin, profile]) mkdirSync(dir, { recursive: true })
-  // The agent is started with "acp", which Node resolves against the folder it runs in.
-  for (const dir of [cwd, profile]) copyFileSync('tests/editing-agent.mjs', join(dir, 'acp'))
-  const executables = ['agy', 'gh'].map(name => join(bin, name + (process.platform === 'win32' ? '.exe' : '')))
-  for (const path of executables) process.platform === 'win32' ? copyFileSync(process.execPath, path) : symlinkSync(process.execPath, path)
-  const [script, prompts, state] = ['script.json', 'prompts.log', 'gh.json'].map(name => info.outputPath(name))
+  const [cwd, remote, script, prompts, state] = ['atlas', 'remote.git', 'script.json', 'prompts.log', 'gh.json'].map(name => info.outputPath(name))
   const plan = (next: Step[]) => writeFileSync(script, JSON.stringify(next))
   plan(steps)
   writeFileSync(state, JSON.stringify(hub))
-  const run = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
-  const git = (...args: string[]) => run(cwd, ...args)
-  run(info.outputPath(), 'init', '-q', '--bare', '-b', 'main', remote)
-  git('init', '-q', '-b', 'main')
-  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['core.autocrlf', 'false']]) git('config', key, value)
-  writeFileSync(join(cwd, 'a.ts'), 'export const one = 1\n')
-  git('add', '.')
-  git('commit', '-qm', 'Start')
-  git('remote', 'add', 'origin', remote.replaceAll('\\', '/'))
-  git('push', '-qu', 'origin', 'main')
-  git('remote', 'set-head', 'origin', 'main')
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE|NODE_OPTIONS)$/i.test(key)) env[key] = value
-  }
-  Object.assign(env, { PATH: bin + delimiter + gitFolder, SCRIPT: script, PROMPTS: prompts, GH_STATE: state })
-  let app: ElectronApplication | undefined
+  // Copy editing-agent into cwd/acp before committing so worktrees check it out too.
+  const fixture = createAgyFixture(info, {
+    agentScript: 'tests/editing-agent.mjs',
+    acpDirs: [cwd, info.outputPath('profile')],
+    clis: ['agy', 'gh'],
+    withGit: true,
+    env: { SCRIPT: script, PROMPTS: prompts, GH_STATE: state },
+    nodeOptions: '--require ' + JSON.stringify(resolve('tests/fake-gh.cjs').replaceAll('\\', '/'))
+  })
+  const { git, run } = initGitRepo(cwd, {
+    branch: 'main',
+    bareRemote: remote,
+    files: { 'a.ts': 'export const one = 1\n' },
+    commit: 'Start',
+    trim: true
+  })
   return {
-    git, plan, cwd, profile,
+    git, plan, cwd, profile: fixture.profile,
     remote: (...args: string[]) => run(remote, ...args),
-    folders: () => existsSync(join(profile, 'worktrees')) ? readdirSync(join(profile, 'worktrees')) : [],
-    prompts: () => readFileSync(prompts, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { mode: string; text: string }),
+    folders: () => existsSync(join(fixture.profile, 'worktrees')) ? readdirSync(join(fixture.profile, 'worktrees')) : [],
+    prompts: () => readJsonLines<{ mode: string; text: string }>(prompts),
     change: (change: object) => writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), ...change })),
-    calls: () => existsSync(state + '.log') ? readFileSync(state + '.log', 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
-    app: () => app!,
+    calls: () => readJsonLines(state + '.log'),
+    app: fixture.app,
     async open() {
-      app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
-      // Playwright drops this from the environment of an Electron app.
-      await app.evaluate((_electron, path) => { process.env.NODE_OPTIONS = '--require ' + JSON.stringify(path) }, resolve('tests/fake-gh.cjs').replaceAll('\\', '/'))
-      const page = await app.firstWindow()
+      const { app, page } = await fixture.launch()
       await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
-      await app.evaluate(({ dialog }, path) => {
-        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-      }, cwd)
-      await page.keyboard.press('Control+o')
-      await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(cwd)
+      await openProject(app, page, cwd)
       return page
     },
-    async end() {
-      await app?.close()
-      // Windows keeps the files locked until everything has exited.
-      for (const path of executables) await expect.poll(() => {
-        try { unlinkSync(path); return true } catch { return !existsSync(path) }
-      }).toBe(true)
-    }
+    end: fixture.end
   }
 }
 
@@ -94,22 +72,11 @@ async function handOff(page: Page, goal: string, isolate = true) {
   await handoff.getByRole('button', { name: 'Hand off & start' }).click()
 }
 
-const check = (name: string, conclusion: string, job: number) => ({
-  __typename: 'CheckRun', id: name, name, status: 'COMPLETED', conclusion, startedAt: '2026-01-01T00:00:00Z', title: null,
-  detailsUrl: `https://github.com/acme/atlas/actions/runs/5/job/${job}`, checkSuite: { workflowRun: { workflow: { name: 'CI' } } }
-})
-const checks = (...items: object[]) => ({ state: 'FAILURE', contexts: { totalCount: items.length, nodes: items } })
 const issue = {
   number: 12, title: 'Export the number two', url: 'https://github.com/acme/atlas/issues/12', state: 'OPEN', body: 'We only have one.',
   assignees: { nodes: [{ login: 'octo' }] }
 }
-const thread = {
-  id: 'T1', isResolved: false, isOutdated: false, path: 'a.ts', line: 2, originalLine: 2,
-  comments: { nodes: [{
-    id: 'C1', body: 'Please add **three** too.', createdAt: '2026-01-02T00:00:00Z', isMinimized: false, author: { login: 'maya' },
-    url: 'https://github.com/acme/atlas/pull/7#r1', diffHunk: '@@ -1 +1,2 @@\n export const one = 1\n+export const two = 2'
-  }] }
-}
+const thread = ghThread('a.ts', 2, 'Please add **three** too.', '@@ -1 +1,2 @@\n export const one = 1\n+export const two = 2')
 
 test('an issue goes from a worktree to a merged pull request, and the thread carries on in the project', async ({}, info) => {
   const two = 'export const one = 1\nexport const two = 2\n'
@@ -126,7 +93,6 @@ test('an issue goes from a worktree to a merged pull request, and the thread car
     await dialog.getByRole('button', { name: /#12 Export the number two/ }).click()
     await expect(dialog.getByRole('textbox', { name: 'Branch' })).toHaveValue('12-export-the-number-two')
     await expect(dialog).toContainText('We only have one.')
-    await page.screenshot({ path: info.outputPath('issue.png') })
     await dialog.getByRole('button', { name: /^Start with/ }).click()
     await expect(log(page)).toContainText('Added two.')
     expect(fixture.prompts().at(-1)!.text).toContain('This is the issue the user wants you to work on')
@@ -142,7 +108,6 @@ test('an issue goes from a worktree to a merged pull request, and the thread car
     await changes.getByRole('button', { name: 'Draft' }).click()
     await expect(changes.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Export two\n\nCloses a gap.')
     expect(fixture.prompts().at(-1)).toMatchObject({ mode: 'plan' })
-    await page.screenshot({ path: info.outputPath('changes.png') })
     await changes.getByRole('button', { name: 'Commit all' }).click()
     await expect(changes).toContainText('Nothing to commit.')
     await expect(status(page)).toHaveAccessibleName(/no changes, 1 to push/)
@@ -152,7 +117,6 @@ test('an issue goes from a worktree to a merged pull request, and the thread car
     await expect(pull.getByRole('textbox', { name: 'Title' })).toHaveValue('Export two')
     await pull.getByRole('button', { name: 'Draft' }).click()
     await expect(pull.getByRole('textbox', { name: 'Description' })).toHaveValue('Adds two.\n\nCloses #12')
-    await page.screenshot({ path: info.outputPath('pull.png') })
     await pull.getByRole('button', { name: 'Push and open' }).click()
     await expect(pull).toContainText('#7 into main')
     expect(fixture.calls().at(-1)).toMatchObject({ name: 'create', base: 'main', head: '12-export-the-number-two', title: 'Export the number two' })
@@ -163,7 +127,6 @@ test('an issue goes from a worktree to a merged pull request, and the thread car
     await expect(log(page)).toContainText('The check “CI / Lint” failed.')
     await expect.poll(() => fixture.prompts().at(-1)!.text).toContain('Missing semicolon in a.ts')
     const review = section(page, 'Review')
-    await page.screenshot({ path: info.outputPath('review.png') })
     await review.getByRole('group', { name: 'Comment on a.ts:2' }).getByRole('button', { name: 'Send to agent' }).click()
     await expect.poll(() => fixture.prompts().at(-1)!.text).toContain('maya: Please add **three** too.')
     await review.getByRole('button', { name: 'Reply' }).click()
@@ -178,12 +141,10 @@ test('an issue goes from a worktree to a merged pull request, and the thread car
     await merge.getByRole('combobox', { name: 'How to merge' }).selectOption('squash')
     await merge.getByRole('button', { name: 'Merge' }).click()
     await expect(merge).toContainText('Merge #7 into main?')
-    await page.screenshot({ path: info.outputPath('merge.png') })
     const [folder] = fixture.folders().filter(name => !name.includes('.'))
     expect(folder).toBeTruthy()
     await merge.getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(page.getByText('Cleaned up after #7.')).toBeVisible({ timeout: 20_000 })
-    await page.screenshot({ path: info.outputPath('clean.png') })
     expect(fixture.calls().at(-1)).toMatchObject({ name: 'merge', method: '--squash' })
     expect(fixture.folders()).toEqual([])
     expect(fixture.git('branch', '--list')).toBe('* main')
@@ -350,7 +311,7 @@ test('large Git changes can be browsed and filtered without narrowing the commit
     writeFileSync(join(fixture.cwd, 'src', 'target.ts'), 'export const two = 2\n')
     fixture.git('mv', 'a.ts', 'renamed.ts')
     const page = await fixture.open()
-    await fixture.app().evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await setSize(fixture.app(), 780, 600)
     await page.keyboard.press('Control+Shift+G')
     const changes = section(page, 'Uncommitted changes')
     const filter = changes.getByRole('searchbox', { name: 'Filter changed files' })
@@ -358,7 +319,6 @@ test('large Git changes can be browsed and filtered without narrowing the commit
     const message = changes.getByRole('textbox', { name: 'Commit message' })
     await expect(changes.getByRole('listitem')).toHaveCount(200)
     await expect(target).toHaveCount(0)
-    await page.screenshot({ path: info.outputPath('large-changes.png') })
     await filter.fill('A.TS')
     await expect(changes.getByRole('checkbox', { name: 'Stage renamed.ts' })).toBeChecked()
     await filter.fill('SRC/tar')
@@ -369,7 +329,6 @@ test('large Git changes can be browsed and filtered without narrowing the commit
     await target.press('Space')
     await expect(target).toBeChecked()
     await expect(message).toHaveAccessibleDescription('Next commit: staged changes in 2 files (1 hidden).')
-    await page.screenshot({ path: info.outputPath('filtered-changes.png') })
     await filter.press('Escape')
     await expect(filter).toHaveValue('')
     await changes.getByRole('button', { name: 'Show more (2)' }).press('Enter')
@@ -512,7 +471,6 @@ test('Linear connects in Settings, and its issues can start a session in the pro
     await settings.getByRole('textbox', { name: 'Linear API key' }).fill('lin_api_right')
     await page.keyboard.press('Enter')
     await expect(settings).toContainText('Connected as maya, Acme.')
-    await page.screenshot({ path: info.outputPath('settings.png') })
     expect(readFileSync(join(fixture.profile, 'connections.json'), 'utf8')).not.toContain('lin_api_right')
     await page.keyboard.press('Escape')
 

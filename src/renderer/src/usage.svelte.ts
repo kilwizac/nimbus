@@ -74,11 +74,12 @@ async function read(agent: AgentId) {
   }
 }
 
-export function readAll(workspace: Workspace, age = 0) {
+export function readAll(workspace: Workspace, age = 0, onlyKnown = false) {
+  const now = Date.now()
   for (const agent of shownAgents()) {
     // Hovering can open the panel often, so a failed read waits its turn as well.
     const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
-    if (workspace.launchers[agent].source === 'installed' && Date.now() - last >= age) void read(agent)
+    if ((!onlyKnown || known.has(agent)) && workspace.launchers[agent].source === 'installed' && now - last >= age) void read(agent)
   }
 }
 
@@ -131,11 +132,7 @@ export function watchLimits(workspace: Workspace) {
   if (preferences.claudeLimits) void window.nimbus.setClaudeLimits(true)
   function refresh() {
     clock.now = Date.now()
-    if (!document.hasFocus()) return
-    for (const agent of shownAgents()) {
-      const last = Math.max(triedAt[agent], readings[agent].readAt ?? 0)
-      if (known.has(agent) && workspace.launchers[agent].source === 'installed' && clock.now - last >= maxAge) void read(agent)
-    }
+    if (document.hasFocus()) readAll(workspace, maxAge, true)
   }
   refresh()
   const timer = setInterval(refresh, minute / 2)

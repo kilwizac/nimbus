@@ -1,8 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
 import { z } from 'zod'
 import { trackers, type Connection, type Connections, type IssueDetails, type IssueList, type IssueSummary } from '../shared/bridge'
-import { issueText } from './attachments'
+import { issueText } from './github'
+import { readJson, writeJson } from './history'
 import { branchName } from './repository'
 
 type Service = 'linear' | 'jira'
@@ -49,21 +48,15 @@ export function jiraSite(text: string) {
 }
 
 export class Trackers {
-  private saved: Saved = {}
+  private saved: Saved
 
   constructor(private readonly file: string, private readonly vault: Vault, private readonly fetch: Fetch) {
-    try {
-      this.saved = savedSchema.parse(JSON.parse(readFileSync(file, 'utf8')))
-    } catch {
-      // Nothing has been connected yet.
-    }
+    this.saved = readJson(file, savedSchema, {})
   }
 
   private update(change: Partial<Saved>) {
     const saved = { ...this.saved, ...change }
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    writeFileSync(this.file + '.tmp', JSON.stringify(saved), { encoding: 'utf8', mode: 0o600 })
-    renameSync(this.file + '.tmp', this.file)
+    writeJson(this.file, saved)
     this.saved = saved
   }
 

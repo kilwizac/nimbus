@@ -21,7 +21,7 @@
     // The tab to open first.
     section?: 'prompts' | 'connections'
     ondefaultagent: (agent: AgentId) => void
-    onchecked?: (setup: AgentSetup) => void
+    onchecked: (setup: AgentSetup) => void
     onaccount?: (agent: AgentId, state: AccountState) => void
     onterminal?: () => void
     onrestart: () => void
@@ -179,7 +179,27 @@
   </div>
 {/snippet}
 
-{#snippet arrows()}<ChevronsUpDown size={14} />{/snippet}
+{#snippet selectSetting(id: string, label: string, help: string | undefined, value: string, options: [string, string][], onchange: (select: HTMLSelectElement) => void, agentIcon?: AgentId)}
+  {#snippet control()}
+    <span class={['ui-select', 'select', { agent: !!agentIcon }]}>
+      {#if agentIcon}<AgentIcon agent={agentIcon} size={16} />{/if}
+      <select {id} aria-describedby={help ? `${id}-help` : undefined} {value}
+        onchange={e => onchange(e.currentTarget)}>
+        {#each options as [optValue, optLabel] (optValue)}<option value={optValue}>{optLabel}</option>{/each}
+      </select>
+      <ChevronsUpDown size={14} />
+    </span>
+  {/snippet}
+  {@render setting(id, label, help, control)}
+{/snippet}
+
+{#snippet switchSetting(id: string, label: string, help: string, checked: boolean, onchange: (checked: boolean) => void)}
+  {#snippet control()}
+    <input type="checkbox" role="switch" {id} aria-describedby="{id}-help" {checked}
+      onchange={e => onchange(e.currentTarget.checked)} />
+  {/snippet}
+  {@render setting(id, label, help, control)}
+{/snippet}
 
 <div class="settings">
   <div class="tabs" role="tablist" tabindex="-1" aria-label="Settings" aria-orientation="vertical" onkeydown={tabKey}>
@@ -199,110 +219,47 @@
       {#if id === 'general'}
         <h4>Chat</h4>
         <div class="group">
-          {#snippet defaultAgent()}
-            <span class="select agent">
-              <AgentIcon agent={preferences.defaultAgent} size={16} />
-              <select id="default-agent" aria-describedby="default-agent-help" value={preferences.defaultAgent}
-                onchange={e => ondefaultagent(e.currentTarget.value as AgentId)}>
-                {#each agentIds as agent (agent)}<option value={agent}>{agents[agent].name}</option>{/each}
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('default-agent', 'Default agent', 'Used for new sessions.', defaultAgent)}
-          {#snippet sendKey()}
-            <span class="select">
-              <select id="send-key" aria-describedby="send-key-help" value={String(preferences.modifiedEnter)}
-                onchange={e => setPreference('modifiedEnter', e.currentTarget.value === 'true')}>
-                <option value="false">Enter</option>
-                <option value="true">{modifier} + Enter</option>
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('send-key', 'Send message with', preferences.modifiedEnter
-            ? 'Enter adds a new line.' : 'Shift + Enter adds a new line.', sendKey)}
+          {@render selectSetting('default-agent', 'Default agent', 'Used for new sessions.',
+            preferences.defaultAgent, agentIds.map(a => [a, agents[a].name]),
+            s => ondefaultagent(s.value as AgentId), preferences.defaultAgent)}
+          {@render selectSetting('send-key', 'Send message with',
+            preferences.modifiedEnter ? 'Enter adds a new line.' : 'Shift + Enter adds a new line.',
+            String(preferences.modifiedEnter), [['false', 'Enter'], ['true', `${modifier} + Enter`]],
+            s => setPreference('modifiedEnter', s.value === 'true'))}
         </div>
         <h4>Usage</h4>
         <div class="group">
-          {#snippet claudeLimits()}
-            <input type="checkbox" role="switch" id="claude-limits" aria-describedby="claude-limits-help"
-              checked={preferences.claudeLimits} onchange={e => toggleClaudeLimits(e.currentTarget.checked)} />
-          {/snippet}
-          {@render setting('claude-limits', 'Show Claude plan limits',
+          {@render switchSetting('claude-limits', 'Show Claude plan limits',
             'Checks in the background through Claude Code without sending a prompt. Anthropic restricts showing these limits in other apps.',
-            claudeLimits)}
+            preferences.claudeLimits, toggleClaudeLimits)}
         </div>
         <h4>Alerts</h4>
         <div class="group">
-          {#snippet notifications()}
-            <span class="select">
-              <select id="notifications" aria-describedby="notifications-help" value={preferences.notifications}
-                onchange={e => setPreference('notifications', e.currentTarget.value as NotificationMode)}>
-                <option value="off">Off</option>
-                <option value="attention">Needs attention</option>
-                <option value="all">All updates</option>
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('notifications', 'Desktop notifications',
+          {@render selectSetting('notifications', 'Desktop notifications',
             preferences.notifications === 'off'
               ? 'Nimbus stays quiet in the background.'
               : preferences.notifications === 'attention'
                 ? 'When an agent needs you or hits a problem while you’re in another app. Shows the session title.'
                 : 'When an agent needs you, hits a problem or finishes while you’re in another app. Shows the session title.',
-            notifications)}
-          {#snippet confirmClose()}
-            <input type="checkbox" role="switch" id="confirm-close" aria-describedby="confirm-close-help"
-              checked={preferences.confirmIdleClose} onchange={e => setPreference('confirmIdleClose', e.currentTarget.checked)} />
-          {/snippet}
-          {@render setting('confirm-close', 'Confirm before closing idle sessions',
-            'Closing removes the conversation. Archiving is instant, and Nimbus always asks if work is still running.', confirmClose)}
+            preferences.notifications, [['off', 'Off'], ['attention', 'Needs attention'], ['all', 'All updates']],
+            s => setPreference('notifications', s.value as NotificationMode))}
+          {@render switchSetting('confirm-close', 'Confirm before closing idle sessions',
+            'Closing removes the conversation. Archiving is instant, and Nimbus always asks if work is still running.',
+            preferences.confirmIdleClose, on => setPreference('confirmIdleClose', on))}
         </div>
         <h4>Display</h4>
         <div class="group">
-          {#snippet interfaceSize()}
-            <span class="select">
-              <select id="scale" value={String(workspace.scale)}
-                onchange={e => resize(e.currentTarget)}>
-                {#each scales as scale (scale)}<option value={String(scale)}>{scale}%{scale === 100 ? ' (default)' : ''}</option>{/each}
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('scale', 'Interface size', undefined, interfaceSize)}
-          {#snippet threadWidth()}
-            <span class="select">
-              <select id="thread-width" aria-describedby="thread-width-help" value={preferences.threadWidth}
-                onchange={e => setPreference('threadWidth', threadWidths[e.currentTarget.selectedIndex])}>
-                {#each threadWidths as width (width)}<option value={width}>{width}</option>{/each}
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('thread-width', 'Thread width', 'Adaptive fits the conversation to the available space.', threadWidth)}
-          {#snippet threadSize()}
-            <span class="select">
-              <select id="thread-size" aria-describedby="thread-size-help" value={String(preferences.threadSize)}
-                onchange={e => setPreference('threadSize', Number(e.currentTarget.value))}>
-                <option value="0">Automatic</option>
-                {#each threadSizes as size (size)}<option value={String(size)}>{size} px</option>{/each}
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('thread-size', 'Thread text size', 'Automatic enlarges text in wider threads.', threadSize)}
-          {#snippet terminalSize()}
-            <span class="select">
-              <select id="terminal-size" aria-describedby="terminal-size-help" value={String(preferences.terminalSize)}
-                onchange={e => setPreference('terminalSize', Number(e.currentTarget.value))}>
-                {#each terminalSizes as size (size)}<option value={String(size)}>{size} px{size === 14 ? ' (default)' : ''}</option>{/each}
-              </select>
-              {@render arrows()}
-            </span>
-          {/snippet}
-          {@render setting('terminal-size', 'Terminal text size', 'For the Claude Code terminal.', terminalSize)}
+          {@render selectSetting('scale', 'Interface size', undefined,
+            String(workspace.scale), scales.map(s => [String(s), `${s}%${s === 100 ? ' (default)' : ''}`]), resize)}
+          {@render selectSetting('thread-width', 'Thread width', 'Adaptive fits the conversation to the available space.',
+            preferences.threadWidth, threadWidths.map(w => [w, w]),
+            s => setPreference('threadWidth', threadWidths[s.selectedIndex]))}
+          {@render selectSetting('thread-size', 'Thread text size', 'Automatic enlarges text in wider threads.',
+            String(preferences.threadSize), [['0', 'Automatic'], ...threadSizes.map(s => [String(s), `${s} px`] as [string, string])],
+            s => setPreference('threadSize', Number(s.value)))}
+          {@render selectSetting('terminal-size', 'Terminal text size', 'For the Claude Code terminal.',
+            String(preferences.terminalSize), terminalSizes.map(s => [String(s), `${s} px${s === 14 ? ' (default)' : ''}`]),
+            s => setPreference('terminalSize', Number(s.value)))}
         </div>
         {#if workspace.projects.length}
           <h4>Trusted folders</h4>
@@ -317,11 +274,7 @@
           <p class="footnote">Agents can start in these folders without asking. Removing one keeps its files and threads, but you’ll need to open it again to continue them.</p>
         {/if}
       {:else if id === 'agents'}
-        <AgentPanel launchers={workspace.launchers} {checkingClis} initialAgent={setupAgent}
-          onchecked={setup => {
-            if (onchecked) onchecked(setup)
-            else Object.assign(workspace, setup)
-          }} {onaccount} {onterminal} />
+        <AgentPanel launchers={workspace.launchers} {checkingClis} initialAgent={setupAgent} {onchecked} {onaccount} {onterminal} />
       {:else if id === 'connections'}
         <IssueSettings />
       {:else if id === 'prompts'}
@@ -430,21 +383,9 @@
   .text label, .text span { font-weight: 540; }
   .text label { cursor: pointer; }
   .text p { margin-top: 3px; }
-  .select { position: relative; display: flex; align-items: center; flex: none; width: 168px; }
-  .select > :global(svg) { position: absolute; right: 9px; color: var(--muted); pointer-events: none; }
+  .select { flex: none; width: 168px; }
   .agent > :global(span) { position: absolute; left: 10px; pointer-events: none; }
-  select {
-    appearance: none;
-    width: 100%;
-    padding: 7px 28px 7px 11px;
-    background: var(--selected);
-    border: 1px solid var(--edge);
-    border-radius: var(--radius-md);
-    text-overflow: ellipsis;
-    transition: border-color var(--fast);
-  }
   .agent select { padding-left: 34px; }
-  select:hover { border-color: var(--edge-strong); }
   input[role="switch"] {
     appearance: none;
     position: relative;
@@ -490,7 +431,6 @@
     background: var(--surface);
   }
   .filter input::-webkit-search-cancel-button { display: none; }
-  .filter input::placeholder { color: var(--muted); }
   .filter span { position: absolute; right: 12px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; pointer-events: none; }
   .filter span:has(+ button) { right: 38px; }
   .filter button { position: absolute; right: 4px; }

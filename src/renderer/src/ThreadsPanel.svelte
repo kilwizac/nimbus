@@ -155,13 +155,9 @@
       if (tool?.content?.some(c => c.type === 'diff' && c.path.toLowerCase().includes(q))) return { thread }
     }
     for (const sub of thread.subagents ?? []) {
-      const titleHit = excerptFrom(sub.title)
-      if (titleHit) return { thread, excerpt: titleHit }
-      const taskHit = excerptFrom(sub.task)
-      if (taskHit) return { thread, excerpt: taskHit }
-      if (sub.result) {
-        const resultHit = excerptFrom(sub.result)
-        if (resultHit) return { thread, excerpt: resultHit }
+      for (const text of [sub.title, sub.task, sub.result]) {
+        const excerpt = text ? excerptFrom(text) : undefined
+        if (excerpt) return { thread, excerpt }
       }
       if (sub.worktree?.branch.toLowerCase().includes(q)) return { thread }
       if (sub.touchedFiles?.some(file => file.toLowerCase().includes(q))) return { thread }
@@ -245,7 +241,7 @@
 {/snippet}
 
 <div class="search">
-  <input type="search" aria-label="Search threads" placeholder="Search threads and messages…" bind:value={query}
+  <input type="search" class="ui-field" aria-label="Search threads" placeholder="Search threads and messages…" bind:value={query}
     aria-controls="thread-results" aria-activedescendant={highlighted && 'thread-' + highlighted.id}
     onfocus={() => focused = true} onblur={() => { focused = false; choice = undefined }}
     oninput={() => choice = undefined} onkeydown={navigate} />
@@ -313,8 +309,7 @@
   .search { position: sticky; top: -19px; z-index: 1; margin: -10px; padding: 10px; background: var(--panel); display: flex; align-items: center; }
   .search span:not(:empty) { margin-left: var(--space-3); color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
   button, summary { scroll-margin-block: 60px 10px; }
-  input { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); padding: 9px var(--space-3); }
-  input::placeholder { color: var(--muted); }
+  input { flex: 1; min-width: 0; width: auto; padding: 9px var(--space-3); }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-3); }
   .tags button { padding: 2px 10px; font-size: var(--text-sm); line-height: 20px; color: var(--muted); background: var(--surface); border: 1px solid transparent; border-radius: 999px; overflow-wrap: anywhere; }
   .tags button:hover { color: var(--text); border-color: var(--edge-strong); }
@@ -376,8 +371,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .meta-badge.wt { color: var(--accent); }
-  .meta-badge.active { color: var(--accent); }
+  .meta-badge.wt, .meta-badge.active { color: var(--accent); }
   .details:has(mark) .line { margin-bottom: var(--space-1); }
   mark { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); border-radius: 2px; }
   div.ui-empty { display: grid; justify-items: center; gap: var(--space-1); }

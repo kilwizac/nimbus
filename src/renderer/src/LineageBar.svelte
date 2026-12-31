@@ -5,6 +5,7 @@
     type Thread, type ThreadState
   } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
+  import { cycleMenuKey } from './ui.svelte'
 
   let {
     thread,
@@ -35,6 +36,7 @@
   let activeSubs = $derived(activeSubagents(thread))
   let waitingSubs = $derived(activeSubs.filter(s => s.status === 'waiting').length)
   let failedSubs = $derived(subagents.filter(s => s.status === 'failed').length)
+  let subLabel = $derived(`${subagents.length} ${subagents.length === 1 ? 'subagent' : 'subagents'}`)
   let hasParentInfo = $derived(!!parent || !!thread.handoff)
   let visible = $derived(hasParentInfo || children.length > 0 || subagents.length > 0)
 
@@ -54,16 +56,11 @@
     popover?.hidePopover()
     onselectthread(threadId)
   }
-
-  function popoverKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    event.preventDefault()
-    const buttons = [...popover?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? []]
-    const idx = buttons.indexOf(event.currentTarget)
-    if (idx < 0 || !buttons.length) return
-    buttons[(idx + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
-  }
 </script>
+
+{#snippet threadIcon(item: Thread, size: number)}
+  {#if item.terminal}<Terminal {size} />{:else}<AgentIcon agent={item.agent} {size} />{/if}
+{/snippet}
 
 {#if visible}
   <div class="lineage-bar" role="region" aria-label="Thread lineage">
@@ -73,11 +70,7 @@
           title={`Open parent thread: ${parent.title}${parent.archived ? ' (archived)' : ''}`}
           onclick={() => onselectthread(parent.id)}>
           <span class="prefix">From</span>
-          {#if parent.terminal}
-            <Terminal size={13} />
-          {:else}
-            <AgentIcon agent={parent.agent} size={13} />
-          {/if}
+          {@render threadIcon(parent, 13)}
           <span class="truncate">{parent.title}</span>
           {#if parent.archived}<span class="muted">(archived)</span>{/if}
         </button>
@@ -102,12 +95,8 @@
               <button type="button" class="chip child"
                 title={child.title + (status ? ' · ' + status : '') + (child.handoff?.returnedAt ? ' · Returned' : '')}
                 onclick={() => onselectthread(child.id)}>
-                <span class={['dot', state]} aria-hidden="true"></span>
-                {#if child.terminal}
-                  <Terminal size={12} />
-                {:else}
-                  <AgentIcon agent={child.agent} size={12} />
-                {/if}
+                <span class={['ui-dot', state]} aria-hidden="true"></span>
+                {@render threadIcon(child, 12)}
                 <span class="truncate">{child.title}</span>
                 {#if child.handoff?.returnedAt}
                   <Check size={12} class="returned-mark" aria-label="Returned" />
@@ -119,7 +108,7 @@
               popovertarget={popoverId} aria-expanded={childrenOpen}
               title={`Show ${children.length} branched threads`}>
               {#if childAggregateState}
-                <span class={['dot', childAggregateState]} aria-hidden="true"></span>
+                <span class={['ui-dot', childAggregateState]} aria-hidden="true"></span>
               {:else}
                 <GitBranch size={13} />
               {/if}
@@ -137,14 +126,10 @@
                 {const status = $derived(threadStatusLabel(child))}
                 <button type="button" class="pop-item"
                   {@attach node => { node.toggleAttribute('autofocus', i === 0) }}
-                  onkeydown={popoverKey}
+                  onkeydown={event => cycleMenuKey(event, popover)}
                   onclick={() => selectChild(child.id)}>
-                  <span class={['dot', state]} aria-hidden="true"></span>
-                  {#if child.terminal}
-                    <Terminal size={14} />
-                  {:else}
-                    <AgentIcon agent={child.agent} size={14} />
-                  {/if}
+                  <span class={['ui-dot', state]} aria-hidden="true"></span>
+                  {@render threadIcon(child, 14)}
                   <span class="pop-meta">
                     <span class="truncate pop-title">{child.title}</span>
                     <small class="truncate">
@@ -174,13 +159,13 @@
           onclick={() => onopenoverview?.()}>
           {#if waitingSubs > 0}
             <CircleAlert size={13} />
-            <span>{waitingSubs} waiting · {subagents.length} {subagents.length === 1 ? 'subagent' : 'subagents'}</span>
+            <span>{waitingSubs} waiting · {subLabel}</span>
           {:else if activeSubs.length > 0}
             <LoaderCircle size={13} class="spin" />
-            <span>{activeSubs.length}/{subagents.length} {subagents.length === 1 ? 'subagent' : 'subagents'}</span>
+            <span>{activeSubs.length}/{subLabel}</span>
           {:else}
             <Bot size={13} />
-            <span>{subagents.length} {subagents.length === 1 ? 'subagent' : 'subagents'}</span>
+            <span>{subLabel}</span>
           {/if}
         </button>
       {/if}
@@ -261,18 +246,6 @@
   .subagents.working { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
   .subagents.waiting { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 35%, var(--line)); }
   .subagents.problem { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, var(--line)); }
-  .dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--edge-strong);
-  }
-  .dot.working { background: var(--accent); }
-  .dot.stopping { background: var(--muted); }
-  .dot.waiting { background: var(--warning); }
-  .dot.ready { background: var(--success); }
-  .dot.problem { background: var(--danger); }
   .chip :global(.returned-mark) { color: var(--success); flex: none; }
   .return-btn {
     display: inline-flex;
@@ -296,7 +269,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: var(--space-1);
-    transition: opacity var(--fast) var(--ease-out);
   }
   @supports (position-area: block-end) {
     .children-popover {
@@ -306,7 +278,6 @@
       position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     }
   }
-  @starting-style { .children-popover:popover-open { opacity: 0; } }
   .pop-item {
     width: 100%;
     min-height: 36px;

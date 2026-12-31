@@ -61,7 +61,6 @@
     outline: none;
     resize: none;
   }
-  textarea::placeholder { color: var(--muted); }
   .actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
   .cancel { padding: 0 9px; border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--muted); }
   .cancel:hover { color: var(--text); background: var(--hover); }

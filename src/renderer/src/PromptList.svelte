@@ -68,8 +68,8 @@
       <label for="prompt-name">Name</label>
       {#if promptName(editing.name)}<code class="truncate">/{promptName(editing.name)}</code>{/if}
     </div>
-    <input id="prompt-name" bind:this={nameInput} bind:value={editing.name} maxlength="60" placeholder="review-file" spellcheck="false" />
-    <label>Message<textarea bind:value={editing.text} maxlength="100000" rows="5" placeholder={'Review {{file}} for bugs and missing tests.'}></textarea></label>
+    <input id="prompt-name" class="ui-field" bind:this={nameInput} bind:value={editing.name} maxlength="60" placeholder="review-file" spellcheck="false" />
+    <label>Message<textarea class="ui-field" bind:value={editing.text} maxlength="100000" rows="5" placeholder={'Review {{file}} for bugs and missing tests.'}></textarea></label>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <button type="button" class="ui-button" onclick={closeEditor}>Cancel</button>
@@ -90,19 +90,7 @@
   .name { display: flex; justify-content: space-between; gap: var(--space-3); margin-bottom: 6px; }
   label { display: grid; gap: 6px; font-weight: 540; }
   input { margin-bottom: var(--space-4); }
-  input, textarea {
-    width: 100%;
-    padding: 8px 11px;
-    font-size: var(--text-body);
-    font-weight: 400;
-    line-height: 1.5;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    border-radius: var(--radius-md);
-    resize: vertical;
-  }
-  input::placeholder, textarea::placeholder { color: var(--muted); }
+  input, textarea { padding: 8px 11px; font-size: var(--text-body); font-weight: 400; line-height: 1.5; resize: vertical; }
   .error { margin-top: var(--space-2); color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
   .actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-4); }
 </style>

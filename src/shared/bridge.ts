@@ -154,6 +154,8 @@ export interface HandoffCheckpointSummary {
   undoneFiles?: string[]
 }
 
+export type TranscriptTurn = { role: 'user' | 'assistant'; agent?: AgentId; text: string }
+
 export interface HandoffCapsule {
   sourceThreadId: string
   sourceTitle: string
@@ -168,7 +170,7 @@ export interface HandoffCapsule {
   canNativeFork: boolean
   canNativeForkByAgent?: Partial<Record<AgentId, boolean>>
   recentReplies?: HandoffReply[]
-  recentTurns?: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+  recentTurns?: TranscriptTurn[]
   checkpoint?: HandoffCheckpointSummary
   fromMessageId?: string
   fromMessageLabel?: string
@@ -179,7 +181,6 @@ export interface HandoffPrepareRequest {
   threadId: string
   project: string
   sourceSessionIds: string[]
-  activeSessionId?: string
   sourceTitle: string
   sourceAgents: AgentId[]
   targetAgent?: AgentId
@@ -210,7 +211,7 @@ export interface HandoffDistillRequest {
   sourceTitle: string
   goal?: string
   capsule: HandoffCapsule
-  transcript: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+  transcript: TranscriptTurn[]
 }
 
 export interface HandoffDistillResult {
@@ -223,7 +224,6 @@ export interface HandoffDistillResult {
 }
 
 export interface HandoffReturnPayload {
-  childThreadId: string
   childTitle: string
   childAgents: AgentId[]
   summary: string
@@ -244,7 +244,7 @@ export interface PromptContextPayload {
   touchedFiles?: string[]
   undoneFiles?: string[]
   recentReplies?: { agent: AgentId; text: string }[]
-  transcript?: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+  transcript?: TranscriptTurn[]
   attachedThreads?: { title: string; agents: AgentId[]; summary: string; touchedFiles: string[] }[]
   handoffReturn?: HandoffReturnPayload
   readOnly?: boolean
@@ -328,7 +328,6 @@ export interface ForkSessionResult {
 export interface ReviewAuditRequest {
   id?: string
   sessionId: string
-  requestId: string
   reviewerAgent: AgentId
   project: string
   tool: Tool
@@ -693,12 +692,6 @@ export interface SubagentSpawnRequest {
   choices?: Partial<Record<Setting, string>>
 }
 
-export interface SubagentMessageRequest {
-  id: string
-  text: string
-  attachments?: Attachment[]
-}
-
 export type SubagentUpdate =
   | { type: 'created'; run: SubagentRun }
   | { type: 'patch'; id: string; parentThreadId: string; patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>> }
@@ -861,18 +854,15 @@ export interface Nimbus {
   closeSession(id: string): Promise<void>
   prepareHandoff(request: HandoffPrepareRequest): Promise<HandoffCapsule>
   distillHandoff(request: HandoffDistillRequest): Promise<HandoffDistillResult>
-  cancelDistill(id: string): Promise<void>
+  cancelAsk(id: string): Promise<void>
   onHandoffSuggestion(callback: (suggestion: HandoffSuggestion) => void): () => void
   forkSession(request: ForkSessionRequest): Promise<ForkSessionResult>
   rewindSession(request: RewindRequest): Promise<ForkSessionResult>
   renameSession(id: string, title: string): Promise<void>
   auditReview(request: ReviewAuditRequest): Promise<ReviewAuditResult>
-  cancelAudit(id: string): Promise<void>
   spawnSubagent(request: SubagentSpawnRequest): Promise<SubagentRun>
-  messageSubagent(request: SubagentMessageRequest): Promise<PromptOutcome | void>
+  messageSubagent(request: Steer): Promise<PromptOutcome | void>
   cancelSubagent(id: string): Promise<void>
-  closeSubagent(id: string): Promise<void>
-  listSubagents(parentThreadId: string): Promise<SubagentRun[]>
   promoteSubagent(id: string, newThreadId: string): Promise<{ settings?: Settings }>
   onSubagentUpdate(callback: (update: SubagentUpdate) => void): () => void
   copyText(text: string): Promise<void>
@@ -889,7 +879,6 @@ export interface Nimbus {
   // Returns an ID that toggleTurn undoes it with.
   rejectChange(request: RejectRequest): Promise<string>
   reviewChanges(request: ChangeReviewRequest): Promise<ChangeReview>
-  cancelReview(id: string): Promise<void>
   gitStatus(project: string): Promise<GitStatus>
   // Asks the remote what's new. Changes nothing in the project's files.
   fetchRemote(project: string): Promise<void>
@@ -901,7 +890,6 @@ export interface Nimbus {
   pull(project: string): Promise<void>
   createBranch(project: string, name: string): Promise<void>
   writeDraft(request: DraftRequest): Promise<Wording>
-  cancelDraft(id: string): Promise<void>
   pullStatus(project: string): Promise<PullStatus>
   pullDefaults(project: string): Promise<PullDefaults>
   // Pushes the branch first.

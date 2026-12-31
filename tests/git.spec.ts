@@ -1,37 +1,25 @@
 import { expect, test, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { GitStatus, PullStatus } from '../src/shared/bridge'
 import * as github from '../src/main/github'
 import * as repository from '../src/main/repository'
 import { Trackers } from '../src/main/trackers'
+import { ghCheck as check, ghRollup as rollup, ghThread, initGitRepo, installFakeCli, readJsonLines } from './fixtures'
 
 type Ready = GitStatus & { state: 'ready' }
 
 function setup(info: TestInfo) {
   const [project, remote] = ['atlas', 'remote.git'].map(name => info.outputPath(name))
-  mkdirSync(project, { recursive: true })
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-  const identify = (cwd: string) => {
-    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['core.autocrlf', 'false']]) git(cwd, 'config', key, value)
-  }
-  git(info.outputPath(), 'init', '-q', '--bare', '-b', 'main', remote)
-  git(project, 'init', '-q', '-b', 'main')
-  identify(project)
-  const write = (path: string, text: string) => writeFileSync(join(project, path), text)
-  write('a.txt', 'one\ntwo\nthree\n')
-  write('b.txt', 'b\n')
-  git(project, 'add', '.')
-  git(project, 'commit', '-qm', 'Start')
-  // With forward slashes, a path looks the most like an address.
-  git(project, 'remote', 'add', 'origin', remote.replaceAll('\\', '/'))
-  git(project, 'push', '-qu', 'origin', 'main')
-  git(project, 'remote', 'set-head', 'origin', 'main')
+  const { git, run, identify, write } = initGitRepo(project, {
+    branch: 'main',
+    bareRemote: remote,
+    files: { 'a.txt': 'one\ntwo\nthree\n', 'b.txt': 'b\n' },
+    commit: 'Start',
+    trim: true
+  })
   return {
-    project, remote, write, identify,
-    git: (...args: string[]) => git(project, ...args),
-    in: git,
+    project, remote, write, identify, git, in: run,
     read: (path: string) => readFileSync(join(project, path), 'utf8'),
     status: async () => await repository.readStatus(project) as Ready
   }
@@ -40,17 +28,14 @@ function setup(info: TestInfo) {
 // The GitHub CLI, played by a script.
 function setupGitHub(info: TestInfo, state: object) {
   const bin = info.outputPath('bin')
-  mkdirSync(bin, { recursive: true })
-  const executable = join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
+  installFakeCli(bin, 'gh')
   const file = info.outputPath('gh.json')
   writeFileSync(file, JSON.stringify(state))
   const before = { ...process.env }
   Object.assign(process.env, { PATH: bin + delimiter + process.env.PATH, GH_STATE: file, NODE_OPTIONS: '--require ' + JSON.stringify(resolve('tests/fake-gh.cjs').replaceAll('\\', '/')) })
   return {
     change: (change: object) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...change })),
-    calls: () => existsSync(file + '.log') ? readFileSync(file + '.log', 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    calls: () => readJsonLines(file + '.log'),
     end() {
       for (const key of ['PATH', 'GH_STATE', 'NODE_OPTIONS']) {
         if (before[key] === undefined) delete process.env[key]
@@ -151,16 +136,7 @@ test('a branch name comes from the issue, and drafts see only what will be commi
   expect(all.diff).toContain('+brand new')
 })
 
-const check = (name: string, conclusion: string | null, job: number, startedAt = '2026-01-01T00:00:00Z') => ({
-  __typename: 'CheckRun', id: name + job, name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, startedAt, title: null,
-  detailsUrl: `https://github.com/acme/atlas/actions/runs/5/job/${job}`, checkSuite: { workflowRun: { workflow: { name: 'CI' } } }
-})
-const rollup = (...items: object[]) => ({ state: 'FAILURE', contexts: { totalCount: items.length, nodes: items } })
-const said = (id: string, body: string, login = 'maya') => ({ id, body, createdAt: '2026-01-02T00:00:00Z', isMinimized: false, author: { login } })
-const thread = {
-  id: 'T1', isResolved: false, isOutdated: false, path: 'a.txt', line: 2, originalLine: 2,
-  comments: { nodes: [{ ...said('C1', 'Use a constant. <!-- bot -->'), url: 'https://github.com/acme/atlas/pull/7#r1', diffHunk: '@@ -1 +1 @@\n-one\n+ONE' }] }
-}
+const thread = ghThread('a.txt', 2, 'Use a constant. <!-- bot -->', '@@ -1 +1 @@\n-one\n+ONE')
 
 test('a pull request goes from checks and reviews to merged and cleaned up', async ({}, info) => {
   const { project, git, write, remote, in: gitIn } = setup(info)

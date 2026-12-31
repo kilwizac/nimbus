@@ -109,11 +109,18 @@ export interface Launch {
   source: 'installed' | 'bundled'
 }
 
+function findInDirs(dirs: string[], name: string, checkShim = false) {
+  for (const dir of dirs) {
+    const path = join(dir, windows ? name + '.exe' : name)
+    const file = isExecutable(path) ? path : checkShim ? packagedCli(dir, name) : undefined
+    if (file) return file
+  }
+}
+
 // Never let a selected folder supply an executable.
 export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env) {
   const path = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? ''
-  return path.split(delimiter).filter(absolute)
-    .map(dir => join(dir, windows ? name + '.exe' : name)).find(isExecutable)
+  return findInDirs(path.split(delimiter).filter(absolute), name)
 }
 
 function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | LauncherIssue {
@@ -121,13 +128,7 @@ function resolveLaunch(agent: LauncherId, env: NodeJS.ProcessEnv): Launch | Laun
   // Resolve before changing cwd. Never let a selected folder supply an executable.
   const dirs = (childEnv.PATH ?? '').split(delimiter).filter(absolute)
   childEnv.PATH = dirs.join(delimiter)
-  const find = (name: string) => {
-    for (const dir of dirs) {
-      const path = join(dir, windows ? name + '.exe' : name)
-      const file = isExecutable(path) ? path : packagedCli(dir, name)
-      if (file) return file
-    }
-  }
+  const find = (name: string) => findInDirs(dirs, name, true)
 
   if (agent === 'antigravity') {
     const file = find('agy')
@@ -163,16 +164,11 @@ export async function getAgentSetup(
   check?: { cwd: string; signal: AbortSignal; onUpdate?: (setup: AgentSetup) => void },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentSetup> {
-  const resolved = {
-    codex: resolveLaunch('codex', env),
-    claude: resolveLaunch('claude', env),
-    antigravity: resolveLaunch('antigravity', env)
-  }
-  const launchers: Record<AgentId, LauncherInfo> = {
-    codex: typeof resolved.codex === 'string' ? { source: null, reason: resolved.codex } : { source: resolved.codex.source },
-    claude: typeof resolved.claude === 'string' ? { source: null, reason: resolved.claude } : { source: resolved.claude.source },
-    antigravity: typeof resolved.antigravity === 'string' ? { source: null, reason: resolved.antigravity } : { source: resolved.antigravity.source }
-  }
+  const resolved = Object.fromEntries(agentIds.map(id => [id, resolveLaunch(id, env)])) as Record<AgentId, Launch | LauncherIssue>
+  const launchers = Object.fromEntries(agentIds.map(id => {
+    const entry = resolved[id]
+    return [id, typeof entry === 'string' ? { source: null, reason: entry } : { source: entry.source }]
+  })) as Record<AgentId, LauncherInfo>
   const claudeTerminal = !!getLaunch('claude-terminal', env)
   if (!check) return { launchers, claudeTerminal }
   await Promise.all(agentIds.map(async agent => {

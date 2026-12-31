@@ -1,11 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import { ArrowUpRight, Check, Copy, CornerUpLeft, FileCode, GitBranch, LoaderCircle, Terminal, X } from '@lucide/svelte'
-  import type { AgentId, SubagentStatus } from '../../shared/bridge'
+  import type { AgentId, SubagentStatus, Usage } from '../../shared/bridge'
   import {
     activeSubagents, agents, collectTouchedFiles, contextModes, isSubagentActive,
     threadParticipants, threadState, threadStatusLabel, type Thread
   } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
+  import { createCopyState } from './ui.svelte'
 
   let {
     thread,
@@ -20,17 +22,17 @@
   }: {
     thread: Thread
     onswitch: (agent: AgentId) => void
-    onopen?: (open: boolean) => void
+    onopen: (open: boolean) => void
     parent?: Thread
     children?: Thread[]
-    onselectthread?: (threadId: string) => void
+    onselectthread: (threadId: string) => void
     onreturn?: () => void
-    onstopsubagent?: (id: string) => void
-    onopensubagentthread?: (id: string) => void
+    onstopsubagent: (id: string) => void
+    onopensubagentthread: (id: string) => void
   } = $props()
 
   let panel = $state<HTMLDivElement>()
-  let feedback = $state.raw<{ path: string; result?: 'Copied' | 'Copy failed' }>()
+  const copy = createCopyState<string>(2400)
   let participants = $derived(threadParticipants(thread))
   let subagents = $derived(thread.subagents ?? [])
   let activeSubCount = $derived(activeSubagents(thread).length)
@@ -49,7 +51,6 @@
   }))
 
   let touchedFiles = $derived(collectTouchedFiles(thread))
-
   let plans = $derived(thread.messages.filter(m => m.type === 'plan' && m.plan))
 
   let negativeSpace = $derived.by(() => {
@@ -84,59 +85,48 @@
     return items
   })
 
-  function subagentStatusLabel(status: SubagentStatus): string {
-    switch (status) {
-      case 'starting': return 'Starting'
-      case 'running': return 'Running'
-      case 'waiting': return 'Needs input'
-      case 'completed': return 'Completed'
-      case 'failed': return 'Failed'
-      case 'cancelled': return 'Stopped'
-    }
+  const subagentStatusLabels: Record<SubagentStatus, string> = {
+    starting: 'Starting',
+    running: 'Running',
+    waiting: 'Needs input',
+    completed: 'Completed',
+    failed: 'Failed',
+    cancelled: 'Stopped'
   }
 
   function toggled(event: ToggleEvent) {
-    feedback = undefined
-    onopen?.(event.newState === 'open')
+    copy.reset()
+    onopen(event.newState === 'open')
   }
 
-  async function copyPath(path: string) {
-    const request = { path }
-    feedback = request
-    try {
-      await window.nimbus.copyText(path)
-      if (feedback === request) feedback = { path, result: 'Copied' }
-    } catch {
-      if (feedback === request) feedback = { path, result: 'Copy failed' }
-    }
-  }
-
-  $effect(() => {
-    if (!feedback?.result) return
-    const timer = setTimeout(() => feedback = undefined, 2400)
-    return () => clearTimeout(timer)
-  })
-
-  function switchTo(agent: AgentId) {
+  function run(action: () => void) {
     panel?.hidePopover()
-    onswitch(agent)
-  }
-
-  function selectThread(threadId: string) {
-    panel?.hidePopover()
-    onselectthread?.(threadId)
-  }
-
-  function returnToParent() {
-    panel?.hidePopover()
-    onreturn?.()
-  }
-
-  function openSubagentThread(id: string) {
-    panel?.hidePopover()
-    onopensubagentthread?.(id)
+    action()
   }
 </script>
+
+{#snippet usageMeta(usage?: Usage)}
+  {#if usage?.cost}
+    <span> · {usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 4 })} {usage.cost.currency}</span>
+  {/if}
+  {#if usage && usage.size > 0}
+    <span> · {Math.round((usage.used / usage.size) * 100)}% context</span>
+  {/if}
+{/snippet}
+
+{#snippet threadLink(item: Thread, badges: Snippet, detail: Snippet)}
+  <button type="button" class="thread-link" onclick={() => run(() => onselectthread(item.id))}>
+    <span class={['ui-dot', threadState(item)]} aria-hidden="true"></span>
+    {#if item.terminal}<Terminal size={15} />{:else}<AgentIcon agent={item.agent} size={15} />{/if}
+    <span class="meta">
+      <span class="line">
+        <strong class="truncate">{item.title}</strong>
+        {@render badges()}
+      </span>
+      {@render detail()}
+    </span>
+  </button>
+{/snippet}
 
 <div id="blackboard" class="ui-popover blackboard" popover="auto" role="dialog" aria-label="Thread overview"
   bind:this={panel} onbeforetoggle={toggled}>
@@ -162,12 +152,7 @@
                 {#if row.busy}<LoaderCircle size={13} class="spin" />{/if}
                 {row.status}
               </span>
-              {#if row.usage?.cost}
-                <span> · {row.usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 4 })} {row.usage.cost.currency}</span>
-              {/if}
-              {#if row.usage && row.usage.size > 0}
-                <span> · {Math.round((row.usage.used / row.usage.size) * 100)}% context</span>
-              {/if}
+              {@render usageMeta(row.usage)}
             </small>
           </div>
           {#if row.isCurrent}
@@ -175,7 +160,7 @@
           {:else}
             <button type="button" class="ui-button" disabled={thread.busy}
               title={thread.busy ? 'Wait for the current turn to finish' : `Switch to ${agents[row.agent].name}`}
-              onclick={() => switchTo(row.agent)}>Switch</button>
+              onclick={() => run(() => onswitch(row.agent))}>Switch</button>
           {/if}
         </div>
       {/each}
@@ -204,7 +189,7 @@
                   problem: sub.status === 'failed'
                 }]}>
                   {#if sub.status === 'starting' || sub.status === 'running'}<LoaderCircle size={12} class="spin" />{/if}
-                  {subagentStatusLabel(sub.status)}
+                  {subagentStatusLabels[sub.status]}
                 </span>
                 <span> · {agents[sub.agent].name}</span>
                 {#if sub.worktree}
@@ -212,26 +197,21 @@
                     · <GitBranch size={11} /><code>{sub.worktree.branch}</code>
                   </span>
                 {/if}
-                {#if sub.usage?.cost}
-                  <span> · {sub.usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 4 })} {sub.usage.cost.currency}</span>
-                {/if}
-                {#if sub.usage && sub.usage.size > 0}
-                  <span> · {Math.round((sub.usage.used / sub.usage.size) * 100)}% context</span>
-                {/if}
+                {@render usageMeta(sub.usage)}
               </small>
             </div>
             <div class="row-actions">
-              {#if active && sub.canCancel !== false && onstopsubagent}
-                <button type="button" class="ui-button" onclick={() => onstopsubagent(sub.id)}>Stop</button>
+              {#if active && sub.canCancel !== false}
+                <button type="button" class="ui-button compact" onclick={() => onstopsubagent(sub.id)}>Stop</button>
               {/if}
-              {#if sub.promotedThreadId && onselectthread}
-                <button type="button" class="ui-button" onclick={() => selectThread(sub.promotedThreadId!)}>
+              {#if sub.promotedThreadId}
+                <button type="button" class="ui-button compact" onclick={() => run(() => onselectthread(sub.promotedThreadId!))}>
                   Open thread<ArrowUpRight size={13} />
                 </button>
-              {:else if sub.origin !== 'native' && onopensubagentthread}
-                <button type="button" class="ui-button" disabled={active}
+              {:else if sub.origin !== 'native'}
+                <button type="button" class="ui-button compact" disabled={active}
                   title={active ? 'Wait for this subagent to finish' : 'Open as its own thread'}
-                  onclick={() => openSubagentThread(sub.id)}>
+                  onclick={() => run(() => onopensubagentthread(sub.id))}>
                   Open as thread
                 </button>
               {/if}
@@ -247,31 +227,23 @@
       <h3>Related threads</h3>
       <div class="stack">
         {#if parent}
-          {const parentState = $derived(threadState(parent))}
           {const parentStatus = $derived(threadStatusLabel(parent))}
           <div class="related-item">
-            <button type="button" class="thread-link" disabled={!onselectthread}
-              onclick={() => selectThread(parent.id)}>
-              <span class={['state-dot', parentState]} aria-hidden="true"></span>
-              {#if parent.terminal}<Terminal size={15} />{:else}<AgentIcon agent={parent.agent} size={15} />{/if}
-              <span class="meta">
-                <span class="line">
-                  <strong class="truncate">{parent.title}</strong>
-                  <span class="ui-badge">Parent</span>
-                  {#if parent.archived}<span class="ui-badge">Archived</span>{/if}
-                </span>
-                {#if parentStatus}
-                  <small>{parentStatus}</small>
-                {/if}
-              </span>
-            </button>
+            {#snippet parentBadges()}
+              <span class="ui-badge">Parent</span>
+              {#if parent.archived}<span class="ui-badge">Archived</span>{/if}
+            {/snippet}
+            {#snippet parentDetail()}
+              {#if parentStatus}<small>{parentStatus}</small>{/if}
+            {/snippet}
+            {@render threadLink(parent, parentBadges, parentDetail)}
             {#if onreturn}
               <div class="return-row">
                 {#if thread.handoff?.returnedAt}
                   <span class="ui-badge" data-tone="success"><Check size={13} />Returned</span>
-                  <button type="button" class="ui-button" onclick={returnToParent}>Return again…</button>
+                  <button type="button" class="ui-button" onclick={() => run(onreturn)}>Return again…</button>
                 {:else}
-                  <button type="button" class="ui-button return-action" onclick={returnToParent}>
+                  <button type="button" class="ui-button return-action" onclick={() => run(onreturn)}>
                     <CornerUpLeft size={14} />Return to parent…
                   </button>
                 {/if}
@@ -288,25 +260,19 @@
         {#if children.length}
           <ul class="related-list">
             {#each children as child (child.id)}
-              {const childState = $derived(threadState(child))}
               {const childStatus = $derived(threadStatusLabel(child))}
               <li>
-                <button type="button" class="thread-link" disabled={!onselectthread}
-                  onclick={() => selectThread(child.id)}>
-                  <span class={['state-dot', childState]} aria-hidden="true"></span>
-                  {#if child.terminal}<Terminal size={15} />{:else}<AgentIcon agent={child.agent} size={15} />{/if}
-                  <span class="meta">
-                    <span class="line">
-                      <strong class="truncate">{child.title}</strong>
-                      {#if child.handoff?.returnedAt}<span class="ui-badge" data-tone="success">Returned</span>{/if}
-                    </span>
-                    <small class="stats">
-                      <span>{child.terminal ? 'Claude Code terminal' : agents[child.agent].name}</span>
-                      {#if childStatus}<span> · {childStatus}</span>{/if}
-                      {#if child.worktree}<span> · {child.worktree.branch}</span>{/if}
-                    </small>
-                  </span>
-                </button>
+                {#snippet childBadges()}
+                  {#if child.handoff?.returnedAt}<span class="ui-badge" data-tone="success">Returned</span>{/if}
+                {/snippet}
+                {#snippet childDetail()}
+                  <small class="stats">
+                    <span>{child.terminal ? 'Claude Code terminal' : agents[child.agent].name}</span>
+                    {#if childStatus}<span> · {childStatus}</span>{/if}
+                    {#if child.worktree}<span> · {child.worktree.branch}</span>{/if}
+                  </small>
+                {/snippet}
+                {@render threadLink(child, childBadges, childDetail)}
               </li>
             {/each}
           </ul>
@@ -321,13 +287,15 @@
       <ul class="files">
         {#each touchedFiles as file (file)}
           <li>
-            <button type="button" aria-label="Copy path: {file}" title="Copy path" onclick={() => copyPath(file)}>
+            <button type="button" aria-label="Copy path: {file}" title="Copy path" onclick={() => copy.copy(file, file)}>
               <FileCode size={15} />
               <code>{#each file.split(/(?<=[/\\])/) as part, i (i)}{part}<wbr />{/each}</code>
               <Copy size={15} />
             </button>
-            <span role="status" class={{ failed: feedback?.result === 'Copy failed' }}>
-              {#if feedback?.path === file && feedback.result}{feedback.result}{/if}
+            <span role="status" class={{ failed: copy.status === 'failed' }}>
+              {#if copy.key === file && (copy.status === 'ok' || copy.status === 'failed')}
+                {copy.status === 'ok' ? 'Copied' : 'Copy failed'}
+              {/if}
             </span>
           </li>
         {/each}
@@ -385,9 +353,7 @@
     font-size: var(--text-sm);
     line-height: 1.45;
     overflow-wrap: anywhere;
-    transition: opacity var(--fast);
   }
-  @starting-style { .blackboard:popover-open { opacity: 0; } }
   @media (max-height: 720px) {
     .blackboard { inset: 96px 18px auto auto; max-height: calc(100dvh - 112px); }
   }
@@ -427,7 +393,6 @@
   .status.problem { color: var(--danger); }
   .active-tag { font-weight: 550; padding-inline: var(--space-2); }
   .row-actions { flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
-  .row-actions .ui-button { min-height: 28px; padding: 2px 8px; }
   .related-item { display: grid; gap: var(--space-1); }
   .related-list { gap: var(--space-1); }
   .thread-link {
@@ -438,22 +403,10 @@
     text-align: left;
     color: var(--text);
   }
-  .thread-link:hover:enabled, .thread-link:focus-visible { background: var(--hover); }
-  .thread-link:disabled { cursor: default; }
+  .thread-link:hover, .thread-link:focus-visible { background: var(--hover); }
   .related-deleted { padding: 4px var(--space-2); color: var(--muted); }
   .return-row { padding: 0 var(--space-2); justify-content: flex-end; }
   .return-action { color: var(--accent); }
-  .state-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--edge-strong);
-  }
-  .state-dot.working { background: var(--accent); }
-  .state-dot.waiting { background: var(--warning); }
-  .state-dot.ready { background: var(--success); }
-  .state-dot.problem { background: var(--danger); }
   ul, .plans { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
   .files, .files li { gap: 0; }
   .files button {

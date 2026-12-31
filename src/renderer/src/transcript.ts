@@ -9,10 +9,6 @@ function normalizeSlashes(value: string) {
   return value.replaceAll('\\', '/').replace(/\/+$/, '')
 }
 
-function isAbsolutePath(value: string) {
-  return value.startsWith('/') || /^[a-zA-Z]:/.test(value)
-}
-
 function safeTranscriptPath(file: string, roots: (string | undefined)[]): string | undefined {
   const normalized = normalizeSlashes(file.trim())
   if (!normalized) return
@@ -20,19 +16,21 @@ function safeTranscriptPath(file: string, roots: (string | undefined)[]): string
     .map(root => root ? normalizeSlashes(root.trim()) : '')
     .filter(Boolean)
     .sort((a, b) => b.length - a.length)
+  let rel: string | undefined
   for (const root of normalizedRoots) {
     const winRoot = /^[a-zA-Z]:/.test(root)
     const fileMatch = winRoot ? normalized.toLowerCase() : normalized
     const rootMatch = winRoot ? root.toLowerCase() : root
     if (fileMatch === rootMatch) return
     if (fileMatch.startsWith(rootMatch + '/')) {
-      const rel = normalized.slice(root.length + 1)
-      if (!rel || rel === '..' || rel.startsWith('../') || rel.includes('/../')) return
-      return rel
+      rel = normalized.slice(root.length + 1)
+      break
     }
   }
-  if (isAbsolutePath(normalized)) return
-  const rel = normalized.replace(/^(?:\.\/)+/, '')
+  if (rel === undefined) {
+    if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return
+    rel = normalized.replace(/^(?:\.\/)+/, '')
+  }
   if (!rel || rel === '..' || rel.startsWith('../') || rel.includes('/../')) return
   return rel
 }
@@ -99,17 +97,18 @@ export function transcript(thread: Thread, now = new Date()) {
   let speaker = ''
   let listing = false
   const renderedSubagents = new Set<string>()
+  function emitSubagent(sub: SubagentView) {
+    if (renderedSubagents.has(sub.id)) return
+    renderedSubagents.add(sub.id)
+    lines.push(...renderSubagent(sub, thread))
+    speaker = ''
+    listing = false
+  }
   for (const message of thread.messages) {
     if (message.type === 'subagent') {
       const sub = message.subagentId ? findSubagent(thread, message.subagentId) : undefined
-      if (sub) {
-        if (!renderedSubagents.has(sub.id)) {
-          renderedSubagents.add(sub.id)
-          lines.push(...renderSubagent(sub, thread))
-          speaker = ''
-          listing = false
-        }
-      } else if (message.text.trim()) {
+      if (sub) emitSubagent(sub)
+      else if (message.text.trim()) {
         lines.push('', `### Subagent: ${message.text.replace(/\s+/g, ' ').trim()}`)
         speaker = ''
         listing = false
@@ -119,12 +118,7 @@ export function transcript(thread: Thread, now = new Date()) {
     if (message.type === 'tool' && message.subagentId) {
       const sub = findSubagent(thread, message.subagentId)
       if (sub) {
-        if (!renderedSubagents.has(sub.id)) {
-          renderedSubagents.add(sub.id)
-          lines.push(...renderSubagent(sub, thread))
-          speaker = ''
-          listing = false
-        }
+        emitSubagent(sub)
         continue
       }
     }
@@ -153,11 +147,6 @@ export function transcript(thread: Thread, now = new Date()) {
       lines.push(...message.text.trim().split('\n').map(line => '> ' + line))
     } else lines.push([message.text.trim(), attached && `_Attached: ${attached}_`].filter(Boolean).join('\n\n'))
   }
-  for (const sub of thread.subagents ?? []) {
-    if (!renderedSubagents.has(sub.id)) {
-      renderedSubagents.add(sub.id)
-      lines.push(...renderSubagent(sub, thread))
-    }
-  }
+  for (const sub of thread.subagents ?? []) emitSubagent(sub)
   return lines.join('\n') + '\n'
 }

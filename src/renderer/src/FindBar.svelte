@@ -122,7 +122,6 @@
   }
   .find > :global(svg) { color: var(--muted); }
   input { flex: 1; min-width: 0; padding: var(--space-1) 6px; background: none; border: 0; user-select: text; }
-  input::placeholder { color: var(--muted); }
   input:focus-visible { outline: none; }
   .find:has(input:focus) { border-color: var(--edge-strong); }
   button.case[aria-pressed=true] { color: var(--text); background: var(--pressed); }

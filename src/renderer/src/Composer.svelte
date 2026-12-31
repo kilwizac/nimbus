@@ -26,11 +26,11 @@
     type Configuration,
     type ContextMode,
     type Project,
-    type Setting,
-    type Settings
+    type Setting
   } from '../../shared/bridge'
-  import { agents, contextModes, errorText, hasContent, type AttachedThreadRef, type Thread } from './workspace'
+  import { agents, contextModes, errorText, hasContent, type Draft, type Thread } from './workspace'
   import { isImage, isLongPaste, pageText, pastedText, readImage, splitReferences } from './attachments'
+  import { preferences } from './preferences.svelte'
   import { nextBlank, saved } from './prompts.svelte'
   import type { Notice } from './usage.svelte'
   import AgentIcon from './AgentIcon.svelte'
@@ -48,23 +48,18 @@
   type Token = { sign: '/' | '@'; query: string; start: number }
 
   let {
-    id, thread, project, launchers, agent, notice, settings, commands = [], configuring, preloading = false, configure, onagent, value = $bindable(), attachments = $bindable(),
+    session, thread, project, launchers, notice, configure, onagent, value = $bindable(), attachments = $bindable(),
     history = [], listOutputs, onprompts, onsteer, onedit, onremove, onresume,
-    modifiedEnter, onproject, onsend, oncancel, onnew, onsetup, onterminal,
+    onproject, onsend, oncancel, onnew, onsetup, onterminal,
     contextMode, oncontextmode,
-    attachedThreads = [], onattach, ondetach, attachableThreads = [], comments = 0, oncomments, onclearcomments,
-    onhandoff, onsubagent, oncontinuewith, otherAvailableAgents = [], onissue, modifier, shortcuts
+    onattach, ondetach, attachableThreads = [], oncomments, onclearcomments,
+    onhandoff, onsubagent, oncontinuewith, onissue, modifier, shortcuts
   }: {
-    id: string
+    session: Draft
     thread?: Thread
     project?: Project
     launchers: AgentSetup['launchers']
-    agent: AgentId
     notice?: Notice
-    settings?: Settings
-    commands?: Command[]
-    configuring: boolean
-    preloading?: boolean
     configure: (change?: Configuration['change']) => Promise<void>
     onagent: (agent: AgentId) => void
     value: string
@@ -76,7 +71,6 @@
     onedit: (id: string) => void
     onremove: (id: string) => void
     onresume: () => void
-    modifiedEnter: boolean
     onproject: (path?: string) => void
     onsend: (steer?: boolean) => void
     oncancel: () => void
@@ -85,22 +79,28 @@
     onterminal?: () => void
     contextMode?: ContextMode
     oncontextmode?: (mode: ContextMode) => void
-    attachedThreads?: AttachedThreadRef[]
     onattach?: (threadId: string) => void
     ondetach?: (threadId: string) => void
     attachableThreads?: { id: string; title: string; agents: AgentId[]; project: string }[]
-    // Comments on lines of the diff, which go with the next message.
-    comments?: number
     oncomments?: () => void
     onclearcomments?: () => void
     onhandoff?: () => void
     onsubagent?: () => void
     oncontinuewith?: (agent: AgentId) => void
-    otherAvailableAgents?: AgentId[]
     onissue?: () => void
     modifier: string
     shortcuts?: Snippet
   } = $props()
+
+  let id = $derived(session.id)
+  let agent = $derived(session.agent)
+  let settings = $derived(session.settings)
+  let commands = $derived(session.commands ?? [])
+  let configuring = $derived(!!session.configuring)
+  let preloading = $derived(!!session.preloading)
+  let attachedThreads = $derived(thread?.attachedThreads ?? [])
+  let comments = $derived(thread?.comments?.length ?? 0)
+  let otherAvailable = $derived(thread ? agentIds.filter(a => a !== agent && chatAvailable(launchers[a])) : [])
 
   let input = $state<HTMLTextAreaElement>()
   let marks = $state<HTMLDivElement>()
@@ -113,7 +113,7 @@
   let link = $state('')
   // What's still being read, and the session it's for. More than one can be under way.
   let reading = $state.raw<{ session: string; status: string }[]>([])
-  let attaching = $derived(reading.filter(({ session }) => session === id))
+  let attaching = $derived(reading.filter(({ session: s }) => s === id))
   let dragging = $state(false)
   let recalled: { index: number; draft: string } | undefined
   // Tab moves between blanks only after a saved prompt adds some.
@@ -127,7 +127,7 @@
   })))
   let choices = $derived(picker && settings?.[picker])
   let mode = $derived(selected('mode') ?? (settings ? 'Mode unknown' : 'Permissions'))
-  let sendKey = $derived(modifiedEnter ? `${modifier}+Enter` : 'Enter')
+  let sendKey = $derived(preferences.modifiedEnter ? `${modifier}+Enter` : 'Enter')
   let builtInCommands = $derived.by((): SlashItem[] => {
     const items: SlashItem[] = []
     if (thread && onhandoff) {
@@ -181,6 +181,14 @@
     pick = undefined
   }
 
+  function resetTransient() {
+    picker = undefined
+    closeLists()
+    error = undefined
+    recalled = undefined
+    filling = false
+  }
+
   $effect(() => {
     const search = fileSearch
     if (!search) return
@@ -198,11 +206,7 @@
   // Clear what belonged to the last session. Async work below checks the ID too.
   $effect.pre(() => {
     void id
-    picker = undefined
-    closeLists()
-    error = undefined
-    recalled = undefined
-    filling = false
+    resetTransient()
   })
 
   export function focus() {
@@ -220,6 +224,18 @@
     return option?.options.find(item => item.value === option.current)?.name ?? option?.current
   }
 
+  async function runConfigure(work: () => Promise<void>, after: (sessionId: string) => Promise<void> | void, onError = () => { picker = undefined }) {
+    const sessionId = id
+    try {
+      await work()
+      if (id === sessionId) await after(sessionId)
+    } catch (e) {
+      if (id !== sessionId) return
+      onError()
+      error = { message: errorText(e), setup: true }
+    }
+  }
+
   async function toggle(key: Setting) {
     error = undefined
     closeLists()
@@ -229,35 +245,24 @@
     }
     if (!project) return onproject()
     picker = key
-    const session = id
-    try {
-      if (!settings) await configure()
-      await tick()
-      if (id === session && picker === key) {
-        const selected = box?.querySelector<HTMLButtonElement>('.options [aria-pressed="true"]')
-        const option = selected ?? box?.querySelector<HTMLButtonElement>('.options button')
-        option?.focus({ preventScroll: true })
-        option?.scrollIntoView({ block: 'nearest' })
+    await runConfigure(
+      () => settings ? Promise.resolve() : configure(),
+      async sessionId => {
+        await tick()
+        if (id === sessionId && picker === key) {
+          const selected = box?.querySelector<HTMLButtonElement>('.options [aria-pressed="true"]')
+          const option = selected ?? box?.querySelector<HTMLButtonElement>('.options button')
+          option?.focus({ preventScroll: true })
+          option?.scrollIntoView({ block: 'nearest' })
+        }
       }
-    } catch (e) {
-      if (id !== session) return
-      picker = undefined
-      error = { message: errorText(e), setup: true }
-    }
+    )
   }
 
   async function loadCommands() {
     if (!project) return onproject()
     error = undefined
-    const session = id
-    try {
-      await configure()
-      if (id === session) input?.focus()
-    } catch (e) {
-      if (id !== session) return
-      closeLists()
-      error = { message: errorText(e), setup: true }
-    }
+    await runConfigure(() => configure(), () => input?.focus(), closeLists)
   }
 
   // Swaps what was typed after a / or an @ for something else, and keeps the rest of the message.
@@ -450,23 +455,14 @@
   }
 
   async function choose(setting: Setting, value: string) {
-    const session = id
-    try {
-      if (value !== settings?.[setting]?.current) await configure({ setting, value })
-      if (id === session) focus()
-    } catch (e) {
-      if (id !== session) return
-      picker = undefined
-      error = { message: errorText(e), setup: true }
-    }
+    await runConfigure(
+      () => value !== settings?.[setting]?.current ? configure({ setting, value }) : Promise.resolve(),
+      () => focus()
+    )
   }
 
   function submit(steer = false) {
-    error = undefined
-    picker = undefined
-    filling = false
-    recalled = undefined
-    closeLists()
+    resetTransient()
     onsend(steer)
   }
 
@@ -541,7 +537,7 @@
       if (event.key === 'ArrowDown' && recall(1)) return event.preventDefault()
     }
     if (event.key !== 'Enter') return
-    if (modifiedEnter && !event.ctrlKey && !event.metaKey) return
+    if (preferences.modifiedEnter && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
     if (canSend) submit()
   }
@@ -585,10 +581,7 @@
   ondragleave={event => { if (!event.relatedTarget) dragging = false }}
   ondrop={drop}
   onkeydown={event => {
-    if (picker && event.key === 'Escape') {
-      picker = undefined
-      focus()
-    }
+    if (picker && event.key === 'Escape') focus()
   }}
 />
 
@@ -605,9 +598,9 @@
     <div class="closed">
       <span>Session ended</span>
       <button onclick={onnew}>New session</button>
-      {#if oncontinuewith && otherAvailableAgents.length}
-        {#each otherAvailableAgents as other (other)}
-          <button class="relay" onclick={() => oncontinuewith(other)}>Continue with {agents[other].name}</button>
+      {#if oncontinuewith && otherAvailable.length}
+        {#each otherAvailable as other (other)}
+          <button onclick={() => oncontinuewith(other)}>Continue with {agents[other].name}</button>
         {/each}
       {/if}
     </div>
@@ -865,7 +858,7 @@
                   title={description || undefined}
                   onkeydown={commandKey} onclick={() => picker && choose(picker, item.value)}>
                   {item.name}
-                  {#if description}<span class="description" id={'mode-' + i}>{description}</span>{/if}
+                  {#if description}<span class="sr-only" id={'mode-' + i}>{description}</span>{/if}
                   <Check size={16} />
                 </button>
               {/each}
@@ -1003,7 +996,6 @@
   .marks { position: absolute; inset: 0; overflow: hidden; color: transparent; }
   mark { color: inherit; background: var(--pressed); border-radius: var(--space-1); }
   .welcome textarea { min-height: 70px; }
-  textarea::placeholder { color: var(--muted); }
   .toolbar, .closed, .agents { display: flex; align-items: center; }
   .toolbar { margin-top: 10px; }
   .toolbar .icon { margin-right: var(--space-2); }
@@ -1108,9 +1100,7 @@
     padding: var(--space-1);
     font-size: var(--text-body);
     overscroll-behavior: contain;
-    transition: opacity var(--fast);
   }
-  @starting-style { .options { opacity: 0; } }
   .settings { max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
   .options.end { position-area: top span-left; }
   .welcome .options { position-area: bottom span-right; }
@@ -1173,13 +1163,13 @@
   .thread-option small { margin-left: auto; flex: none; max-width: 50%; }
   .thread-option .folder { margin-left: 0; flex: 0 1 auto; }
   .thread-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
-  .description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* In a thread the composer sits at the bottom, so notices go above it and it stays put. */
   .error { order: -1; font-size: var(--text-body); color: var(--danger); padding: 0 22px 12px; overflow-wrap: anywhere; }
   .welcome .error, .trust { order: 0; width: var(--content); padding: 12px 0 0; text-align: center; }
   .missingAgent, .trust { font-size: var(--text-sm); color: var(--muted); }
-  .error button { color: var(--accent); display: inline; margin-left: var(--space-1); }
-  .error button:hover { text-decoration: underline; }
+  :is(.error, .limit, .closed, .terminal) button { color: var(--accent); }
+  :is(.error, .limit, .closed, .terminal) button:hover { text-decoration: underline; }
+  .error button { display: inline; margin-left: var(--space-1); }
   .quick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; width: var(--content); margin-top: var(--space-3); gap: 2px 6px; font-size: var(--text-sm); }
   .composer:has(.settings) ~ .quick { visibility: hidden; }
   .quick button { gap: 7px; padding: 7px 10px; border-radius: var(--radius-md); color: var(--muted); }
@@ -1189,11 +1179,8 @@
   .limit strong { font-weight: 500; color: var(--warning); }
   .limit.reached strong { color: var(--danger); }
   .limit span { flex: 1; min-width: 120px; }
-  .limit button { flex: none; color: var(--accent); }
-  .limit button:hover { text-decoration: underline; }
+  .limit button { flex: none; }
   .closed { gap: 12px; flex-wrap: wrap; justify-content: center; color: var(--muted); }
-  .closed button { color: var(--accent); }
-  .closed button:hover { text-decoration: underline; }
   .terminal {
     color: var(--muted);
     display: flex;
@@ -1202,8 +1189,7 @@
     font-size: var(--text-sm);
     margin-top: 12px;
   }
-  .terminal button { color: var(--accent); gap: 5px; flex: none; padding: 4px 0; }
-  .terminal button:hover { text-decoration: underline; }
+  .terminal button { gap: 5px; flex: none; padding: 4px 0; }
   @container (width < 520px) {
     .toolbar:has(.mode) { display: grid; grid-template-columns: 38px auto 9px minmax(0, 1fr) auto auto; row-gap: 6px; }
     .toolbar:has(.mode) .agents { grid-column: 2 / -1; max-width: 100%; }

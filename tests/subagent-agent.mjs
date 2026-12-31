@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { emitUpdate as emit, say as sayChunk, send, serveAcp } from './acp-peer.mjs'
 
 const logFile = process.env.LOG_FILE || ''
 const mcpTransport = process.env.MCP_TRANSPORT || 'http' // 'http' | 'stdio' | 'none'
@@ -17,65 +18,66 @@ const rootSessionId = `acp-${process.pid}-${Math.random().toString(36).slice(2, 
 let currentCwd = process.cwd()
 let receivedMcpServers = []
 let receivedSystemPrompt = ''
-let receivedClientCaps = null
 let pendingPromptId = null
 let pendingPermAction = null
 let activeNativeChild = null
 
-function record(entry) {
-  if (!logFile) return
-  appendFileSync(logFile, JSON.stringify(entry) + '\n')
-}
+const record = entry => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\n') }
+const emitUpdate = (update, sessionId = rootSessionId) => emit(sessionId, update)
+const say = (text, sessionId = rootSessionId) => sayChunk(sessionId, text)
+const endTurn = id => send({ id, result: { stopReason: 'end_turn' } })
+const reply = (id, text) => { say(text); endTurn(id) }
 
-function send(message) {
-  console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
-}
+const PERM_OPTIONS = [
+  { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+  { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+]
 
-function emitUpdate(update, sessionId = rootSessionId) {
-  send({ method: 'session/update', params: { sessionId, update } })
-}
-
-function modesForPreset() {
-  if (modePreset === 'claude') {
-    return {
-      currentModeId: 'acceptEdits',
-      availableModes: [
-        { id: 'acceptEdits', name: 'Accept edits' },
-        { id: 'default', name: 'Manual' },
-        { id: 'plan', name: 'Plan' }
-      ]
-    }
-  }
-  if (modePreset === 'unrestricted') {
-    return {
-      currentModeId: 'auto',
-      availableModes: [{ id: 'auto', name: 'Auto' }]
-    }
-  }
-  return {
-    currentModeId: 'ask',
+const MODE_PRESETS = {
+  claude: {
+    currentModeId: 'acceptEdits',
     availableModes: [
-      { id: 'ask', name: 'Ask' },
-      { id: 'read-only', name: 'Read-only' }
+      { id: 'acceptEdits', name: 'Accept edits' },
+      { id: 'default', name: 'Manual' },
+      { id: 'plan', name: 'Plan' }
     ]
+  },
+  unrestricted: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] },
+  codex: {
+    currentModeId: 'ask',
+    availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'read-only', name: 'Read-only' }]
   }
 }
+
+const BEHAVIOR_REPLIES = {
+  'distill-json': '```json\n' + JSON.stringify({
+    objective: 'Distilled auth hardening objective',
+    brief: '## Current state\nAuth token check hardened.\n\n## Next step\nAdd edge-case tests.',
+    decisions: ['Use constant-time comparison'],
+    negativeSpace: ['Avoid local bypass flag'],
+    openQuestions: ['Should expired tokens emit metrics?']
+  }) + '\n```',
+  'distill-markdown': '## Distilled Brief\nPlain Markdown fallback without JSON.',
+  'audit-safe': 'VERDICT: SAFE — read-only inspection only.'
+}
+
+const modesForPreset = () => MODE_PRESETS[modePreset] ?? MODE_PRESETS.codex
 
 async function callMcpTool(server, name, args) {
   if (server.type === 'http') {
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' }
     for (const h of server.headers ?? []) headers[h.name] = h.value
-    const rpc = async (body) => {
-      const res = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(body) })
-      return { status: res.status, text: await res.text() }
-    }
-    const call = await rpc({
-      jsonrpc: '2.0',
-      id: Math.random().toString(36).slice(2),
-      method: 'tools/call',
-      params: { name, arguments: args }
+    const res = await fetch(server.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Math.random().toString(36).slice(2),
+        method: 'tools/call',
+        params: { name, arguments: args }
+      })
     })
-    return JSON.parse(call.text)
+    return JSON.parse(await res.text())
   }
 
   // Stdio MCP server (McpServerStdio has NO `type` field).
@@ -94,8 +96,7 @@ async function callMcpTool(server, name, args) {
     child.stdin.write(JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args }
     }) + '\n')
-    const raw = await nextLine()
-    return JSON.parse(raw)
+    return JSON.parse(await nextLine())
   } finally {
     child.stdin.end()
     child.kill()
@@ -104,11 +105,7 @@ async function callMcpTool(server, name, args) {
 
 function promptTextFrom(blocks) {
   return (blocks ?? [])
-    .map(block => {
-      if (block.type === 'text') return block.text
-      if (block.type === 'resource' && 'text' in block.resource) return block.resource.text
-      return ''
-    })
+    .map(b => b.type === 'text' ? b.text : b.type === 'resource' && 'text' in b.resource ? b.resource.text : '')
     .filter(Boolean)
     .join('\n')
 }
@@ -116,6 +113,44 @@ function promptTextFrom(blocks) {
 function userInstructionFrom(blocks) {
   const last = blocks?.at(-1)
   return last?.type === 'text' ? last.text : promptTextFrom(blocks)
+}
+
+function startNativeSubagent(id, {
+  childId, toolCallId, spawnTitle, title, description, childTool, childText, usage, parentText, postTurnPerm
+}) {
+  activeNativeChild = childId
+  emitUpdate({
+    sessionUpdate: 'tool_call',
+    toolCallId,
+    title: spawnTitle,
+    status: 'in_progress',
+    content: [{ type: 'session', sessionId: childId }]
+  })
+  emitUpdate({
+    sessionUpdate: 'subagent_update',
+    sessionId: childId,
+    title,
+    ...(description && { description }),
+    capabilities: { cancel: {} },
+    state: { state: 'running' },
+    cwd: currentCwd
+  })
+  if (childTool) emitUpdate({ sessionUpdate: 'tool_call', status: 'completed', ...childTool }, childId)
+  if (childText) say(childText, childId)
+  if (usage) emitUpdate({ sessionUpdate: 'usage_update', ...usage }, childId)
+  if (parentText) say(parentText)
+  endTurn(id)
+
+  if (postTurnPerm) {
+    setTimeout(() => {
+      emitUpdate({ sessionUpdate: 'subagent_update', sessionId: childId, state: { state: 'requires_action' } })
+      send({
+        id: 'native-perm-1',
+        method: 'session/request_permission',
+        params: { sessionId: childId, toolCall: postTurnPerm, options: PERM_OPTIONS }
+      })
+    }, 30)
+  }
 }
 
 async function handlePrompt(id, params) {
@@ -130,51 +165,23 @@ async function handlePrompt(id, params) {
     cwd: currentCwd
   })
 
-  if (behavior === 'distill-json') {
-    const text = '```json\n' + JSON.stringify({
-      objective: 'Distilled auth hardening objective',
-      brief: '## Current state\nAuth token check hardened.\n\n## Next step\nAdd edge-case tests.',
-      decisions: ['Use constant-time comparison'],
-      negativeSpace: ['Avoid local bypass flag'],
-      openQuestions: ['Should expired tokens emit metrics?']
-    }) + '\n```'
-    emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
-  }
+  if (behavior in BEHAVIOR_REPLIES) return reply(id, BEHAVIOR_REPLIES[behavior])
 
-  if (behavior === 'distill-markdown') {
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: '## Distilled Brief\nPlain Markdown fallback without JSON.' }
-    })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
-  }
-
-  if (behavior === 'audit-safe') {
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'VERDICT: SAFE — read-only inspection only.' }
-    })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
-  }
-
-  if (behavior === 'hang') {
+  if (behavior === 'hang' || instruction === 'slow-wait') {
     pendingPromptId = id
-    emitUpdate({ sessionUpdate: 'tool_call', toolCallId: 'hang-1', title: 'Waiting indefinitely', status: 'in_progress' })
+    emitUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: behavior === 'hang' ? 'hang-1' : 'slow-1',
+      title: behavior === 'hang' ? 'Waiting indefinitely' : 'Long running check',
+      status: 'in_progress'
+    })
     return
   }
 
   if (instruction.startsWith('mcp:')) {
     const actions = JSON.parse(instruction.slice(4))
     const nimbusServer = receivedMcpServers.find(s => s.name === 'nimbus')
-    if (!nimbusServer) {
-      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ error: 'no-nimbus-mcp' }) } })
-      send({ id, result: { stopReason: 'end_turn' } })
-      return
-    }
+    if (!nimbusServer) return reply(id, JSON.stringify({ error: 'no-nimbus-mcp' }))
     const results = []
     for (const action of actions) {
       const args = { ...action.arguments }
@@ -184,12 +191,9 @@ async function handlePrompt(id, params) {
         const parsed = prev?.result?.content?.[0]?.text ? JSON.parse(prev.result.content[0].text) : undefined
         args.id = parsed?.id
       }
-      const res = await callMcpTool(nimbusServer, action.name, args)
-      results.push(res)
+      results.push(await callMcpTool(nimbusServer, action.name, args))
     }
-    emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(results) } })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
+    return reply(id, JSON.stringify(results))
   }
 
   if (instruction.startsWith('edit-file:')) {
@@ -213,9 +217,7 @@ async function handlePrompt(id, params) {
       locations: [{ path: relPath }],
       content: [{ type: 'diff', path: relPath, oldText: '', newText: content }]
     })
-    emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Edited ${relPath}` } })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
+    return reply(id, `Edited ${relPath}`)
   }
 
   if (instruction.startsWith('ask-permission:')) {
@@ -223,185 +225,66 @@ async function handlePrompt(id, params) {
     const content = rest.join(':')
     pendingPromptId = id
     pendingPermAction = { relPath, content }
-    emitUpdate({
-      sessionUpdate: 'tool_call',
+    const toolCall = {
       toolCallId: 'perm-edit-1',
       title: `Write ${relPath}`,
       kind: 'edit',
-      status: 'in_progress',
       locations: [{ path: relPath }],
       content: [{ type: 'diff', path: relPath, oldText: '', newText: content }]
-    })
+    }
+    emitUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', ...toolCall })
     send({
       id: 'perm-req-1',
       method: 'session/request_permission',
-      params: {
-        sessionId: params.sessionId,
-        toolCall: {
-          toolCallId: 'perm-edit-1',
-          title: `Write ${relPath}`,
-          kind: 'edit',
-          locations: [{ path: relPath }],
-          content: [{ type: 'diff', path: relPath, oldText: '', newText: content }]
-        },
-        options: [
-          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-          { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
-        ]
-      }
+      params: { sessionId: params.sessionId, toolCall, options: PERM_OPTIONS }
     })
-    return
-  }
-
-  if (instruction === 'slow-wait') {
-    pendingPromptId = id
-    emitUpdate({ sessionUpdate: 'tool_call', toolCallId: 'slow-1', title: 'Long running check', status: 'in_progress' })
     return
   }
 
   if (instruction === 'native-subagent') {
-    const childId = 'native-child-1'
-    activeNativeChild = childId
-    emitUpdate({
-      sessionUpdate: 'tool_call',
+    return startNativeSubagent(id, {
+      childId: 'native-child-1',
       toolCallId: 'spawn-native-1',
-      title: 'Delegate to native explorer',
-      status: 'in_progress',
-      content: [{ type: 'session', sessionId: childId }]
-    })
-    emitUpdate({
-      sessionUpdate: 'subagent_update',
-      sessionId: childId,
+      spawnTitle: 'Delegate to native explorer',
       title: 'Native Explorer',
       description: 'Inspect auth module',
-      capabilities: { cancel: {} },
-      state: { state: 'running' },
-      cwd: currentCwd
+      childTool: { toolCallId: 'native-tool-1', title: 'Read src/native.ts', locations: [{ path: 'src/native.ts' }] },
+      childText: 'Native child scanned src/native.ts. ',
+      usage: { used: 500, size: 10000 },
+      parentText: 'Spawned native explorer in background.',
+      postTurnPerm: { toolCallId: 'native-perm-tool', title: 'Run native verification', kind: 'execute', rawInput: { command: 'pnpm test' } }
     })
-    emitUpdate({
-      sessionUpdate: 'tool_call',
-      toolCallId: 'native-tool-1',
-      title: 'Read src/native.ts',
-      status: 'completed',
-      locations: [{ path: 'src/native.ts' }]
-    }, childId)
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'Native child scanned src/native.ts. ' }
-    }, childId)
-    emitUpdate({
-      sessionUpdate: 'usage_update',
-      used: 500,
-      size: 10000
-    }, childId)
-
-    // Finish the PARENT turn while native child continues running and requests permission post-turn!
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'Spawned native explorer in background.' }
-    })
-    send({ id, result: { stopReason: 'end_turn' } })
-
-    setTimeout(() => {
-      emitUpdate({
-        sessionUpdate: 'subagent_update',
-        sessionId: childId,
-        state: { state: 'requires_action' }
-      })
-      send({
-        id: 'native-perm-1',
-        method: 'session/request_permission',
-        params: {
-          sessionId: childId,
-          toolCall: {
-            toolCallId: 'native-perm-tool',
-            title: 'Run native verification',
-            kind: 'execute',
-            rawInput: { command: 'pnpm test' }
-          },
-          options: [
-            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-            { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
-          ]
-        }
-      })
-    }, 30)
-    return
   }
 
   if (instruction === 'native-cancel') {
-    const childId = 'native-child-cancel'
-    activeNativeChild = childId
-    emitUpdate({
-      sessionUpdate: 'tool_call',
+    return startNativeSubagent(id, {
+      childId: 'native-child-cancel',
       toolCallId: 'spawn-native-cancel',
-      title: 'Background native task',
-      status: 'in_progress',
-      content: [{ type: 'session', sessionId: childId }]
+      spawnTitle: 'Background native task',
+      title: 'Cancellable Native Worker'
     })
-    emitUpdate({
-      sessionUpdate: 'subagent_update',
-      sessionId: childId,
-      title: 'Cancellable Native Worker',
-      capabilities: { cancel: {} },
-      state: { state: 'running' },
-      cwd: currentCwd
-    })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
   }
 
   if (instruction === 'native-ui-cancel') {
-    const childId = 'native-ui-scanner-1'
-    activeNativeChild = childId
-    emitUpdate({
-      sessionUpdate: 'tool_call',
+    return startNativeSubagent(id, {
+      childId: 'native-ui-scanner-1',
       toolCallId: 'spawn-native-scanner',
-      title: 'Delegate native scan',
-      status: 'in_progress',
-      content: [{ type: 'session', sessionId: childId }]
-    })
-    emitUpdate({
-      sessionUpdate: 'subagent_update',
-      sessionId: childId,
+      spawnTitle: 'Delegate native scan',
       title: 'Native Code Scanner',
       description: 'Scan repository files for security issues',
-      capabilities: { cancel: {} },
-      state: { state: 'running' },
-      cwd: currentCwd
+      childTool: { toolCallId: 'native-scan-tool', title: 'Read src/scanner.ts', locations: [{ path: 'src/scanner.ts' }] },
+      childText: 'Scanning repository files for security issues...',
+      parentText: 'Started native code scanner.'
     })
-    emitUpdate({
-      sessionUpdate: 'tool_call',
-      toolCallId: 'native-scan-tool',
-      title: 'Read src/scanner.ts',
-      status: 'completed',
-      locations: [{ path: 'src/scanner.ts' }]
-    }, childId)
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'Scanning repository files for security issues...' }
-    }, childId)
-    emitUpdate({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'Started native code scanner.' }
-    })
-    send({ id, result: { stopReason: 'end_turn' } })
-    return
   }
 
   const meta = []
   if (receivedSystemPrompt) meta.push(`sys:${receivedSystemPrompt.slice(0, 40)}`)
   if (fullText.includes('<subagent_brief>')) meta.push('brief-fallback')
-  emitUpdate({
-    sessionUpdate: 'agent_message_chunk',
-    content: { type: 'text', text: `Echo(${instruction})${meta.length ? ' [' + meta.join(',') + ']' : ''}` }
-  })
-  send({ id, result: { stopReason: 'end_turn' } })
+  reply(id, `Echo(${instruction})${meta.length ? ' [' + meta.join(',') + ']' : ''}`)
 }
 
-for await (const line of createInterface({ input: process.stdin })) {
-  const msg = JSON.parse(line)
-
+await serveAcp(msg => {
   if (msg.result && msg.id === 'perm-req-1') {
     record({ event: 'perm-result', outcome: msg.result.outcome })
     const allowed = msg.result.outcome?.outcome === 'selected' && msg.result.outcome?.optionId === 'allow'
@@ -410,16 +293,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       mkdirSync(dirname(fullPath), { recursive: true })
       writeFileSync(fullPath, pendingPermAction.content, 'utf8')
       emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'perm-edit-1', status: 'completed' })
-      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ALLOWED:${pendingPermAction.relPath}` } })
+      say(`ALLOWED:${pendingPermAction.relPath}`)
     } else {
       emitUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'perm-edit-1', status: 'failed' })
-      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PERMISSION_REJECTED' } })
+      say('PERMISSION_REJECTED')
     }
     const doneId = pendingPromptId
     pendingPromptId = null
     pendingPermAction = null
-    if (doneId !== null) send({ id: doneId, result: { stopReason: 'end_turn' } })
-    continue
+    if (doneId !== null) endTurn(doneId)
+    return
   }
 
   if (msg.result && msg.id === 'native-perm-1') {
@@ -427,23 +310,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     const childId = activeNativeChild
     if (childId) {
       const allowed = msg.result.outcome?.outcome === 'selected' && msg.result.outcome?.optionId === 'allow'
-      emitUpdate({
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: allowed ? 'Native permission granted and finished.' : 'Native permission denied.' }
-      }, childId)
-      emitUpdate({
-        sessionUpdate: 'subagent_update',
-        sessionId: childId,
-        state: { state: 'idle', stopReason: 'end_turn' }
-      })
+      say(allowed ? 'Native permission granted and finished.' : 'Native permission denied.', childId)
+      emitUpdate({ sessionUpdate: 'subagent_update', sessionId: childId, state: { state: 'idle', stopReason: 'end_turn' } })
     }
-    continue
+    return
   }
 
   const { id, method, params } = msg
   if (method === 'initialize') {
-    receivedClientCaps = params?.clientCapabilities ?? null
-    record({ event: 'initialize', clientCapabilities: receivedClientCaps })
+    record({ event: 'initialize', clientCapabilities: params?.clientCapabilities ?? null })
     send({
       id,
       result: {
@@ -455,11 +330,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             ...(canSystemPrompt ? { systemPrompt: {} } : {})
           },
           promptCapabilities: { embeddedContext: true },
-          mcpCapabilities: {
-            http: mcpTransport === 'http',
-            sse: false,
-            acp: false
-          }
+          mcpCapabilities: { http: mcpTransport === 'http', sse: false, acp: false }
         },
         ...(canSteer ? { _meta: { steering: { supported: true } } } : {})
       }
@@ -477,12 +348,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: { sessionId: rootSessionId, modes: modesForPreset() } })
   } else if (method === 'session/fork') {
     currentCwd = params?.cwd || process.cwd()
-    record({
-      event: 'session/fork',
-      sourceSessionId: params?.sessionId,
-      cursorId: params?.cursorId ?? null,
-      cwd: currentCwd
-    })
+    record({ event: 'session/fork', sourceSessionId: params?.sessionId, cursorId: params?.cursorId ?? null, cwd: currentCwd })
     send({ id, result: { sessionId: 'forked-' + rootSessionId, modes: modesForPreset() } })
   } else if (method === 'session/set_mode') {
     record({ event: 'session/set_mode', modeId: params?.modeId })
@@ -496,21 +362,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (pendingPromptId !== null) {
       const doneId = pendingPromptId
       pendingPromptId = null
-      emitUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Steered:${steered}` } })
-      send({ id: doneId, result: { stopReason: 'end_turn' } })
+      reply(doneId, `Steered:${steered}`)
     }
   } else if (method === 'session/cancel') {
     record({ event: 'session/cancel', sessionId: params?.sessionId })
     if (params?.sessionId && params.sessionId === activeNativeChild) {
-      emitUpdate({
-        sessionUpdate: 'subagent_update',
-        sessionId: activeNativeChild,
-        state: { state: 'idle', stopReason: 'cancelled' }
-      })
+      emitUpdate({ sessionUpdate: 'subagent_update', sessionId: activeNativeChild, state: { state: 'idle', stopReason: 'cancelled' } })
     } else if (pendingPromptId !== null) {
       const doneId = pendingPromptId
       pendingPromptId = null
       send({ id: doneId, result: { stopReason: 'cancelled' } })
     }
   }
-}
+})

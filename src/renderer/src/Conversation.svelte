@@ -10,9 +10,10 @@
   import { preferences } from './preferences.svelte'
   import SubagentCard from './SubagentCard.svelte'
   import ToolDetails from './ToolDetails.svelte'
+  import { createCopyState, useTicker } from './ui.svelte'
   import {
     activeSubagents, agents, contextModes, currentStep, duration, findSubagent, isToolRunning, plainOutput, threadParticipants,
-    type Message, type Thread
+    type Message, type SubagentView, type Thread
   } from './workspace'
 
   let {
@@ -61,22 +62,7 @@
 
   let editing = $state<{ id: string; text: string }>()
   let toggling = $state(false)
-  let copyResult = $state<{ id: string; failed: boolean }>()
-
-  async function copyReply({ id, text }: Message) {
-    try {
-      await window.nimbus.copyText(text)
-      copyResult = { id, failed: false }
-    } catch {
-      copyResult = { id, failed: true }
-    }
-  }
-
-  $effect(() => {
-    if (!copyResult) return
-    const timer = setTimeout(() => copyResult = undefined, 2000)
-    return () => clearTimeout(timer)
-  })
+  const copyState = createCopyState<string>(2000)
 
   async function toggleTurn(turn: string) {
     toggling = true
@@ -101,13 +87,7 @@
     }
   }
 
-  let now = $state(Date.now())
-  $effect(() => {
-    if (!thread.busy && !runningSubagents.length) return
-    now = Date.now()
-    const timer = setInterval(() => now = Date.now(), 1000)
-    return () => clearInterval(timer)
-  })
+  const ticker = useTicker(() => thread.busy || runningSubagents.length > 0)
 
   function openSubagentSession(sessionId: string) {
     const sub = findSubagent(thread, sessionId)
@@ -116,7 +96,7 @@
 
   // The latest lines of a command that's still going. Quick ones finish before this would show.
   function latestOutput({ tool, output, expanded, since }: Message) {
-    if (!output || expanded !== undefined || !thread.busy || !isToolRunning(tool) || now - (since ?? now) < 1000) return ''
+    if (!output || expanded !== undefined || !thread.busy || !isToolRunning(tool) || ticker.now - (since ?? ticker.now) < 1000) return ''
     return plainOutput(output.slice(-4000)).split('\n').slice(-8).join('\n')
   }
 
@@ -199,6 +179,26 @@
   }
 </script>
 
+{#snippet branchButton(messageId: string, overlay = false)}
+  <button class={['branch', { overlay }]} type="button" aria-label="Branch from here" title="Branch from here"
+    onclick={() => onbranch?.(messageId)}>
+    <GitBranch size={13} /><span>Branch from here</span>
+  </button>
+{/snippet}
+
+{#snippet subagentCard(subagent: SubagentView, fallbackTool?: Message['tool'])}
+  <SubagentCard
+    {subagent}
+    {fallbackTool}
+    onstop={onstopsubagent}
+    onmessage={onmessagesubagent}
+    onapplyworktree={onapplysubagent}
+    ondiscardworktree={ondiscardsubagent}
+    onopenasthread={onopensubagentthread}
+    {onselectthread}
+  />
+{/snippet}
+
 {#if finding && !hidden}<FindBar bind:this={findBar} {content} onclose={() => finding = false} />{/if}
 <div class="log" role="log" aria-label="Conversation" {hidden}>
   <div class="messages" bind:this={content} {@attach watchSize}>
@@ -251,17 +251,7 @@
         </div>
       {:else if message.type === 'subagent'}
         {const sub = $derived(message.subagentId ? findSubagent(thread, message.subagentId) : undefined)}
-        {#if sub}
-          <SubagentCard
-            subagent={sub}
-            onstop={onstopsubagent}
-            onmessage={onmessagesubagent}
-            onapplyworktree={onapplysubagent}
-            ondiscardworktree={ondiscardsubagent}
-            onopenasthread={onopensubagentthread}
-            {onselectthread}
-          />
-        {/if}
+        {#if sub}{@render subagentCard(sub)}{/if}
       {:else if message.turn}
         {const turn = $derived(message.turn)}
         <div class={['notice turn', { undone: turn.undone }]} role="group" aria-label="File changes">
@@ -290,19 +280,14 @@
               {/if}
             {/if}
             {#if message.text}
-              {#if copyResult?.id === message.id}
-                <small role="status" class={{ failure: copyResult.failed }}>{copyResult.failed ? 'Couldn’t copy reply' : 'Copied'}</small>
+              {#if copyState.key === message.id && copyState.status && copyState.status !== 'copying'}
+                <small role="status" class={{ failure: copyState.status === 'failed' }}>{copyState.status === 'failed' ? 'Couldn’t copy reply' : 'Copied'}</small>
               {/if}
-              <button class="copy" type="button" aria-label="Copy reply" title="Copy reply" onclick={() => copyReply(message)}>
+              <button class="copy" type="button" aria-label="Copy reply" title="Copy reply" onclick={() => copyState.copy(message.text, message.id)}>
                 <Copy size={14} />
               </button>
             {/if}
-            {#if onbranch}
-              <button class="branch" type="button" aria-label="Branch from here" title="Branch from here"
-                onclick={() => onbranch(message.id)}>
-                <GitBranch size={13} /><span>Branch from here</span>
-              </button>
-            {/if}
+            {#if onbranch}{@render branchButton(message.id)}{/if}
           </div>
           <Markdown text={message.text} live={opened} />
         </div>
@@ -323,12 +308,7 @@
               {#if multiAgent && message.agent}<AgentIcon agent={message.agent} size={13} />{/if}
               <strong>Plan</strong>
             </div>
-            {#if onbranch}
-              <button class="branch" type="button" aria-label="Branch from here" title="Branch from here"
-                onclick={() => onbranch(message.id)}>
-                <GitBranch size={13} /><span>Branch from here</span>
-              </button>
-            {/if}
+            {#if onbranch}{@render branchButton(message.id)}{/if}
           </div>
           {#if message.plan.type === 'markdown'}
             <Markdown text={message.plan.content} />
@@ -345,16 +325,7 @@
         {const tool = $derived(message.tool)}
         {const linkedSub = $derived(message.subagentId ? findSubagent(thread, message.subagentId) : undefined)}
         {#if linkedSub}
-          <SubagentCard
-            subagent={linkedSub}
-            fallbackTool={tool}
-            onstop={onstopsubagent}
-            onmessage={onmessagesubagent}
-            onapplyworktree={onapplysubagent}
-            ondiscardworktree={ondiscardsubagent}
-            onopenasthread={onopensubagentthread}
-            {onselectthread}
-          />
+          {@render subagentCard(linkedSub, tool)}
         {:else}
           {const showBranch = $derived(!!onbranch && hasDiff(tool))}
           {const canOpenSession = $derived(!!tool.content?.some(item => item.type === 'session' && findSubagent(thread, item.sessionId)))}
@@ -375,7 +346,7 @@
           {/snippet}
           {#if tool.content?.length || tool.locations?.length || tool.rawInput != null || tool.rawOutput != null || message.output}
             {const latest = $derived(latestOutput(message))}
-            <div class={['tool-wrap', { branchable: showBranch }]}>
+            <div class="tool-wrap">
               <details open={message.expanded}>
                 <summary onclick={event => toggle(event, message)}>{@render toolSummary()}<ChevronDown size={15} /></summary>
                 {#if message.expanded}
@@ -387,20 +358,7 @@
                 {/if}
               </details>
               {#if latest}<pre class="latest" aria-label="Latest output" aria-live="off">{latest}</pre>{/if}
-              {#if showBranch}
-                <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
-                  onclick={() => onbranch?.(message.id)}>
-                  <GitBranch size={13} /><span>Branch from here</span>
-                </button>
-              {/if}
-            </div>
-          {:else if showBranch}
-            <div class="tool-wrap branchable">
-              {@render toolSummary()}
-              <button class="branch overlay" type="button" aria-label="Branch from here" title="Branch from here"
-                onclick={() => onbranch?.(message.id)}>
-                <GitBranch size={13} /><span>Branch from here</span>
-              </button>
+              {#if showBranch}{@render branchButton(message.id, true)}{/if}
             </div>
           {:else}
             {@render toolSummary()}
@@ -426,7 +384,7 @@
                 ? 'Running ' + runningSubagents[0].title
                 : runningSubagents.length + ' subagents running')}
           </span>
-          {#if step.since && now - step.since >= 2000}<span class="time" aria-hidden="true">· {duration(now - step.since)}</span>{/if}
+          {#if step.since && ticker.now - step.since >= 2000}<span class="time" aria-hidden="true">· {duration(ticker.now - step.since)}</span>{/if}
         {/if}
       </div>
     {/if}
@@ -528,11 +486,7 @@
     .pill ~ .branch span { display: none; }
   }
   .copy:hover, .branch:hover { color: var(--text); background: var(--hover); }
-  .response:is(:hover, :focus-within) :is(.copy, .branch),
-  section:hover .branch,
-  section:focus-within .branch,
-  .tool-wrap:hover .branch,
-  .tool-wrap:focus-within .branch {
+  :is(.response, section, .tool-wrap):is(:hover, :focus-within) :is(.copy, .branch) {
     opacity: 1;
     pointer-events: auto;
   }

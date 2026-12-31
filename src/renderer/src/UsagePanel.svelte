@@ -174,9 +174,7 @@
     overscroll-behavior: contain;
     font-size: var(--text-sm);
     line-height: 1.45;
-    transition: opacity var(--fast) var(--ease-out);
   }
-  @starting-style { .usage:popover-open { opacity: 0; } }
   .floating { left: 12px; }
   header, h3, h4, .note, footer, .left { display: flex; align-items: center; }
   header { gap: var(--space-3); padding-bottom: var(--space-2); color: var(--muted); }

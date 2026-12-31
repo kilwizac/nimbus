@@ -7,16 +7,16 @@
   import {
     agentIds, agentInstalled, chatAvailable, maxAttachments,
     type AgentId, type AgentSetupUpdate, type ApplyResult, type Attachment, type CleanUpResult, type Configuration, type ContextMode,
-    type HandoffCapsule, type HandoffDistillResult, type HandoffMode, type HandoffReturnPayload, type HandoffSuggestion,
-    type IssueDetails, type PastSession, type PromptContextPayload, type PromptOutcome, type Resolution, type Setting, type Settings as AgentSettings,
+    type HandoffCapsule, type HandoffDistillResult, type HandoffMode, type HandoffPrepareRequest, type HandoffReturnPayload, type HandoffSuggestion,
+    type IssueDetails, type PastSession, type Project, type PromptContextPayload, type PromptOutcome, type Resolution, type Setting, type Settings as AgentSettings,
     type SubagentMode, type UnsavedWork, type Workspace, type WorktreeInfo
   } from '../../shared/bridge'
   import {
     activeSession, agents, anyRunning, append, appendSubagentUpdate, canArchive, childThreadsOf, collectTouchedFiles, contextModes,
     editPoint, ensureSessions, errorText, findSubagent, findThreadBySession, formatCapsuleMarkdown, formatReturnMarkdown, hasContent,
     highestAttention, isRunning, isSubagentActive, messageText, moveThread, needsContextBridge, nextContextMode, parentThreadOf, plainOutput,
-    recordRejectedReview, restoreThread, startsOver, summarizeThreadForAttachment, threadParticipants, threadSessionIds, threadState,
-    titleFrom, turnCount, type Draft, type QueuedMessage, type Thread, type ThreadNavigation
+    recordRejectedReview, restoreThread, startsOver, summarizeThreadForAttachment, syncThreadFromSession, threadParticipants, threadSessionIds, threadState,
+    titleFrom, turnCount, type AttachedThreadRef, type Draft, type QueuedMessage, type Thread, type ThreadNavigation
   } from './workspace'
   import { savedThread, stored, unsaved } from './history'
   import { transcript } from './transcript'
@@ -133,11 +133,8 @@
   let gitOpener: Element | null = null
   let openingGit: typeof repository
   let working = $derived(!!project && threads.some(t => t.project.path === project.path && isRunning(t) && !t.terminal))
-  let writer = $derived.by(() => {
-    if (!workspace) return
-    const { launchers } = workspace
-    return [current.agent, ...agentIds].find(agent => chatAvailable(launchers[agent]))
-  })
+  let availableAgents = $derived(workspace ? agentIds.filter(a => chatAvailable(workspace!.launchers[a])) : [])
+  let writer = $derived(availableAgents.includes(current.agent) ? current.agent : availableAgents[0])
   let running = $derived(activeThreads.filter(t => anyRunning(t)).length)
   let waiting = $derived(activeThreads.filter(t => threadState(t) === 'waiting').length)
   let hiddenAttention = $derived(!sidebar ? highestAttention(activeThreads) : undefined)
@@ -171,9 +168,7 @@
   let reviewedTurn = $state<string>()
   // The model each agent would use next: the open session's, or the newest one that has started.
   let models = $derived({ codex: modelFor('codex'), claude: modelFor('claude'), antigravity: modelFor('antigravity') })
-  let otherAvailableAgents = $derived(
-    workspace ? agentIds.filter(a => a !== current.agent && chatAvailable(workspace!.launchers[a])) : []
-  )
+  let otherAvailableAgents = $derived(availableAgents.filter(a => a !== current.agent))
   let notice = $derived(active?.settings || (workspace && agentInstalled(workspace.launchers[current.agent]))
     ? limitNotice(current.agent, selectedModel(current.settings), otherAvailableAgents) : undefined)
   // Worth showing only once there's little room left. The session menu always has the numbers.
@@ -183,6 +178,7 @@
   let activeParticipants = $derived(active && !active.terminal ? threadParticipants(active) : [])
   let activeParent = $derived(active ? parentThreadOf(threads, active) : undefined)
   let activeChildren = $derived(active ? childThreadsOf(threads, active) : [])
+  let canReturn = $derived(!!activeParent && !activeParent.terminal)
   let showOverview = $derived(
     !!active && !active.terminal && (
       activeParticipants.length > 1 || !!activeParent || !!active.handoff ||
@@ -192,26 +188,20 @@
   // Only while there's still a choice to make. Once the message is sent, the thread shows what was used.
   let contextMode = $derived(active && !active.busy && needsContextBridge(active, active.agent) ? nextContextMode(active) : undefined)
   let attachableThreads = $derived(
-    threads
-      .filter(t => !t.terminal && t !== active && !active?.attachedThreads?.some(a => a.threadId === t.id))
-      .map(t => ({ id: t.id, title: t.title, agents: threadParticipants(t), project: t.project.name }))
-  )
-  // ReviewCard filters out the active request's own agent so multi-worker switching stays accurate.
-  let reviewOtherAgents = $derived(
-    workspace ? agentIds.filter(a => chatAvailable(workspace!.launchers[a])) : []
+    active && !active.terminal
+      ? threads
+          .filter(t => !t.terminal && t !== active && !active!.attachedThreads?.some(a => a.threadId === t.id))
+          .map(t => ({ id: t.id, title: t.title, agents: threadParticipants(t), project: t.project.name }))
+      : []
   )
   // Whoever made the changes comes last. A fresh session can still catch something.
-  let changeReviewers = $derived.by(() => {
-    if (!workspace || !active) return []
-    const { launchers } = workspace
-    const authors = threadParticipants(active)
-    return agentIds.filter(a => chatAvailable(launchers[a])).sort((a, b) => Number(authors.includes(a)) - Number(authors.includes(b)))
-  })
+  let changeReviewers = $derived(
+    active ? availableAgents.toSorted((a, b) => Number(activeParticipants.includes(a)) - Number(activeParticipants.includes(b))) : []
+  )
   let handoffRecommendedAgent = $derived.by(() => {
     if (!workspace || !handoffSource || handoffSource.terminal) return undefined
     if (handoffSource.agent === 'claude' && !preferences.claudeLimits) return undefined
-    const { launchers } = workspace
-    return limitNotice(handoffSource.agent, selectedModel(handoffSource.settings), agentIds.filter(a => chatAvailable(launchers[a])))?.switchTo
+    return limitNotice(handoffSource.agent, selectedModel(handoffSource.settings), availableAgents)?.switchTo
   })
 
   $effect(() => {
@@ -243,6 +233,23 @@
     thread.createdAt ??= Date.now()
     threads.unshift(thread)
     return threads[0]
+  }
+
+  function createThread(fields: Pick<Thread, 'project' | 'agent' | 'title'> & Partial<Thread>): Thread {
+    return {
+      id: crypto.randomUUID(), messages: [], busy: false, closed: false, draft: '',
+      ...(fields.terminal ? {} : { participants: [fields.agent] }),
+      ...fields
+    }
+  }
+
+  function createTerminalThread(targetProject: Project, extra?: Partial<Thread>) {
+    terminalCount++
+    return addThread(createThread({
+      project: targetProject, agent: 'claude', terminal: true,
+      title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
+      ...extra
+    }))
   }
 
   function modelFor(agent: AgentId) {
@@ -326,6 +333,19 @@
     drafts[agent].attachments = attachments
   }
 
+  function handleReviewNotice(
+    thread: Thread,
+    update: { type: string; refreshed?: boolean; source?: { agent?: AgentId } },
+    hadReviews: boolean,
+    fallbackSpeaker: AgentId
+  ) {
+    if (update.type === 'review') {
+      if (!update.refreshed && !hadReviews) notify(thread, 'needs your input', 'attention', update.source?.agent ?? fallbackSpeaker)
+    } else if (update.type === 'dismiss') {
+      if (!thread.reviews?.length) void api.dismissNotification(thread.id).catch(() => {})
+    }
+  }
+
   onMount(() => {
     let stopLimits: (() => void) | undefined
     let unmounted = false
@@ -396,10 +416,8 @@
         const { thread, agent, sessionId } = matched
         const hadReviews = (thread.reviews?.length ?? 0) > 0
         append(thread, update, { agent, sessionId })
-        if (update.type === 'review') {
-          if (!update.refreshed && !hadReviews) notify(thread, 'needs your input', 'attention', update.source?.agent ?? agent)
-        } else if (update.type === 'dismiss') {
-          if (!thread.reviews?.length) void api.dismissNotification(thread.id).catch(() => {})
+        if (update.type === 'review' || update.type === 'dismiss') {
+          handleReviewNotice(thread, update, hadReviews, agent)
         } else if (!thread.busy && !thread.archived && (update.type === 'error' || update.type === 'closed')) {
           if (active !== thread || !windowFocused) thread.attention = 'problem'
         }
@@ -418,14 +436,8 @@
       const hadReviews = (parentThread.reviews?.length ?? 0) > 0
       appendSubagentUpdate(parentThread, update)
       if (update.type === 'session') {
-        if (update.update.type === 'review') {
-          if (!update.update.refreshed && !hadReviews) {
-            const sub = findSubagent(parentThread, update.id)
-            notify(parentThread, 'needs your input', 'attention', update.update.source?.agent ?? sub?.agent ?? parentThread.agent)
-          }
-        } else if (update.update.type === 'dismiss') {
-          if (!parentThread.reviews?.length) void api.dismissNotification(parentThread.id).catch(() => {})
-        }
+        const sub = findSubagent(parentThread, update.id)
+        handleReviewNotice(parentThread, update.update, hadReviews, sub?.agent ?? parentThread.agent)
       } else if (update.type === 'patch') {
         const next = update.patch.status
         const sub = findSubagent(parentThread, update.id)
@@ -523,7 +535,7 @@
     if (!activeDistillId) return
     const id = activeDistillId
     activeDistillId = undefined
-    void api.cancelDistill(id).catch(() => {})
+    void api.cancelAsk(id).catch(() => {})
   }
 
   function clearHandoff() {
@@ -547,15 +559,19 @@
     returnHasUnappliedWorktree = false
   }
 
-  function show(name: Panel, agent?: AgentId) {
-    navigation = undefined
-    if (name !== 'Hand off') clearHandoff()
-    if (name !== 'Resolve conflicts') {
+  function closePanel(next?: Panel) {
+    if (next !== 'Hand off' && (panel === 'Hand off' || handoffSource)) clearHandoff()
+    if (next !== 'Resolve conflicts') {
       conflictTarget = undefined
       pendingReturnAfterConflict = undefined
     }
-    if (name !== 'Discard worktree') discardTarget = undefined
-    panel = name
+    if (next !== 'Discard worktree') discardTarget = undefined
+    panel = next
+  }
+
+  function show(name: Panel, agent?: AgentId) {
+    navigation = undefined
+    closePanel(name)
     setupAgent = agent
     settingsSection = undefined
     query = ''
@@ -629,21 +645,21 @@
     }
     const existing = active.participants ?? [prevAgent]
     if (!existing.includes(agent)) active.participants = [...existing, agent]
-    active.agent = agent
-    active.settings = session.settings
-    active.commands = session.commands
-    active.usage = session.usage
-    active.steerable = session.steerable
-    active.configuring = session.configuring
-    active.preloading = session.preloading
-    active.busy = session.busy
-    active.stopping = session.stopping
-    active.closed = session.closed
-    active.outcome = session.outcome
+    syncThreadFromSession(active, session)
     if (preferredMode) active.pendingContextMode = preferredMode
     else if (needsContextBridge(active, agent) && !active.pendingContextMode) active.pendingContextMode = 'relay'
     connect(active)
     tick().then(() => composer?.focus())
+  }
+
+  function sessionRequest(thread: Thread, session = activeSession(thread)) {
+    return {
+      id: session.sessionId,
+      agent: session.agent,
+      project: thread.project.path,
+      threadId: thread.id,
+      readOnly: session.role === 'cold-read'
+    }
   }
 
   // Starts a thread's agent, so its settings and commands are there before the next message.
@@ -652,12 +668,8 @@
     const { agent } = session
     if (session.settings || session.configuring || session.preloading || session.closed) return
     if (!workspace || !chatAvailable(workspace.launchers[agent])) return
-    session.preloading = true
-    thread.preloading = true
-    void api.preload({
-      id: session.sessionId, agent, project: thread.project.path,
-      threadId: thread.id, readOnly: session.role === 'cold-read'
-    }).then(settings => {
+    session.preloading = thread.preloading = true
+    void api.preload(sessionRequest(thread, session)).then(settings => {
       if (settings) {
         session.settings = settings
         if (thread.agent === agent) thread.settings = settings
@@ -696,13 +708,9 @@
     if (active) {
       const target = active
       const session = activeSession(target)
-      session.configuring = true
-      target.configuring = true
+      session.configuring = target.configuring = true
       try {
-        const settings = await api.configure({
-          id: session.sessionId, agent: session.agent, project: project.path,
-          threadId: target.id, readOnly: session.role === 'cold-read', change
-        })
+        const settings = await api.configure({ ...sessionRequest(target, session), project: project.path, change })
         session.settings = settings
         if (target.agent === session.agent) target.settings = settings
       } finally {
@@ -829,10 +837,7 @@
     const imported = await api.importSession({ id, agent, past: past.id })
     if (!imported) return
     const { project, settings, updates } = imported
-    const thread: Thread = {
-      id, project, agent, settings, title: imported.title, messages: [], busy: false, closed: false, draft: '',
-      participants: [agent], titled: 'agent'
-    }
+    const thread = createThread({ id, project, agent, settings, title: imported.title, titled: 'agent' })
     const session = ensureSessions(thread)[agent]!
     for (const update of updates) append(thread, update, { agent, sessionId: id })
     session.lastSeenTurnIndex = turnCount(thread)
@@ -905,26 +910,26 @@
     return work.files || work.commits ? work : undefined
   }
 
-  function unsharedSubagentWorktrees(thread: Thread) {
+  function ownedWorktrees(thread: Thread) {
     const seen = new Set<string>()
     const result: WorktreeInfo[] = []
-    for (const sub of thread.subagents ?? []) {
-      const wt = sub.worktree
-      if (!wt || sub.promotedThreadId || seen.has(wt.path)) continue
-      if (threads.some(other => other !== thread && other.project.path === wt.path)) continue
+    const add = (wt?: WorktreeInfo) => {
+      if (!wt || seen.has(wt.path)) return
       seen.add(wt.path)
       result.push(wt)
+    }
+    if (thread.worktree && !heirOf(thread)) add(thread.worktree)
+    for (const sub of thread.subagents ?? []) {
+      const wt = sub.worktree
+      if (!wt || sub.promotedThreadId || threads.some(other => other !== thread && other.project.path === wt.path)) continue
+      add(wt)
     }
     return result
   }
 
   async function confirmClose(thread: Thread) {
     losing = undefined
-    const checkWorktrees: WorktreeInfo[] = []
-    if (thread.worktree && !heirOf(thread)) checkWorktrees.push(thread.worktree)
-    for (const wt of unsharedSubagentWorktrees(thread)) {
-      if (!checkWorktrees.some(existing => existing.path === wt.path)) checkWorktrees.push(wt)
-    }
+    const checkWorktrees = ownedWorktrees(thread)
     if (checkWorktrees.length) {
       try {
         let files = 0
@@ -962,7 +967,6 @@
     if (!targets.length) return
     for (const thread of targets) {
       thread.archived = true
-      thread.archivedAt = Date.now()
       thread.attention = undefined
       for (const sid of threadSessionIds(thread)) {
         if (!isSessionOwnedByOther(thread, sid)) void api.parkSession(sid).catch(() => {})
@@ -972,30 +976,24 @@
     showUndo(targets)
   }
 
-  function unarchiveSession(thread: Thread, open = true) {
+  function unarchiveSession(thread: Thread) {
     if (!thread.archived) return
     thread.archived = false
-    thread.archivedAt = undefined
     clearUndoFor(thread.id)
-    if (open) select(thread)
   }
 
   function undoLastArchive() {
     if (!undoArchive) return
     const restored = undoArchive.threads.filter(t => threads.includes(t) && t.archived)
     clearUndo()
-    for (const thread of restored) {
-      thread.archived = false
-      thread.archivedAt = undefined
-    }
+    for (const thread of restored) thread.archived = false
     if (restored.length === 1 && !active) select(restored[0])
   }
 
   function cancelThread(thread: Thread) {
     if (!thread.busy || thread.stopping) return
     const session = activeSession(thread)
-    session.stopping = true
-    thread.stopping = true
+    session.stopping = thread.stopping = true
     thread.queuePaused = !!thread.queue?.length
     thread.attention = undefined
     void api.dismissNotification(thread.id).catch(() => {})
@@ -1029,18 +1027,26 @@
     }))
   }
 
-  function syncRejectedReviews(thread: Thread, capsule: HandoffCapsule) {
+  async function prepareCapsule(
+    source: Thread,
+    extra?: Partial<Omit<HandoffPrepareRequest, 'threadId' | 'project' | 'sourceTitle' | 'fallbackMessages'>>
+  ) {
+    const capsule = await api.prepareHandoff($state.snapshot({
+      threadId: source.id,
+      project: source.project.path,
+      sourceSessionIds: source.terminal ? [] : threadSessionIds(source),
+      sourceTitle: source.title,
+      sourceAgents: source.terminal ? ['claude'] : threadParticipants(source),
+      rejectedReviews: source.rejectedReviews,
+      fallbackMessages: fallbackMessagesFor(source),
+      ...extra
+    }))
     for (const item of capsule.negativeSpace) {
       if (item.kind === 'rejected-review') {
-        recordRejectedReview(thread, { id: item.id, agent: thread.agent, summary: item.summary })
+        recordRejectedReview(source, { id: item.id, agent: source.agent, summary: item.summary })
       }
     }
-  }
-
-  function resolveCursorForMessage(thread: Thread, messageId?: string) {
-    if (!messageId) return undefined
-    const msg = thread.messages.find(m => m.id === messageId)
-    return msg?.cursorAfter ?? msg?.cursor
+    return capsule
   }
 
   function recentTranscriptFor(thread: Thread, capsule?: HandoffCapsule) {
@@ -1077,38 +1083,25 @@
 
   async function loadTargetSettings(agent: AgentId): Promise<AgentSettings | undefined> {
     const targetPath = handoffSource?.project.path ?? project?.path
-    const fromSource = handoffSource?.sessions?.[agent]?.settings ?? (handoffSource?.agent === agent ? handoffSource.settings : undefined)
+    const settingsOf = (t?: Thread) => t?.sessions?.[agent]?.settings ?? (t?.agent === agent ? t.settings : undefined)
+    const fromSource = settingsOf(handoffSource)
     if (fromSource) return fromSource
     if (drafts[agent].settings && (!targetPath || draftProject === targetPath)) return drafts[agent].settings
-    const fromThread = threads.find(t =>
-      !t.terminal && (!targetPath || t.project.path === targetPath) && (t.sessions?.[agent]?.settings || (t.agent === agent && t.settings))
-    )
-    const cached = fromThread?.sessions?.[agent]?.settings ?? (fromThread?.agent === agent ? fromThread.settings : undefined)
+    const cached = settingsOf(threads.find(t => !t.terminal && (!targetPath || t.project.path === targetPath) && settingsOf(t)))
     if (cached) return cached
-    if (targetPath && draftProject === targetPath && workspace && chatAvailable(workspace.launchers[agent])) {
-      await preloadAgent(agent, targetPath, true)
-      return drafts[agent].settings
-    }
+    if (targetPath && draftProject === targetPath) await preloadAgent(agent, targetPath, true)
     return drafts[agent].settings
   }
 
   async function applyTargetChoices(thread: Thread, choices?: Partial<Record<Setting, string>>) {
     if (!choices) return
-    const entries = (['model', 'thought_level', 'mode'] as const).flatMap(setting =>
-      choices[setting] ? [[setting, choices[setting]!] as const] : []
-    )
-    if (!entries.length) return
     const session = activeSession(thread)
-    for (const [setting, value] of entries) {
+    const base = sessionRequest(thread, session)
+    for (const setting of ['model', 'thought_level', 'mode'] as const) {
+      const value = choices[setting]
+      if (!value) continue
       try {
-        const next = await api.configure({
-          id: session.sessionId,
-          agent: session.agent,
-          project: thread.project.path,
-          threadId: thread.id,
-          readOnly: session.role === 'cold-read',
-          change: { setting, value }
-        })
+        const next = await api.configure({ ...base, change: { setting, value } })
         append(thread, { type: 'settings', settings: next }, { agent: session.agent, sessionId: session.sessionId })
       } catch {
         // Leave the agent's default if a choice is unavailable for this target.
@@ -1129,23 +1122,9 @@
     handoffLoading = true
     panel = 'Hand off'
     try {
-      const fromCursor = resolveCursorForMessage(source, fromMessageId)
-      const capsule = await api.prepareHandoff($state.snapshot({
-        threadId: source.id,
-        project: source.project.path,
-        sourceSessionIds: source.terminal ? [] : threadSessionIds(source),
-        activeSessionId: source.terminal ? undefined : activeSession(source).sessionId,
-        sourceTitle: source.title,
-        sourceAgents: source.terminal ? ['claude'] : threadParticipants(source),
-        fromMessageId,
-        fromCursor,
-        rejectedReviews: source.rejectedReviews?.map(r => ({
-          id: r.id, agent: r.agent, summary: r.summary, turnIndex: r.turnIndex
-        })),
-        fallbackMessages: fallbackMessagesFor(source)
-      }))
+      const msg = fromMessageId ? source.messages.find(m => m.id === fromMessageId) : undefined
+      const capsule = await prepareCapsule(source, { fromMessageId, fromCursor: msg?.cursorAfter ?? msg?.cursor })
       if (token !== handoffToken) return
-      syncRejectedReviews(source, capsule)
       handoffCapsule = capsule
     } catch (e) {
       if (token !== handoffToken) return
@@ -1155,58 +1134,60 @@
     }
   }
 
-  function buildHandoffPayload(
+  function buildContextPayload(
     source: Thread,
-    capsule: HandoffCapsule,
-    options: HandoffConfirmOptions,
-    modeToUse: HandoffMode
+    capsule: HandoffCapsule | undefined,
+    {
+      mode,
+      selectedDecisions,
+      selectedNegativeSpace,
+      includeGit = true,
+      customBrief,
+      attachedThreads,
+      handoffReturn
+    }: {
+      mode: HandoffMode | ContextMode
+      selectedDecisions?: string[]
+      selectedNegativeSpace?: string[]
+      includeGit?: boolean
+      customBrief?: string
+      attachedThreads?: Omit<AttachedThreadRef, 'threadId'>[]
+      handoffReturn?: HandoffReturnPayload
+    }
   ): { contextMode: ContextMode; context: PromptContextPayload; detailParts: string[] } {
-    const contextMode: ContextMode = modeToUse === 'cold-read' ? 'cold-read' : modeToUse === 'full' ? 'full' : 'relay'
-    const selectedDecisions = contextMode === 'cold-read' ? [] : options.selectedDecisions
-    const decisionTexts = contextMode === 'cold-read'
+    const contextMode: ContextMode = mode === 'cold-read' ? 'cold-read' : mode === 'full' ? 'full' : 'relay'
+    const decisions = contextMode === 'cold-read' || !capsule
       ? undefined
-      : capsule.decisions.filter(d => selectedDecisions.includes(d.id)).map(d => d.summary)
-    const negativeTexts = capsule.negativeSpace
-      .filter(n => options.selectedNegativeSpace.includes(n.id))
-      .map(n => n.summary)
-    const undoneFiles = capsule.checkpoint?.undoneFiles?.length ? capsule.checkpoint.undoneFiles : undefined
-    const touchedFiles = capsule.touchedFiles.length ? capsule.touchedFiles : undefined
-    const git = options.includeGit && capsule.git.isRepo ? $state.snapshot(capsule.git) : undefined
-    const customBrief = options.customBrief?.trim()
-
-    let context: PromptContextPayload
-    if (customBrief && contextMode === 'relay') {
-      context = { mode: 'relay', brief: customBrief, undoneFiles }
-    } else if (contextMode === 'full') {
-      context = {
-        mode: 'full',
-        transcript: recentTranscriptFor(source, capsule),
-        git,
-        negativeSpace: negativeTexts,
-        touchedFiles,
-        undoneFiles
-      }
-    } else {
-      context = {
-        mode: contextMode,
-        git,
-        decisions: decisionTexts,
-        negativeSpace: negativeTexts,
-        touchedFiles,
-        undoneFiles,
-        recentReplies: contextMode === 'relay' && capsule.recentReplies?.length
-          ? capsule.recentReplies.map(r => ({ agent: r.agent, text: r.text }))
-          : undefined,
-        readOnly: contextMode === 'cold-read' ? true : undefined
-      }
-    }
-
+      : (selectedDecisions ? capsule.decisions.filter(d => selectedDecisions.includes(d.id)) : capsule.decisions).map(d => d.summary)
+    const negativeSpace = capsule
+      ? (selectedNegativeSpace ? capsule.negativeSpace.filter(n => selectedNegativeSpace.includes(n.id)) : capsule.negativeSpace).map(n => n.summary)
+      : undefined
+    const undoneFiles = capsule?.checkpoint?.undoneFiles?.length ? capsule.checkpoint.undoneFiles : undefined
+    const touchedFiles = capsule?.touchedFiles?.length ? capsule.touchedFiles : undefined
+    const git = includeGit && capsule?.git.isRepo ? $state.snapshot(capsule.git) : undefined
+    const brief = customBrief?.trim()
+    const context: PromptContextPayload = brief && contextMode === 'relay'
+      ? { mode: 'relay', brief, undoneFiles }
+      : {
+          mode: contextMode,
+          git,
+          decisions: contextMode === 'relay' ? decisions : undefined,
+          negativeSpace,
+          touchedFiles,
+          undoneFiles,
+          recentReplies: contextMode === 'relay' && capsule?.recentReplies?.length
+            ? capsule.recentReplies.map(({ agent, text }) => ({ agent, text }))
+            : undefined,
+          transcript: contextMode === 'full' ? recentTranscriptFor(source, capsule) : undefined,
+          attachedThreads,
+          ...(handoffReturn && { handoffReturn }),
+          readOnly: contextMode === 'cold-read' ? true : undefined
+        }
     const detailParts: string[] = []
-    if (options.includeGit && capsule.git.isRepo) {
-      detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
-    }
-    if (decisionTexts?.length) detailParts.push(`Plan: ${decisionTexts.join('; ')}`)
-    if (negativeTexts.length) detailParts.push(`What went wrong: ${negativeTexts.join('; ')}`)
+    if (git) detailParts.push(`Git: ${git.branch || 'detached'} (${git.changedFiles.length} changed)`)
+    if (decisions?.length) detailParts.push(`Plan: ${decisions.join('; ')}`)
+    if (negativeSpace?.length) detailParts.push(`What went wrong: ${negativeSpace.join('; ')}`)
+    if (attachedThreads?.length) detailParts.push(`Attached: ${attachedThreads.map(a => a.title).join(', ')}`)
     return { contextMode, context, detailParts }
   }
 
@@ -1233,8 +1214,7 @@
           : []
       if (!targets.length) return
       const subagentMode: SubagentMode = options.subagentMode ?? (options.mode === 'cold-read' ? 'read-only' : 'edit')
-      const modeForContext: HandoffMode = options.mode
-      const { context } = buildHandoffPayload(source, effectiveCapsule, options, modeForContext)
+      const { context } = buildContextPayload(source, effectiveCapsule, options)
       const parentSessionId = source.terminal ? source.id : activeSession(source).sessionId
       const isolateWorktree = subagentMode === 'edit' && options.isolateWorktree && capsule.git.isRepo && capsule.git.hasHead !== false
       const spawned = await Promise.allSettled(targets.map(agent =>
@@ -1270,41 +1250,21 @@
         return
       }
       if (options.archiveSource && canArchive(source)) archiveThreads([source])
+      const banner = 'Handoff brief copied — paste into Claude Code'
       const existing = threads.find(t => t.terminal && !t.closed && t.project.path === source.project.path)
       if (existing) {
-        existing.terminalBanner = 'Handoff brief copied — paste into Claude Code'
+        existing.terminalBanner = banner
         select(existing)
         return
       }
-      terminalCount++
-      const term: Thread = {
-        id: crypto.randomUUID(),
-        project: source.project,
-        agent: 'claude',
-        terminal: true,
-        title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
-        messages: [],
-        busy: false,
-        closed: false,
-        draft: '',
-        terminalBanner: 'Handoff brief copied — paste into Claude Code',
-        handoff: {
-          parentThreadId: source.id,
-          parentTitle: source.title,
-          parentAgents,
-          mode: 'capsule',
-          fromMessageId,
-          fromMessageExcerpt: capsule.fromMessageLabel,
-          origin: 'handoff'
-        }
-      }
-      select(addThread(term))
+      select(createTerminalThread(source.project, {
+        terminalBanner: banner,
+        handoff: { parentThreadId: source.id, parentTitle: source.title, parentAgents }
+      }))
       return
     }
 
-    const targets: AgentId[] = options.targets?.length
-      ? options.targets
-      : [options.target as AgentId]
+    const targets: AgentId[] = options.targets?.length ? options.targets : [options.target as AgentId]
     const isFanout = targets.length > 1
     const createdThreads: Thread[] = []
 
@@ -1326,8 +1286,9 @@
       let modeToUse: HandoffMode = isFanout && options.mode === 'fork' ? 'capsule' : options.mode
       const canForkTarget = capsule.canNativeForkByAgent?.[targetAgent] ?? (targetAgent === source.agent && capsule.canNativeFork)
       const branchedMessage = fromMessageId ? source.messages.find(m => m.id === fromMessageId) : undefined
-      const branchAgentMatches = !fromMessageId || (branchedMessage ? (branchedMessage.agent ?? source.agent) === targetAgent : false)
-      const canForkAtPoint = !fromMessageId || (!!capsule.fromCursor && branchAgentMatches)
+      const canForkAtPoint = !fromMessageId || (!!capsule.fromCursor && !!branchedMessage && (branchedMessage.agent ?? source.agent) === targetAgent)
+      let forked = false
+      let forkedSettings: AgentSettings | undefined
 
       if (!isFanout && modeToUse === 'fork' && canForkTarget && canForkAtPoint && !source.terminal) {
         try {
@@ -1341,42 +1302,12 @@
             cursor: fromMessageId ? capsule.fromCursor : undefined
           }))
           if (res.forked) {
-            const forked: Thread = {
-              id: newThreadId,
-              project: targetProject,
-              agent: targetAgent,
-              settings: res.settings,
-              title: goalText ? titleFrom(goalText) : source.title,
-              messages: [],
-              busy: false,
-              closed: false,
-              draft: goalText,
-              participants: [targetAgent],
-              handoff: {
-                parentThreadId: source.id,
-                parentTitle: source.title,
-                parentAgents,
-                mode: 'fork',
-                fromMessageId,
-                fromMessageExcerpt: capsule.fromMessageLabel,
-                origin: 'handoff'
-              },
-              worktree
-            }
-            ensureSessions(forked)
-            append(forked, {
-              type: 'divider',
-              text: `Forked from “${source.title}”`,
-              agent: targetAgent,
-              linkedThreadId: source.id
-            }, { agent: targetAgent, sessionId: newThreadId })
-            const created = addThread(forked)
-            await applyTargetChoices(created, options.targetChoices)
-            createdThreads.push(created)
-            continue
+            forked = true
+            forkedSettings = res.settings
+          } else {
+            error = 'Couldn’t copy the full history, so this was handed off with a summary. ' + (res.reason ?? '')
+            modeToUse = 'capsule'
           }
-          error = 'Couldn’t copy the full history, so this was handed off with a summary. ' + (res.reason ?? '')
-          modeToUse = 'capsule'
         } catch (e) {
           error = 'Couldn’t copy the full history, so this was handed off with a summary. ' + errorText(e)
           modeToUse = 'capsule'
@@ -1385,44 +1316,31 @@
         modeToUse = 'capsule'
       }
 
-      const { contextMode, context, detailParts } = buildHandoffPayload(source, effectiveCapsule, options, modeToUse)
-      const handedOff: Thread = {
+      const payload = forked ? undefined : buildContextPayload(source, effectiveCapsule, { ...options, mode: modeToUse })
+      const nextThread = createThread({
         id: newThreadId,
         project: targetProject,
         agent: targetAgent,
+        settings: forkedSettings,
         title: goalText ? titleFrom(goalText) : source.title,
-        messages: [],
-        busy: false,
-        closed: false,
         draft: goalText,
-        participants: [targetAgent],
-        pendingContextMode: contextMode,
-        pendingContext: context,
-        handoff: {
-          parentThreadId: source.id,
-          parentTitle: source.title,
-          parentAgents,
-          mode: modeToUse,
-          fromMessageId,
-          fromMessageExcerpt: capsule.fromMessageLabel,
-          origin: isFanout ? 'fanout' : 'handoff'
-        },
+        pendingContextMode: payload?.contextMode,
+        pendingContext: payload?.context,
+        handoff: { parentThreadId: source.id, parentTitle: source.title, parentAgents },
         worktree
-      }
-      const sessions = ensureSessions(handedOff)
-      if (contextMode === 'cold-read' && sessions[targetAgent]) {
-        sessions[targetAgent]!.role = 'cold-read'
-      }
-      append(handedOff, {
+      })
+      const sessions = ensureSessions(nextThread)
+      if (payload?.contextMode === 'cold-read' && sessions[targetAgent]) sessions[targetAgent]!.role = 'cold-read'
+      append(nextThread, {
         type: 'divider',
-        text: `Handed off from “${source.title}” · ${contextModes[contextMode].label}`,
+        text: forked ? `Forked from “${source.title}”` : `Handed off from “${source.title}” · ${contextModes[payload!.contextMode].label}`,
         agent: targetAgent,
-        contextMode,
-        contextDetail: detailParts.join('\n') || undefined,
+        contextMode: payload?.contextMode,
+        contextDetail: payload?.detailParts.join('\n') || undefined,
         linkedThreadId: source.id
       }, { agent: targetAgent, sessionId: newThreadId })
 
-      const created = addThread(handedOff)
+      const created = addThread(nextThread)
       await applyTargetChoices(created, options.targetChoices)
       createdThreads.push(created)
     }
@@ -1431,14 +1349,10 @@
     if (options.archiveSource && canArchive(source)) archiveThreads([source])
     select(createdThreads[0])
     if (options.sendNow && goalText) {
-      const first = createdThreads[0]
-      first.draft = ''
-      const launches = [deliver(first, { id: crypto.randomUUID(), text: goalText })]
-      for (const extra of createdThreads.slice(1)) {
-        extra.draft = ''
-        launches.push(deliver(extra, { id: crypto.randomUUID(), text: goalText }))
-      }
-      await Promise.allSettled(launches)
+      await Promise.allSettled(createdThreads.map(t => {
+        t.draft = ''
+        return deliver(t, { id: crypto.randomUUID(), text: goalText })
+      }))
     }
   }
 
@@ -1448,8 +1362,7 @@
     const capsule = handoffCapsule
     const fromMessageId = handoffFromMessageId
     const suggestionId = handoffPreset?.suggestionId
-    clearHandoff()
-    panel = undefined
+    closePanel()
     await runHandoff(source, capsule, options, fromMessageId, suggestionId)
   }
 
@@ -1471,12 +1384,11 @@
     })
   }
 
-  async function acceptHandoffSuggestion(suggestion: HandoffSuggestion, sendNow: boolean) {
+  async function acceptHandoffSuggestion(suggestion: HandoffSuggestion) {
     if (!active || !workspace) return
     const source = active
-    const ws = workspace
     const isAvailableTarget = (target?: AgentId | 'claude-terminal'): boolean =>
-      target === 'claude-terminal' ? !!ws.claudeTerminal : !!target && chatAvailable(ws.launchers[target])
+      target === 'claude-terminal' ? !!workspace!.claudeTerminal : !!target && availableAgents.includes(target)
     if (suggestion.targetAgent && !isAvailableTarget(suggestion.targetAgent)) {
       const label = suggestion.targetAgent === 'claude-terminal' ? 'Claude Code terminal' : agents[suggestion.targetAgent].name
       error = `${label} isn’t available. Choose another agent in Hand off.`
@@ -1484,26 +1396,14 @@
       return
     }
     const target = suggestion.targetAgent
-      ?? agentIds.find(a => a !== source.agent && chatAvailable(ws.launchers[a]))
-      ?? (chatAvailable(ws.launchers[source.agent]) ? source.agent : undefined)
+      ?? availableAgents.find(a => a !== source.agent)
+      ?? (availableAgents.includes(source.agent) ? source.agent : undefined)
     if (!target) {
       error = 'No agent is available to hand off to.'
       return
     }
     try {
-      const capsule = await api.prepareHandoff($state.snapshot({
-        threadId: source.id,
-        project: source.project.path,
-        sourceSessionIds: source.terminal ? [] : threadSessionIds(source),
-        activeSessionId: source.terminal ? undefined : activeSession(source).sessionId,
-        sourceTitle: source.title,
-        sourceAgents: source.terminal ? ['claude'] : threadParticipants(source),
-        rejectedReviews: source.rejectedReviews?.map(r => ({
-          id: r.id, agent: r.agent, summary: r.summary, turnIndex: r.turnIndex
-        })),
-        fallbackMessages: fallbackMessagesFor(source)
-      }))
-      syncRejectedReviews(source, capsule)
+      const capsule = await prepareCapsule(source)
       const mode: HandoffMode = suggestion.mode ?? 'capsule'
       await runHandoff(source, capsule, {
         target,
@@ -1515,7 +1415,7 @@
         isolateWorktree: !!suggestion.isolateWorktree && capsule.git.isRepo && capsule.git.hasHead !== false,
         seedDirtyChanges: suggestion.seedDirtyChanges ?? true,
         archiveSource: false,
-        sendNow,
+        sendNow: true,
         intent: 'thread',
         customBrief: suggestion.brief
       }, undefined, suggestion.id)
@@ -1524,8 +1424,8 @@
     }
   }
 
-  async function openReturn(child?: Thread) {
-    const targetChild = child ?? active
+  async function openReturn() {
+    const targetChild = active
     const targetParent = targetChild ? parentThreadOf(threads, targetChild) : undefined
     if (!targetChild || !targetParent || targetParent.terminal || !workspace) return
     const token = ++returnToken
@@ -1535,28 +1435,12 @@
     returnHasUnappliedWorktree = false
     returnOpen = true
     const [capsuleRes, workRes] = await Promise.allSettled([
-      api.prepareHandoff($state.snapshot({
-        threadId: targetChild.id,
-        project: targetChild.project.path,
-        sourceSessionIds: targetChild.terminal ? [] : threadSessionIds(targetChild),
-        activeSessionId: targetChild.terminal ? undefined : activeSession(targetChild).sessionId,
-        sourceTitle: targetChild.title,
-        sourceAgents: targetChild.terminal ? ['claude'] : threadParticipants(targetChild),
-        rejectedReviews: targetChild.rejectedReviews?.map(r => ({
-          id: r.id, agent: r.agent, summary: r.summary, turnIndex: r.turnIndex
-        })),
-        fallbackMessages: fallbackMessagesFor(targetChild)
-      })),
-      targetChild.worktree ? api.worktreeWork(targetChild.worktree.path) : Promise.resolve(undefined)
+      prepareCapsule(targetChild),
+      targetChild.worktree ? unsavedWork(targetChild.worktree) : Promise.resolve(undefined)
     ])
     if (token !== returnToken) return
-    if (capsuleRes.status === 'fulfilled') {
-      syncRejectedReviews(targetChild, capsuleRes.value)
-      returnCapsule = capsuleRes.value
-    }
-    if (workRes.status === 'fulfilled' && workRes.value) {
-      returnHasUnappliedWorktree = workRes.value.files > 0 || workRes.value.commits > 0
-    }
+    if (capsuleRes.status === 'fulfilled') returnCapsule = capsuleRes.value
+    if (workRes.status === 'fulfilled') returnHasUnappliedWorktree = !!workRes.value
   }
 
   async function finishReturn(
@@ -1567,12 +1451,8 @@
     appliedToProject = false
   ) {
     const summary = options.summary.trim()
-    if (child.handoff) {
-      child.handoff.returnedAt = Date.now()
-      child.handoff.returnSummary = summary
-    }
+    if (child.handoff) child.handoff.returnedAt = Date.now()
     const payload: HandoffReturnPayload = {
-      childThreadId: child.id,
       childTitle: child.title,
       childAgents: child.terminal ? ['claude'] : threadParticipants(child),
       summary,
@@ -1597,11 +1477,8 @@
     const promptText = `Review the returned work from “${child.title}” and continue.`
     if (options.sendNow) {
       const returnMessage: QueuedMessage = { id: crypto.randomUUID(), text: promptText, handoffReturn: payload }
-      if (parent.busy) {
-        queueMessage(parent, returnMessage)
-      } else {
-        await deliver(parent, returnMessage)
-      }
+      if (parent.busy) queueMessage(parent, returnMessage)
+      else await deliver(parent, returnMessage)
     } else {
       parent.pendingReturn = payload
       if (!parent.draft.trim()) parent.draft = promptText
@@ -1617,8 +1494,7 @@
     if (!child || !parent) return
     let appliedToProject = false
     if (options.applyWorktree && child.worktree) {
-      const target: WorktreeTarget = { worktree: child.worktree, thread: child }
-      const applied = await applyWorktreeTarget(target, undefined, { child, parent, options, capsule })
+      const applied = await applyWorktreeTarget({ worktree: child.worktree, thread: child }, undefined, { child, parent, options, capsule })
       if (!applied) return
       appliedToProject = true
     }
@@ -1633,18 +1509,25 @@
     void api.messageSubagent({ id: subId, text }).catch(e => error = errorText(e))
   }
 
+  function subagentWorktreeTarget(subId: string): WorktreeTarget | undefined {
+    const sub = active && findSubagent(active, subId)
+    return active && sub?.worktree ? { worktree: sub.worktree, thread: active, subagentId: sub.id } : undefined
+  }
+
+  function reportWorktreeError(target: WorktreeTarget, e: unknown) {
+    const msg = errorText(e)
+    if (target.subagentId) error = msg
+    else worktreeMessage = { text: msg, tone: 'warn' }
+  }
+
   async function applySubagentWorktree(subId: string) {
-    const thread = active
-    const sub = thread && findSubagent(thread, subId)
-    if (!thread || !sub?.worktree) return
-    await applyWorktreeTarget({ worktree: sub.worktree, thread, subagentId: sub.id })
+    const target = subagentWorktreeTarget(subId)
+    if (target) await applyWorktreeTarget(target)
   }
 
   async function discardSubagentWorktree(subId: string) {
-    const thread = active
-    const sub = thread && findSubagent(thread, subId)
-    if (!thread || !sub?.worktree) return
-    await discardWorktreeTarget({ worktree: sub.worktree, thread, subagentId: sub.id })
+    const target = subagentWorktreeTarget(subId)
+    if (target) await discardWorktreeTarget(target)
   }
 
   async function openSubagentAsThread(subId: string) {
@@ -1662,17 +1545,10 @@
     const newThreadId = crypto.randomUUID()
     try {
       const res = await api.promoteSubagent(sub.id, newThreadId)
-      const isActiveRun = false
       const targetProject = sub.worktree
         ? { name: source.project.name, path: sub.worktree.path }
         : source.project
-      const transferredReviews = (source.reviews ?? [])
-        .filter(r => r.subagentId === sub.id)
-        .map(({ subagentId: _sid, subagentTitle: _st, ...r }) => ({ ...r, sessionId: sub.id }))
-      if (transferredReviews.length) {
-        source.reviews = source.reviews?.filter(r => r.subagentId !== sub.id)
-      }
-      const promoted: Thread = {
+      const promoted = createThread({
         id: newThreadId,
         project: targetProject,
         agent: sub.agent,
@@ -1690,20 +1566,13 @@
           },
           ...$state.snapshot(sub.messages)
         ],
-        reviews: transferredReviews.length ? transferredReviews : undefined,
-        busy: isActiveRun,
-        closed: false,
-        draft: '',
-        participants: [sub.agent],
         worktree: sub.worktree ? $state.snapshot(sub.worktree) : undefined,
         handoff: {
           parentThreadId: source.id,
           parentTitle: source.title,
-          parentAgents: source.terminal ? ['claude'] : threadParticipants(source),
-          mode: sub.mode === 'read-only' ? 'cold-read' : 'capsule',
-          origin: 'promoted-subagent'
+          parentAgents: source.terminal ? ['claude'] : threadParticipants(source)
         }
-      }
+      })
       // SubagentManager adopts the live Session under sub.id, so bind the promoted thread's sessionId to sub.id.
       promoted.sessions = {
         [sub.agent]: {
@@ -1713,14 +1582,13 @@
           settings: res.settings,
           usage: sub.usage,
           steerable: sub.steerable,
-          busy: isActiveRun,
+          busy: false,
           closed: false,
           lastSeenTurnIndex: Math.max(1, turnCount(promoted))
         }
       }
       sub.promotedThreadId = newThreadId
-      const created = addThread(promoted)
-      select(created)
+      select(addThread(promoted))
     } catch (e) {
       error = 'Couldn’t open subagent as thread. ' + errorText(e)
     }
@@ -1754,21 +1622,23 @@
         show('Resolve conflicts')
         return false
       }
-      if (panel === 'Resolve conflicts') panel = undefined
-      conflictTarget = undefined
       const followReturn = returnPending ?? pendingReturnAfterConflict
-      pendingReturnAfterConflict = undefined
+      if (panel === 'Resolve conflicts') closePanel()
+      else {
+        conflictTarget = undefined
+        pendingReturnAfterConflict = undefined
+      }
       if (res.applied && followReturn && !returnPending) {
         await finishReturn(followReturn.child, followReturn.parent, followReturn.options, followReturn.capsule, true)
       }
       return res.applied
     } catch (e) {
-      if (panel === 'Resolve conflicts') panel = undefined
-      conflictTarget = undefined
-      pendingReturnAfterConflict = undefined
-      const msg = errorText(e)
-      if (target.subagentId) error = msg
-      else worktreeMessage = { text: msg, tone: 'warn' }
+      if (panel === 'Resolve conflicts') closePanel()
+      else {
+        conflictTarget = undefined
+        pendingReturnAfterConflict = undefined
+      }
+      reportWorktreeError(target, e)
       return false
     } finally {
       worktreeBusy = false
@@ -1777,8 +1647,7 @@
 
   async function applyActiveWorktree(resolution?: Resolution) {
     const target = conflictTarget ?? (active?.worktree ? { worktree: active.worktree, thread: active } : undefined)
-    if (!target) return
-    await applyWorktreeTarget(target, resolution)
+    if (target) await applyWorktreeTarget(target, resolution)
   }
 
   // Every thread that was in it carries on in the project.
@@ -1811,9 +1680,7 @@
       leaveWorktree(target.worktree)
       discardTarget = undefined
     } catch (e) {
-      const msg = errorText(e)
-      if (target.subagentId) error = msg
-      else worktreeMessage = { text: msg, tone: 'warn' }
+      reportWorktreeError(target, e)
     } finally {
       worktreeBusy = false
     }
@@ -1821,8 +1688,7 @@
 
   async function discardActiveWorktree(confirmed = false) {
     const target = discardTarget ?? (active?.worktree ? { worktree: active.worktree, thread: active } : undefined)
-    if (!target) return
-    await discardWorktreeTarget(target, confirmed)
+    if (target) await discardWorktreeTarget(target, confirmed)
   }
 
   // Why the changes were made, for an agent that only sees the changes.
@@ -1896,10 +1762,9 @@
     const worktree = await api.createWorktree(project.path, title.slice(0, 100), { branch, latest: true })
     draft.draft = ''
     draft.attachments = undefined
-    const thread = addThread({
-      id: crypto.randomUUID(), project: { name: project.name, path: worktree.path }, agent, title, titled: 'user', issue, worktree,
-      messages: [], busy: false, closed: false, draft: '', participants: [agent]
-    })
+    const thread = addThread(createThread({
+      project: { name: project.name, path: worktree.path }, agent, title, titled: 'user', issue, worktree
+    }))
     select(thread)
     try {
       if (customized && settings) await copySettings(thread, settings)
@@ -1915,7 +1780,7 @@
   // A worktree gets a new session, which would start with the agent's own defaults.
   async function copySettings(thread: Thread, settings: AgentSettings) {
     const session = activeSession(thread)
-    const request = { id: session.sessionId, agent: thread.agent, project: thread.project.path, threadId: thread.id }
+    const request = sessionRequest(thread, session)
     session.configuring = thread.configuring = true
     try {
       let current = await api.configure(request)
@@ -1946,12 +1811,7 @@
     if (!project) await openProject()
     if (!project) return
     // This is a new, interactive process. Never forward the composer draft.
-    terminalCount++
-    select(addThread({
-      id: crypto.randomUUID(), project, agent: 'claude', terminal: true,
-      title: 'Claude Code terminal' + (terminalCount > 1 ? ' ' + terminalCount : ''),
-      messages: [], busy: false, closed: false, draft: ''
-    }))
+    select(createTerminalThread(project))
   }
 
   function showTerminal() {
@@ -2064,11 +1924,10 @@
     if (!active) {
       const promoted = drafts[draftAgent]
       forgetPreload(promoted.id)
-      const created: Thread = {
+      const created = createThread({
         id: promoted.id, project, agent: promoted.agent, settings: promoted.settings, commands: promoted.commands, usage: promoted.usage, steerable: promoted.steerable,
-        title: titleFrom(text || message.attachments?.[0].name || ''), messages: promoted.notices ?? [], busy: false, closed: false, draft: '',
-        participants: [promoted.agent]
-      }
+        title: titleFrom(text || message.attachments?.[0].name || ''), messages: promoted.notices ?? []
+      })
       ensureSessions(created)
       active = addThread(created)
       tick().then(() => composer?.focus())
@@ -2127,18 +1986,13 @@
       delete thread.sessions![id]
     }
     const users = thread.messages.filter(m => m.type === 'user' && !m.steered)
-    thread.sessions![agent] = {
+    const nextSession = thread.sessions![agent] = {
       sessionId, agent, role, settings: result.settings, busy: false, closed: false,
       lastSeenTurnIndex: result.forked ? users.findLastIndex(m => (m.agent ?? agent) === agent) + 1 : 0
     }
     const left = new Set(thread.messages.map(m => m.agent))
     thread.participants = thread.participants?.filter(id => id === agent || left.has(id))
-    thread.agent = agent
-    thread.closed = false
-    thread.settings = result.settings
-    thread.commands = undefined
-    thread.usage = undefined
-    thread.steerable = undefined
+    syncThreadFromSession(thread, nextSession)
     thread.reviews = []
     thread.pendingContextMode = startsOver(thread) ? 'full' : joined
     await deliver(thread, { id: crypto.randomUUID(), text, attachments })
@@ -2146,11 +2000,7 @@
 
   async function deliver(thread: Thread, message: QueuedMessage, queued = false) {
     const { text, attachments } = message
-    if (thread.archived) {
-      thread.archived = false
-      thread.archivedAt = undefined
-      clearUndoFor(thread.id)
-    }
+    unarchiveSession(thread)
     dormant.delete(thread.id)
     const session = activeSession(thread)
     if (session.closed) return restore()
@@ -2163,6 +2013,9 @@
     const restarted = startsOver(thread)
     const bridgeNeeded = !prebuiltContext && needsContextBridge(thread, usedAgent)
     const attached = thread.attachedThreads ?? []
+    const attachedPayload = attached.length
+      ? attached.map(({ title, agents, summary, touchedFiles }) => ({ title, agents, summary, touchedFiles }))
+      : undefined
     const contextMode = nextContextMode(thread)
 
     function restore() {
@@ -2177,81 +2030,46 @@
       }
     }
 
-    thread.busy = true
-    thread.stopping = false
+    function restorePending() {
+      restore()
+      if (prebuiltContext) thread.pendingContext = prebuiltContext
+      else if (bridgeNeeded) thread.pendingContextMode = contextMode
+      if (consumedPendingReturn && handoffReturn) thread.pendingReturn = handoffReturn
+    }
+
+    thread.busy = session.busy = true
+    thread.stopping = session.stopping = false
     thread.attention = undefined
-    thread.outcome = undefined
-    session.busy = true
-    session.stopping = false
-    session.outcome = undefined
+    thread.outcome = session.outcome = undefined
     void api.dismissNotification(thread.id).catch(() => {})
 
     let context: PromptContextPayload | undefined
     if (prebuiltContext) {
       thread.pendingContext = undefined
-      context = (attached.length || handoffReturn)
-        ? {
-            ...prebuiltContext,
-            ...(attached.length && {
-              attachedThreads: attached.map(a => ({ title: a.title, agents: a.agents, summary: a.summary, touchedFiles: a.touchedFiles }))
-            }),
-            ...(handoffReturn && { handoffReturn })
-          }
+      context = (attachedPayload || handoffReturn)
+        ? { ...prebuiltContext, ...(attachedPayload && { attachedThreads: attachedPayload }), ...(handoffReturn && { handoffReturn }) }
         : prebuiltContext
-    } else if (bridgeNeeded || attached.length || handoffReturn) {
-      const attachedPayload = attached.length
-        ? attached.map(a => ({ title: a.title, agents: a.agents, summary: a.summary, touchedFiles: a.touchedFiles }))
-        : undefined
+    } else if (bridgeNeeded || attachedPayload || handoffReturn) {
       if (bridgeNeeded) {
         let capsule: HandoffCapsule | undefined
         try {
-          capsule = await api.prepareHandoff($state.snapshot({
-            threadId: thread.id,
-            project: thread.project.path,
+          capsule = await prepareCapsule(thread, {
             sourceSessionIds: threadSessionIds(thread).filter(sid => sid !== usedSessionId),
-            activeSessionId: usedSessionId,
-            sourceTitle: thread.title,
             sourceAgents: threadParticipants(thread).filter(a => a !== usedAgent),
-            targetAgent: usedAgent,
-            rejectedReviews: thread.rejectedReviews?.map(r => ({
-              id: r.id, agent: r.agent, summary: r.summary, turnIndex: r.turnIndex
-            })),
-            fallbackMessages: fallbackMessagesFor(thread)
-          }))
-          syncRejectedReviews(thread, capsule)
+            targetAgent: usedAgent
+          })
         } catch {
           // Proceed with client-side context if prepareHandoff fails.
         }
-        const decisions = contextMode === 'cold-read' ? undefined : capsule?.decisions.map(d => d.summary)
-        const negativeSpace = capsule?.negativeSpace.map(n => n.summary)
-        const transcript = contextMode === 'full' ? recentTranscriptFor(thread, capsule) : undefined
-        context = {
-          mode: contextMode,
-          git: capsule?.git.isRepo ? capsule.git : undefined,
-          decisions,
-          negativeSpace,
-          touchedFiles: capsule?.touchedFiles?.length ? capsule.touchedFiles : undefined,
-          undoneFiles: capsule?.checkpoint?.undoneFiles?.length ? capsule.checkpoint.undoneFiles : undefined,
-          recentReplies: contextMode === 'relay' && capsule?.recentReplies?.length
-            ? capsule.recentReplies.map(r => ({ agent: r.agent, text: r.text }))
-            : undefined,
-          transcript,
-          attachedThreads: attachedPayload,
-          ...(handoffReturn && { handoffReturn }),
-          readOnly: contextMode === 'cold-read' ? true : undefined
-        }
-        const detailParts: string[] = []
-        if (capsule?.git.isRepo) detailParts.push(`Git: ${capsule.git.branch || 'detached'} (${capsule.git.changedFiles.length} changed)`)
-        if (decisions?.length) detailParts.push(`Plan: ${decisions.join('; ')}`)
-        if (negativeSpace?.length) detailParts.push(`What went wrong: ${negativeSpace.join('; ')}`)
-        if (attached.length) detailParts.push(`Attached: ${attached.map(a => a.title).join(', ')}`)
+        const built = buildContextPayload(thread, capsule, { mode: contextMode, attachedThreads: attachedPayload, handoffReturn })
+        context = built.context
         session.role = contextMode === 'cold-read' ? 'cold-read' : 'driver'
         append(thread, {
           type: 'divider',
           text: `${agents[usedAgent].name} ${restarted ? 'started a new session' : 'joined'} · ${contextModes[contextMode].label}`,
           agent: usedAgent,
           contextMode,
-          contextDetail: detailParts.join('\n') || undefined
+          contextDetail: built.detailParts.join('\n') || undefined
         }, { agent: usedAgent, sessionId: usedSessionId })
       } else {
         context = {
@@ -2284,14 +2102,8 @@
       const outcome: PromptOutcome = raw ?? (session.stopping ? 'stopped' : 'completed')
       session.outcome = outcome
       if (thread.agent === usedAgent) thread.outcome = outcome
-      if (outcome === 'unsent') {
-        restore()
-        if (prebuiltContext) thread.pendingContext = prebuiltContext
-        else if (bridgeNeeded) thread.pendingContextMode = contextMode
-        if (consumedPendingReturn && handoffReturn) thread.pendingReturn = handoffReturn
-      } else {
-        session.lastSeenTurnIndex = turnCount(thread)
-      }
+      if (outcome === 'unsent') restorePending()
+      else session.lastSeenTurnIndex = turnCount(thread)
       const viewing = active === thread && windowFocused
       if (outcome !== 'completed' && outcome !== 'stopped' && thread.queue?.length) thread.queuePaused = true
       if (outcome === 'stopped') {
@@ -2315,18 +2127,11 @@
       if (thread.agent === usedAgent) thread.outcome = 'failed'
       if (active !== thread || !windowFocused) thread.attention = 'problem'
       notify(thread, 'ran into a problem', 'attention', usedAgent)
-      restore()
+      restorePending()
       if (thread.queue?.length) thread.queuePaused = true
-      if (prebuiltContext) thread.pendingContext = prebuiltContext
-      else if (bridgeNeeded) thread.pendingContextMode = contextMode
-      if (consumedPendingReturn && handoffReturn) thread.pendingReturn = handoffReturn
     } finally {
-      session.busy = false
-      session.stopping = false
-      if (thread.agent === usedAgent) {
-        thread.busy = false
-        thread.stopping = false
-      }
+      session.busy = session.stopping = false
+      if (thread.agent === usedAgent) thread.busy = thread.stopping = false
     }
     runQueue(thread)
   }
@@ -2334,17 +2139,11 @@
   async function closeSession(thread: Thread) {
     const { id, worktree } = thread
     const heir = heirOf(thread)
-    const subWorktrees = unsharedSubagentWorktrees(thread)
+    const discardList = ownedWorktrees(thread)
     stopReview(thread)
     const ownedSessionIds = threadSessionIds(thread).filter(sid => !isSessionOwnedByOther(thread, sid))
     await Promise.allSettled(ownedSessionIds.map(sid => api.closeSession(sid)))
-    if (heir) {
-      heir.worktree ??= worktree
-    } else if (worktree) {
-      void api.discardWorktree(worktree.path)
-        .then(() => leaveWorktree(worktree))
-        .catch(e => error = `Couldn’t delete the worktree in ${worktree.path}. ` + errorText(e))
-    }
+    if (heir) heir.worktree ??= worktree
     for (const other of threads) {
       if (other === thread) continue
       for (const sub of other.subagents ?? []) {
@@ -2357,11 +2156,10 @@
         }
       }
     }
-    for (const subWt of subWorktrees) {
-      if (worktree && subWt.path === worktree.path) continue
-      void api.discardWorktree(subWt.path)
-        .then(() => leaveWorktree(subWt))
-        .catch(e => error = `Couldn’t delete the worktree in ${subWt.path}. ` + errorText(e))
+    for (const wt of discardList) {
+      void api.discardWorktree(wt.path)
+        .then(() => leaveWorktree(wt))
+        .catch(e => error = `Couldn’t delete the worktree in ${wt.path}. ` + errorText(e))
     }
     clearUndoFor(id)
     threads = threads.filter(t => t.id !== id)
@@ -2575,12 +2373,11 @@
             onexport={() => active && exportTranscript(active)}
             onhandoff={() => openHandoff()}
             onspawnsubagent={!active.terminal ? () => openHandoff(undefined, { intent: 'subagent' }) : undefined}
-            onreturn={activeParent && !activeParent.terminal ? () => openReturn() : undefined}
-            hasParent={!!activeParent && !activeParent.terminal}
+            onreturn={canReturn ? openReturn : undefined}
             {showOverview}
             onoverview={() => document.getElementById('blackboard')?.showPopover()}
             onarchive={() => active && archiveThreads([active])}
-            onunarchive={() => active && unarchiveSession(active, false)}
+            onunarchive={() => active && unarchiveSession(active)}
             onreveal={() => active && reveal(active.project.path)} />
           <button class="icon" title={active.archived ? 'Delete session' : 'Close session'} aria-label="Close session"
             onclick={() => active && confirmClose(active)}><X size={17} /></button>
@@ -2590,7 +2387,7 @@
           parent={activeParent}
           children={activeChildren}
           onselectthread={selectThreadById}
-          onreturn={activeParent && !activeParent.terminal ? () => openReturn() : undefined}
+          onreturn={canReturn ? openReturn : undefined}
           onopenoverview={showOverview ? () => document.getElementById('blackboard')?.showPopover() : undefined}
           onopen={open => lineageOpen = open}
         />
@@ -2677,12 +2474,10 @@
                   <ChangesView {thread} reviewers={changeReviewers} bind:turn={reviewedTurn} ontoggle={turn => toggleTurn(thread, turn)}
                     onreviewed={agent => notify(thread, 'finished its review', 'completion', agent)} />
                 {/if}
+                {#if thread.reviews?.length}
+                  <ReviewCard {thread} reviews={thread.reviews} otherAgents={availableAgents} />
+                {/if}
               {/key}
-              {#if active.reviews?.length}
-                {#key active.id}
-                  <ReviewCard thread={active} reviews={active.reviews} otherAgents={reviewOtherAgents} />
-                {/key}
-              {/if}
               {#if active.handoffSuggestions?.length}
                 <HandoffSuggestionBar
                   suggestions={active.handoffSuggestions}
@@ -2696,10 +2491,9 @@
                 {#each draft.notices as notice (notice.id)}<p>{notice.text}</p>{/each}
               </div>
             {/if}
-            <Composer bind:this={composer} id={current.id} thread={active} {project}
-              {notice} settings={current.settings} commands={current.commands} configuring={!!current.configuring} preloading={!!current.preloading}
-              {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
-              launchers={workspace.launchers} agent={current.agent} bind:value={current.draft} bind:attachments={current.attachments}
+            <Composer bind:this={composer} session={current} thread={active} {project}
+              {notice} {configure} onagent={active ? (agent => switchThreadAgent(agent)) : switchAgent}
+              launchers={workspace.launchers} bind:value={current.draft} bind:attachments={current.attachments}
               {history} {listOutputs} onprompts={() => { show('Settings'); settingsSection = 'prompts' }}
               onsteer={id => active && steerMessage(active, id)}
               onedit={id => active && editQueued(active, id)}
@@ -2714,21 +2508,19 @@
                   session.role = mode === 'cold-read' ? 'cold-read' : 'driver'
                 }
               }) : undefined}
-              attachedThreads={active?.attachedThreads}
               onattach={attachThread}
               ondetach={detachThread}
-              attachableThreads={active ? attachableThreads : []}
-              comments={active?.comments?.length} oncomments={() => showChanges()}
+              {attachableThreads}
+              oncomments={() => showChanges()}
               onclearcomments={() => { if (active) active.comments = undefined }}
               onhandoff={active ? () => openHandoff() : undefined}
-              onsubagent={active && !active.terminal ? () => openHandoff(undefined, { intent: 'subagent' }) : undefined}
+              onsubagent={active ? () => openHandoff(undefined, { intent: 'subagent' }) : undefined}
               oncontinuewith={active ? (agent => switchThreadAgent(agent, 'relay')) : undefined}
-              otherAvailableAgents={active ? otherAvailableAgents : undefined}
               {modifier} shortcuts={panel ? undefined : shortcuts}
               onissue={!active && project ? () => show('Start from an issue') : undefined}
               onterminal={workspace.claudeTerminal ? openTerminal : undefined}
               onsetup={() => show('Settings', current.agent)}
-              modifiedEnter={preferences.modifiedEnter} onproject={openProject} onsend={send} onnew={() => newSession()}
+              onproject={openProject} onsend={send} onnew={() => newSession()}
               oncancel={() => active && cancelThread(active)} />
           {/if}
         </div>
@@ -2757,24 +2549,19 @@
     onswitch={agent => switchThreadAgent(agent)}
     onopen={open => blackboardOpen = open}
     onselectthread={selectThreadById}
-    onreturn={activeParent && !activeParent.terminal ? () => openReturn() : undefined}
+    onreturn={canReturn ? openReturn : undefined}
     onstopsubagent={stopSubagent}
     onopensubagentthread={openSubagentAsThread}
   />
 {/if}
 
 {#if panel && workspace}
-  <Dialog title={panel} onclose={() => {
-    if (panel === 'Hand off') clearHandoff()
-    if (panel === 'Resolve conflicts') { conflictTarget = undefined; pendingReturnAfterConflict = undefined }
-    if (panel === 'Discard worktree') discardTarget = undefined
-    panel = undefined
-  }}
+  <Dialog title={panel} onclose={() => closePanel()}
     --dialog-width={panel === 'Settings' ? '800px' : panel === 'Hand off' ? '640px' : panel === 'Resolve conflicts' ? '860px' : panel === 'Start from an issue' ? '660px' : panel === 'Threads' || panel === 'Past sessions' ? '580px' : undefined}>
     {#if panel === 'Threads'}
       <ThreadsPanel {threads} {active} bind:query hasOther={matchingStarters.length > 0}
         onselect={select} onclose={confirmClose} onarchive={archiveThreads}
-        onunarchive={thread => unarchiveSession(thread, false)} onimport={() => show('Past sessions')} />
+        onunarchive={unarchiveSession} onimport={() => show('Past sessions')} />
       {#if matchingStarters.length}
         <div class="starters">
           <small>Prompt shortcuts</small>
@@ -2804,24 +2591,18 @@
         loading={handoffLoading} error={handoffError}
         recommendedAgent={handoffRecommendedAgent}
         canArchiveSource={canArchive(handoffSource)}
-        initialIntent={handoffPreset?.intent}
-        initialGoal={handoffPreset?.goal}
-        initialBrief={handoffPreset?.brief}
-        initialTarget={handoffPreset?.target}
-        initialMode={handoffPreset?.mode}
-        initialIsolateWorktree={handoffPreset?.isolateWorktree}
-        initialSeedDirtyChanges={handoffPreset?.seedDirtyChanges}
+        preset={handoffPreset}
         ondistill={handoffCapsule ? ((goal, agent) => distillFor(handoffSource!, handoffCapsule!, goal, agent)) : undefined}
         oncanceldistill={cancelActiveDistill}
         onloadtargetsettings={loadTargetSettings}
         onconfirm={executeHandoff}
-        oncancel={() => { clearHandoff(); panel = undefined }} />
+        oncancel={() => closePanel()} />
     {:else if panel === 'Past sessions'}
-      <ImportPanel available={agentIds.filter(agent => workspace && chatAvailable(workspace.launchers[agent]))} project={project?.path}
+      <ImportPanel available={availableAgents} project={project?.path}
         onopen={openImported} onimport={importSession} onsetup={agent => show('Settings', agent)} />
     {:else if panel === 'Resolve conflicts' && conflicts}
       <ConflictsPanel result={conflicts} busy={worktreeBusy} onapply={applyActiveWorktree}
-        oncancel={() => { conflictTarget = undefined; pendingReturnAfterConflict = undefined; panel = undefined }} />
+        oncancel={() => closePanel()} />
     {:else if panel === 'Tags' && active}
       <TagsPanel thread={active} known={knownTags} />
     {:else if panel === 'Start from an issue' && project && workspace}
@@ -2831,7 +2612,7 @@
     {:else if panel === 'Discard worktree' && losing}
       <p class="losing"><TriangleAlert size={17} />This deletes {describeWork(losing)}. You can’t get this work back.</p>
       <div class="actions">
-        <button class="ui-button" onclick={() => { discardTarget = undefined; panel = undefined }}>Cancel</button>
+        <button class="ui-button" onclick={() => closePanel()}>Cancel</button>
         <button class="ui-button danger" onclick={() => { panel = undefined; void discardActiveWorktree(true) }}>Discard worktree</button>
       </div>
     {:else if panel === 'Close session'}
@@ -2840,7 +2621,7 @@
         : 'This will stop the agent and remove the conversation from Nimbus.'}</p>
       {#if losing}<p class="losing"><TriangleAlert size={17} />Its worktree goes too, with {describeWork(losing)}. You can’t get this work back.</p>{/if}
       <div class="actions">
-        <button class="ui-button" onclick={() => panel = undefined}>Cancel</button>
+        <button class="ui-button" onclick={() => closePanel()}>Cancel</button>
         <button class="ui-button danger" onclick={() => closing && closeSession(closing)}>{losing ? 'Close and delete work' : 'Close session'}</button>
       </div>
     {/if}
@@ -2849,7 +2630,6 @@
 
 {#if returnOpen && returnChild && returnParent}
   <ReturnHandoffDialog
-    open={returnOpen}
     thread={returnChild}
     parent={returnParent}
     capsule={returnCapsule}
@@ -3017,7 +2797,7 @@
   .wt-msg.warn { color: var(--warning); }
   .apply { color: var(--accent); }
   .discard { color: var(--muted); }
-  .discard:hover:enabled, .danger:hover:enabled { color: var(--danger); }
+  .discard:hover:enabled { color: var(--danger); }
   /* Below the composer, so a late notice doesn't move it. */
   .notices { order: 1; width: var(--content); margin: 0 auto 14px; max-height: 12vh; overflow: auto; flex: none; }
   .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -3073,11 +2853,6 @@
   }
   p + .losing { margin-top: var(--space-3); }
   .actions { display: flex; gap: var(--space-2); justify-content: end; margin-top: var(--space-5); }
-  .danger {
-    color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 32%, transparent);
-    background: color-mix(in srgb, var(--danger) 9%, transparent);
-  }
   .shortcut {
     gap: 7px;
     padding: 7px 10px;

@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process'
 import { isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
 import type { Conflict, FileChange, Hunk } from '../shared/bridge'
+import { findExecutable } from './agents'
+import { cleanGitEnv, runRaw } from './process'
 
 // Untracked files over this size are left out, so a forgotten video or database isn't copied on every turn.
 const maxNewFile = 10 * 1024 * 1024
@@ -18,7 +19,6 @@ const settings = [
   'core.fsmonitor=false', 'core.splitIndex=false', 'core.hooksPath=/dev/null', 'core.safecrlf=false', 'core.quotePath=false',
   'submodule.recurse=false', 'merge.conflictStyle=merge'
 ].flatMap(setting => ['-c', setting])
-export const inherited = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/i
 
 export interface Entry { mode: string; id: string }
 // Paths here start at the root of the repository, which can be above the project.
@@ -33,22 +33,8 @@ interface Options { env?: NodeJS.ProcessEnv; input?: string | Buffer; timeout?: 
 export class NoRepository extends Error {}
 
 function git(cwd: string, args: string[], { env = process.env, input, timeout = 30_000 }: Options = {}) {
-  return new Promise<{ code: number; stdout: Buffer; stderr: string }>((done, fail) => {
-    const child = spawn('git', [...settings, ...args], { cwd, env, windowsHide: true, stdio: 'pipe', timeout })
-    const chunks: Buffer[] = []
-    let size = 0
-    let stderr = ''
-    child.stdout.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > maxOutput) child.kill()
-      else chunks.push(chunk)
-    })
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-8_000) })
-    // Git can stop reading before it has everything.
-    child.stdin.on('error', () => {})
-    child.on('error', fail)
-    child.on('close', code => done({ code: code ?? 255, stdout: Buffer.concat(chunks), stderr }))
-    child.stdin.end(input)
+  return runRaw(findExecutable('git') ?? 'git', [...settings, ...args], cwd, {
+    rawEnv: env, input, timeout, maxOutput, stderrLimit: 8_000
   })
 }
 
@@ -114,8 +100,7 @@ export class Snapshots {
   }
 
   private async open(project: string, whole = false): Promise<Repo> {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !inherited.test(name)))
-    Object.assign(env, { GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_TERMINAL_PROMPT: '0' })
+    const env = cleanGitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_TERMINAL_PROMPT: '0' })
     const found = await git(project, ['rev-parse', '--show-toplevel', '--show-prefix', '--git-path', 'objects', '--git-path', 'index'], { env })
       .catch(() => { throw new NoRepository('Git isn’t installed, or this folder no longer exists.') })
     const [root, prefix, objects, index] = found.stdout.toString('utf8').split(/\r?\n/)
@@ -264,11 +249,11 @@ export class Snapshots {
     })
   }
 
-  show(project: string, from: string, to: string, only?: string[]): Promise<FileChange[]> {
+  show(project: string, from: string, to: string): Promise<FileChange[]> {
     return this.exclusive(async () => {
       const repo = await this.open(project)
       const local = (path: string) => path.slice(repo.prefix.length)
-      const scope = only?.map(path => repo.prefix + path) ?? (repo.prefix ? [repo.prefix] : [])
+      const scope = repo.prefix ? [repo.prefix] : []
       const options = ['-r', '-M', '--no-abbrev', from, to, '--', ...scope]
       const [raw, patch] = await Promise.all([
         this.run(repo, ['diff-tree', '-z', '--raw', ...options]),

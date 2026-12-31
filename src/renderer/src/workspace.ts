@@ -14,8 +14,6 @@ import {
   type Project,
   type PromptContextPayload,
   type PromptOutcome,
-  type Review,
-  type ReviewSource,
   type SessionUpdate,
   type Settings,
   type SubagentRun,
@@ -50,12 +48,7 @@ export interface ThreadHandoffMeta {
   parentThreadId: string
   parentTitle: string
   parentAgents: AgentId[]
-  mode: HandoffMode
-  fromMessageId?: string
-  fromMessageExcerpt?: string
   returnedAt?: number
-  returnSummary?: string
-  origin?: 'handoff' | 'fanout' | 'promoted-subagent'
 }
 
 export interface AttachedThreadRef {
@@ -70,7 +63,6 @@ export interface RejectedReview {
   id: string
   agent: AgentId
   summary: string
-  at: number
   turnIndex: number
 }
 
@@ -109,12 +101,7 @@ export interface SubagentView extends SubagentRun {
   steerable?: boolean
 }
 
-export interface TaggedReview {
-  type: 'review'
-  id: string
-  review: Review
-  refreshed?: boolean
-  source?: ReviewSource
+export type TaggedReview = Extract<SessionUpdate, { type: 'review' }> & {
   agent?: AgentId
   sessionId?: string
   subagentId?: string
@@ -159,7 +146,6 @@ export interface Thread extends Draft {
   stopping?: boolean
   closed: boolean
   archived?: boolean
-  archivedAt?: number
   outcome?: PromptOutcome
   attention?: ThreadAttention
   sessions?: Partial<Record<AgentId, ParticipantSession>>
@@ -205,6 +191,11 @@ export const contextModes: Record<ContextMode, { label: string; about: string; r
   full: { label: 'Recent messages', about: 'The last 24 messages, code changes and what went wrong.' }
 }
 
+export function handoffModeLabel(mode: HandoffMode): string {
+  if (mode === 'fork') return 'Full history'
+  return contextModes[mode === 'capsule' ? 'relay' : mode].label
+}
+
 export type ThreadNavigation =
   | { mode: 'peek'; thread?: Thread }
   | { mode: 'cycle'; thread: Thread }
@@ -226,34 +217,36 @@ export function turnCount(thread: Thread) {
   return count
 }
 
-function anySessionBusy(thread: Thread) {
-  if (thread.busy) return true
-  if (!thread.sessions) return false
-  for (const session of Object.values(thread.sessions)) {
-    if (session?.busy) return true
-  }
-  return false
+function sessionsOf(thread: Thread) {
+  return Object.values(thread.sessions ?? {}).filter((s): s is ParticipantSession => !!s)
 }
 
-function anySessionStopping(thread: Thread) {
-  if (thread.stopping) return true
-  if (!thread.sessions) return false
-  for (const session of Object.values(thread.sessions)) {
-    if (session?.stopping) return true
-  }
-  return false
+const anySessionBusy = (thread: Thread) => thread.busy || sessionsOf(thread).some(s => s.busy)
+const anySessionStopping = (thread: Thread) => !!thread.stopping || sessionsOf(thread).some(s => s.stopping)
+const allSessionsClosed = (thread: Thread) => {
+  const list = sessionsOf(thread)
+  return list.length ? list.every(s => s.closed) : thread.closed
 }
 
-function allSessionsClosed(thread: Thread) {
-  if (!thread.sessions) return thread.closed
-  const list = Object.values(thread.sessions).filter((s): s is ParticipantSession => !!s)
-  if (!list.length) return thread.closed
-  return list.every(s => s.closed)
+export function syncThreadFromSession(thread: Thread, session: ParticipantSession) {
+  Object.assign(thread, {
+    agent: session.agent,
+    settings: session.settings,
+    commands: session.commands,
+    usage: session.usage,
+    steerable: session.steerable,
+    configuring: session.configuring,
+    preloading: session.preloading,
+    busy: session.busy,
+    stopping: session.stopping,
+    closed: session.closed,
+    outcome: session.outcome
+  })
 }
 
 export function ensureSessions(thread: Thread): Partial<Record<AgentId, ParticipantSession>> {
   if (!thread.sessions) thread.sessions = {}
-  const existing = Object.values(thread.sessions).filter((s): s is ParticipantSession => !!s)
+  const existing = sessionsOf(thread)
   if (!thread.sessions[thread.agent]) {
     const hasPrimaryId = existing.some(s => s.sessionId === thread.id)
     const isInitial = existing.length === 0 && !hasPrimaryId
@@ -289,10 +282,8 @@ export function activeSession(thread: Thread): ParticipantSession {
 
 export function threadSessionIds(thread: Thread): string[] {
   const ids = new Set<string>([thread.id])
-  if (thread.sessions) {
-    for (const session of Object.values(thread.sessions)) {
-      if (session?.sessionId) ids.add(session.sessionId)
-    }
+  for (const session of sessionsOf(thread)) {
+    if (session.sessionId) ids.add(session.sessionId)
   }
   for (const subagent of thread.subagents ?? []) {
     if (subagent.origin !== 'native' && subagent.id) ids.add(subagent.id)
@@ -332,13 +323,12 @@ const maxRejectedReviews = 50
 
 export function recordRejectedReview(
   thread: Thread,
-  entry: Omit<RejectedReview, 'at' | 'turnIndex'> & { at?: number; turnIndex?: number }
+  entry: Omit<RejectedReview, 'turnIndex'> & { turnIndex?: number }
 ) {
   const item: RejectedReview = {
     id: entry.id,
     agent: entry.agent,
     summary: entry.summary,
-    at: entry.at ?? Date.now(),
     turnIndex: entry.turnIndex ?? turnCount(thread)
   }
   const existing = (thread.rejectedReviews ?? []).filter(r => r.id !== item.id)
@@ -350,13 +340,8 @@ export function findThreadBySession(
   sessionId: string
 ): { thread: Thread; agent: AgentId; sessionId: string } | undefined {
   for (const thread of threads) {
-    if (thread.sessions) {
-      for (const [agent, session] of Object.entries(thread.sessions)) {
-        if (session?.sessionId === sessionId) {
-          return { thread, agent: agent as AgentId, sessionId }
-        }
-      }
-    }
+    const match = sessionsOf(thread).find(s => s.sessionId === sessionId)
+    if (match) return { thread, agent: match.agent, sessionId }
   }
   for (const thread of threads) {
     // A thread's first session shares its ID until an edit replaces that session.
@@ -407,23 +392,19 @@ export function collectTouchedFiles(thread: Thread, limit = 60): string[] {
   const files = new Set<string>()
   for (const message of thread.messages) {
     collectToolPaths(message.tool, files, limit)
-    if (files.size >= limit) break
+    if (files.size >= limit) return [...files]
   }
-  if (files.size < limit) {
-    for (const subagent of thread.subagents ?? []) {
-      for (const file of subagent.touchedFiles ?? []) {
-        if (file) files.add(file)
-        if (files.size >= limit) break
-      }
-      if (files.size >= limit) break
-      for (const message of subagent.messages) {
-        collectToolPaths(message.tool, files, limit)
-        if (files.size >= limit) break
-      }
-      if (files.size >= limit) break
+  for (const subagent of thread.subagents ?? []) {
+    for (const file of subagent.touchedFiles ?? []) {
+      if (file) files.add(file)
+      if (files.size >= limit) return [...files]
+    }
+    for (const message of subagent.messages) {
+      collectToolPaths(message.tool, files, limit)
+      if (files.size >= limit) return [...files]
     }
   }
-  return [...files].slice(0, limit)
+  return [...files]
 }
 
 export function summarizeThreadForAttachment(thread: Thread): AttachedThreadRef {
@@ -595,8 +576,7 @@ export function isRunning(thread: Thread) {
 }
 
 export function canArchive(thread: Thread) {
-  return !thread.terminal && !thread.archived && !anySessionBusy(thread) && !activeSubagents(thread).length &&
-    !thread.codeReview?.running && !thread.reviews?.length
+  return !thread.terminal && !thread.archived && !anyRunning(thread) && !thread.reviews?.length
 }
 
 export function isSettledForArchive(thread: Thread) {
@@ -631,10 +611,11 @@ function appendMessage(
     subagentId?: string
   }
 ) {
+  const sameSession = (m: Message) => !sessionId || !m.sessionId || m.sessionId === sessionId
   if (update.type === 'tool') {
     const { tool } = update
     const existing = messages.findLast(
-      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId))
+      m => (m.type === 'user' && !m.steered) || (m.tool?.toolCallId === tool.toolCallId && sameSession(m))
     )
     const text = tool.title ?? tool.name ?? 'Tool call'
     if (existing?.type === 'tool') {
@@ -651,24 +632,18 @@ function appendMessage(
     const text = `Changed ${turn.files} ${turn.files === 1 ? 'file' : 'files'} (+${turn.added} −${turn.removed})`
     messages.push({ id: crypto.randomUUID(), type: 'changes', text, turn, agent, sessionId })
   } else if (update.type === 'output') {
-    const command = messages.findLast(
-      m => m.tool?.toolCallId === update.toolCallId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
-    )
+    const command = messages.findLast(m => m.tool?.toolCallId === update.toolCallId && sameSession(m))
     if (command) command.output = ((update.replace ? '' : command.output ?? '') + update.text).slice(-maxOutput)
   } else if (update.type === 'plan') {
     const { plan } = update
-    const existing = messages.find(
-      m => m.plan?.planId === plan.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)
-    )
+    const existing = messages.find(m => m.plan?.planId === plan.planId && sameSession(m))
     const text = plan.type === 'items' ? plan.entries.map(item => item.content).join('\n') : plan.content
     if (existing) Object.assign(existing, { text, plan })
     else messages.push({ id: crypto.randomUUID(), type: 'plan', text, plan, agent, sessionId })
   } else if (update.type === 'removePlan') {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]
-      if (m.plan?.planId === update.planId && (!sessionId || !m.sessionId || m.sessionId === sessionId)) {
-        messages.splice(i, 1)
-      }
+      if (m.plan?.planId === update.planId && sameSession(m)) messages.splice(i, 1)
     }
   } else {
     const last = messages.at(-1)
@@ -733,6 +708,27 @@ function linkSubagentAnchor(thread: Thread, sub: SubagentView) {
   })
 }
 
+function cancelRunningTools(messages: Message[]) {
+  for (const message of messages) {
+    if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
+  }
+}
+
+function clearSubagentReviews(thread: Thread, id: string) {
+  thread.reviews = thread.reviews?.filter(item => item.subagentId !== id && item.sessionId !== id)
+}
+
+function addThreadReview(
+  thread: Thread,
+  update: Extract<SessionUpdate, { type: 'review' }>,
+  extra: Omit<TaggedReview, keyof Extract<SessionUpdate, { type: 'review' }>>,
+  sub?: SubagentView
+) {
+  if (thread.reviews?.some(item => item.id === update.id)) return
+  thread.reviews = [...thread.reviews ?? [], { ...update, ...extra }]
+  if (sub && isSubagentActive(sub)) sub.status = 'waiting'
+}
+
 function dismissThreadReview(thread: Thread, id: string) {
   // Time spent waiting for approval isn't time spent running.
   const tagged = thread.reviews?.find(item => item.id === id)
@@ -764,37 +760,24 @@ export function append(
   const isThread = 'messages' in thread
   let targetSession: ParticipantSession | undefined
   if (isThread && thread.sessions) {
-    if (meta?.sessionId) {
-      targetSession = Object.values(thread.sessions).find(s => s?.sessionId === meta.sessionId)
-    }
-    if (!targetSession && meta?.agent) {
-      targetSession = thread.sessions[meta.agent]
-    }
-    if (!targetSession && !meta?.agent && !meta?.sessionId) {
-      targetSession = thread.sessions[thread.agent]
-    }
+    if (meta?.sessionId) targetSession = sessionsOf(thread).find(s => s.sessionId === meta.sessionId)
+    if (!targetSession && meta?.agent) targetSession = thread.sessions[meta.agent]
+    if (!targetSession && !meta?.agent && !meta?.sessionId) targetSession = thread.sessions[thread.agent]
   }
   const speaker = meta?.agent ?? targetSession?.agent ?? thread.agent
   const sessionId = meta?.sessionId ?? targetSession?.sessionId ?? (isThread ? thread.id : undefined)
   const mirrorsThread = !isThread || !targetSession || speaker === thread.agent
+  const targets = [targetSession, mirrorsThread ? thread : undefined].filter((t): t is ParticipantSession | Draft => !!t)
 
   if (update.type === 'settings') {
-    if (targetSession) targetSession.settings = update.settings
-    if (mirrorsThread) thread.settings = update.settings
+    for (const target of targets) target.settings = update.settings
   } else if (update.type === 'steerable') {
-    if (targetSession) targetSession.steerable = true
-    if (mirrorsThread) thread.steerable = true
+    for (const target of targets) target.steerable = true
   } else if (update.type === 'commands') {
-    if (targetSession) targetSession.commands = update.commands
-    if (mirrorsThread) thread.commands = update.commands
+    for (const target of targets) target.commands = update.commands
   } else if (update.type === 'usage') {
     // Usage reports are snapshots. A context-only update doesn't reset cost.
-    if (targetSession) {
-      targetSession.usage = { ...update.usage, cost: update.usage.cost ?? targetSession.usage?.cost }
-    }
-    if (mirrorsThread) {
-      thread.usage = { ...update.usage, cost: update.usage.cost ?? thread.usage?.cost }
-    }
+    for (const target of targets) target.usage = { ...update.usage, cost: update.usage.cost ?? target.usage?.cost }
   } else if (update.type === 'title') {
     if (isThread) acceptTitle(thread, speaker, update.title)
   } else if (!isThread) {
@@ -819,19 +802,15 @@ export function append(
       (update.toolCallId ? m.tool?.toolCallId === update.toolCallId : m.messageId === update.messageId))
     if (place) place.cursorAfter = update.cursor
   } else if (update.type === 'review') {
-    if (thread.reviews?.some(item => item.id === update.id)) return
     const source = update.source
     const matchedSub = source?.subagentId ? findSubagent(thread, source.subagentId) : undefined
-    const tagged: TaggedReview = {
-      ...update,
+    addThreadReview(thread, update, {
       agent: source?.agent ?? speaker,
       sessionId,
       ...(source?.subagentId && { subagentId: matchedSub?.id ?? source.subagentId }),
       ...(source?.subagentTitle && { subagentTitle: source.subagentTitle }),
       ...(source?.project && { project: source.project })
-    }
-    thread.reviews = [...thread.reviews ?? [], tagged]
-    if (matchedSub && isSubagentActive(matchedSub)) matchedSub.status = 'waiting'
+    }, matchedSub)
   } else if (update.type === 'dismiss') {
     dismissThreadReview(thread, update.id)
   } else if (update.type === 'divider') {
@@ -850,23 +829,21 @@ export function append(
     const matchedSub =
       (linkedSession ? findSubagent(thread, linkedSession) : undefined) ??
       (tool.toolCallId ? thread.subagents?.find(s => s.parentToolCallId === tool.toolCallId) : undefined)
-    const subagentId = matchedSub?.id ?? linkedSession
     appendMessage(thread.messages, update, {
       agent: speaker,
       sessionId,
       defaultAgent: thread.agent,
       defaultSessionId: thread.id,
-      subagentId
+      subagentId: matchedSub?.id ?? linkedSession
     })
     if (matchedSub) linkSubagentAnchor(thread, matchedSub)
   } else {
-    const coldRead = update.type === 'text' && targetSession?.role === 'cold-read'
     appendMessage(thread.messages, update, {
       agent: speaker,
       sessionId,
       defaultAgent: thread.agent,
       defaultSessionId: thread.id,
-      coldRead
+      coldRead: update.type === 'text' && targetSession?.role === 'cold-read'
     })
   }
 }
@@ -896,15 +873,14 @@ export function appendSubagentUpdate(thread: Thread, update: SubagentUpdate) {
   }
 
   if (update.type === 'removed') {
-    const sub = findSubagent(thread, update.id)
-    const id = sub?.id ?? update.id
+    const id = findSubagent(thread, update.id)?.id ?? update.id
     thread.subagents = thread.subagents?.filter(s => s.id !== id)
     for (let i = thread.messages.length - 1; i >= 0; i--) {
       const m = thread.messages[i]
       if (m.type === 'subagent' && m.subagentId === id) thread.messages.splice(i, 1)
       else if (m.type === 'tool' && m.subagentId === id) m.subagentId = undefined
     }
-    thread.reviews = thread.reviews?.filter(item => item.subagentId !== id && item.sessionId !== id)
+    clearSubagentReviews(thread, id)
     return
   }
 
@@ -917,12 +893,8 @@ export function appendSubagentUpdate(thread: Thread, update: SubagentUpdate) {
       linkSubagentAnchor(thread, sub)
     }
     if (sub.status === 'completed' || sub.status === 'failed' || sub.status === 'cancelled') {
-      thread.reviews = thread.reviews?.filter(item => item.subagentId !== sub.id && item.sessionId !== sub.id)
-      if (sub.status === 'cancelled') {
-        for (const message of sub.messages) {
-          if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
-        }
-      }
+      clearSubagentReviews(thread, sub.id)
+      if (sub.status === 'cancelled') cancelRunningTools(sub.messages)
     }
     return
   }
@@ -941,22 +913,16 @@ export function appendSubagentUpdate(thread: Thread, update: SubagentUpdate) {
       linkSubagentAnchor(thread, sub)
     }
   } else if (inner.type === 'closed') {
-    thread.reviews = thread.reviews?.filter(item => item.subagentId !== sub.id && item.sessionId !== sub.id)
-    for (const message of sub.messages) {
-      if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
-    }
+    clearSubagentReviews(thread, sub.id)
+    cancelRunningTools(sub.messages)
   } else if (inner.type === 'review') {
-    if (thread.reviews?.some(item => item.id === inner.id)) return
-    const tagged: TaggedReview = {
-      ...inner,
+    addThreadReview(thread, inner, {
       agent: inner.source?.agent ?? sub.agent,
       sessionId: sub.origin === 'native' ? sub.parentSessionId : sub.id,
       subagentId: sub.id,
       subagentTitle: inner.source?.subagentTitle ?? sub.title,
       project: inner.source?.project ?? sub.project
-    }
-    thread.reviews = [...thread.reviews ?? [], tagged]
-    if (isSubagentActive(sub)) sub.status = 'waiting'
+    }, sub)
   } else if (inner.type === 'dismiss') {
     dismissThreadReview(thread, inner.id)
   } else {
@@ -1081,14 +1047,10 @@ export function restoreThread(saved: unknown, resumable: Set<string>): Thread {
     delete handoff.worktree
   }
   const interrupted = anySessionBusy(thread)
-  for (const message of thread.messages) {
-    if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
-  }
+  cancelRunningTools(thread.messages)
   for (const subagent of thread.subagents ?? []) {
     subagent.messages ??= []
-    for (const message of subagent.messages) {
-      if (isToolRunning(message.tool)) message.tool!.status = 'cancelled'
-    }
+    cancelRunningTools(subagent.messages)
     if (isSubagentActive(subagent)) {
       subagent.status = 'cancelled'
       subagent.finishedAt ??= Date.now()
@@ -1172,37 +1134,29 @@ export function subagentStep(subagent: SubagentView): { text?: string; since?: n
 export function currentStep(thread: Thread) {
   const runningSubs = activeSubagents(thread).filter(s => s.status === 'starting' || s.status === 'running')
   if (runningSubs.length > 1) {
-    const since = Math.min(...runningSubs.map(s => s.startedAt))
-    return { text: `${runningSubs.length} subagents running`, since }
+    return { text: `${runningSubs.length} subagents running`, since: Math.min(...runningSubs.map(s => s.startedAt)) }
+  }
+  const formatSub = (sub: SubagentView) => {
+    const step = subagentStep(sub)
+    return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
   }
   let since = 0
   for (const message of thread.messages.toReversed()) {
     // Anything still running from before the latest text is in the background.
     if (message.type === 'user' || message.type === 'text' || message.type === 'thought') {
-      if (runningSubs.length === 1 && !thread.busy) {
-        const sub = runningSubs[0]
-        const step = subagentStep(sub)
-        return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
-      }
+      if (runningSubs.length === 1 && !thread.busy) return formatSub(runningSubs[0])
       return { text: message.type === 'thought' && !since ? 'Thinking' : undefined, since: since || message.since }
     }
     if (message.type === 'subagent' || message.subagentId) {
       const sub = message.subagentId ? findSubagent(thread, message.subagentId) : undefined
-      if (sub && (sub.status === 'starting' || sub.status === 'running')) {
-        const step = subagentStep(sub)
-        return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
-      }
+      if (sub && (sub.status === 'starting' || sub.status === 'running')) return formatSub(sub)
     }
     if (isToolRunning(message.tool)) {
       return { text: (message.tool?.kind === 'execute' ? 'Running ' : '') + message.text, since: message.since }
     }
     since = Math.max(since, message.since ?? 0)
   }
-  if (runningSubs.length === 1) {
-    const sub = runningSubs[0]
-    const step = subagentStep(sub)
-    return { text: step.text ? `${sub.title}: ${step.text}` : `Running ${sub.title}`, since: sub.startedAt }
-  }
+  if (runningSubs.length === 1) return formatSub(runningSubs[0])
   return { text: undefined, since: since || undefined }
 }
 

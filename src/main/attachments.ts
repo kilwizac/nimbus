@@ -1,14 +1,11 @@
-import { execFile } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { z } from 'zod'
 import { imageTypes, maxAttachments, maxAttachmentText, type Attachment, type LinkedPage } from '../shared/bridge'
-import { findExecutable } from './agents'
-import { contextBlock, escapeTag, execGit, truncateText } from './handoff'
+import { issueText, NeedsSetup, viewGitHubItem } from './github'
+import { contextBlock, execGit, truncateText, wrapTag } from './handoff'
 
-const execFileAsync = promisify(execFile)
 const maxPageBytes = 2 * 1024 * 1024
 
 export const attachmentsSchema = z.array(z.discriminatedUnion('kind', [
@@ -37,22 +34,17 @@ function attachmentBlock(item: Attachment, supportsEmbeddedContext: boolean): Co
   if (item.kind === 'image') return { type: 'image', mimeType: item.mimeType, data: item.data }
   const uri = 'nimbus://attachment/' + item.id
   // Shown as an attachment only because it's long. It's still part of what the user wrote.
-  if (item.kind === 'text') {
-    return contextBlock(uri, `<pasted_text>\n${escapeTag(item.text, 'pasted_text')}\n</pasted_text>`, supportsEmbeddedContext)
-  }
+  if (item.kind === 'text') return contextBlock(uri, wrapTag('pasted_text', item.text), supportsEmbeddedContext)
   if (item.kind === 'comments') {
-    const body = ['<review_comments>', 'Note: The user reviewed your changes and commented on these lines. Address each comment.', '',
-      escapeTag(item.text, 'review_comments'), '</review_comments>'].join('\n')
+    const body = wrapTag('review_comments', 'Note: The user reviewed your changes and commented on these lines. Address each comment.\n\n' + item.text)
     return contextBlock(uri, body, supportsEmbeddedContext)
   }
-  const body = [
-    '<attachment>',
+  const body = wrapTag('attachment', [
     'Note: ' + purposes[item.kind],
-    escapeTag([`${sources[item.kind]}: ${item.name}`, item.url].filter(Boolean).join('\n'), 'attachment'),
+    [`${sources[item.kind]}: ${item.name}`, item.url].filter(Boolean).join('\n'),
     '',
-    escapeTag(item.text, 'attachment'),
-    '</attachment>'
-  ].join('\n')
+    item.text
+  ].join('\n'))
   return contextBlock(uri, body, supportsEmbeddedContext)
 }
 
@@ -60,9 +52,7 @@ function attachmentBlock(item: Attachment, supportsEmbeddedContext: boolean): Co
 export function withAttachments(blocks: ContentBlock[], attachments: Attachment[], supportsEmbeddedContext: boolean, note?: string) {
   if (!attachments.length && !note) return blocks
   const attached = attachments.map(item => attachmentBlock(item, supportsEmbeddedContext))
-  if (note) {
-    attached.unshift(contextBlock('nimbus://context/file-changes', `<file_changes>\n${escapeTag(note, 'file_changes')}\n</file_changes>`, supportsEmbeddedContext))
-  }
+  if (note) attached.unshift(contextBlock('nimbus://context/file-changes', wrapTag('file_changes', note), supportsEmbeddedContext))
   const message = blocks.at(-1)
   const context = blocks.slice(0, -1)
   if (message?.type !== 'text' || !message.text) return [...context, ...attached]
@@ -179,29 +169,9 @@ export async function readDiff(cwd: string) {
   return truncateText(text, maxAttachmentText)
 }
 
-export const issueSchema = z.object({
-  number: z.number(), title: z.string(), state: z.string(), url: z.string(), body: z.string(),
-  comments: z.array(z.object({ author: z.object({ login: z.string() }).nullish(), body: z.string() }))
-})
-
-export function issueText({ title, state, body, comments }: Pick<z.infer<typeof issueSchema>, 'title' | 'state' | 'body' | 'comments'>) {
-  const replies = comments.map(({ author, body }) => `## Comment from ${author?.login ?? 'unknown'}\n\n${body}`)
-  return truncateText([`# ${title}`, 'State: ' + state.toLowerCase(), body, ...replies].filter(Boolean).join('\n\n'), maxAttachmentText)
-}
-
 async function readIssue(cwd: string, kind: 'issue' | 'pr', target: string): Promise<LinkedPage | undefined> {
-  const gh = findExecutable('gh')
-  if (!gh) return
-  try {
-    const { stdout } = await execFileAsync(gh, [kind, 'view', target, '--json', 'number,title,state,url,body,comments'], {
-      cwd, windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }
-    })
-    const issue = issueSchema.parse(JSON.parse(stdout))
-    return { name: `#${issue.number} ${issue.title}`.slice(0, 300), url: issue.url, html: false, body: issueText(issue) }
-  } catch {
-    return
-  }
+  const issue = await viewGitHubItem(cwd, kind, target)
+  if (issue) return { name: `#${issue.number} ${issue.title}`.slice(0, 300), url: issue.url, html: false, body: issueText(issue) }
 }
 
 type Fetch = (url: string, init: { signal: AbortSignal; credentials: 'omit' }) => Promise<Response>
@@ -234,16 +204,18 @@ async function readPage(url: URL, fetchPage: Fetch): Promise<LinkedPage> {
 export async function readLink(cwd: string, link: string, fetchPage: Fetch): Promise<LinkedPage> {
   const number = /^#?(\d+)$/.exec(link)?.[1]
   if (number) {
-    const issue = await readIssue(cwd, 'issue', number)
-    if (issue) return issue
-    throw new Error(findExecutable('gh')
-      ? `Couldn’t read issue #${number}. Check the number and your GitHub CLI sign-in, or paste a link.`
-      : 'Install the GitHub CLI to attach issues by number, or paste a link.')
+    try {
+      const issue = await readIssue(cwd, 'issue', number)
+      if (issue) return issue
+    } catch (error) {
+      if (error instanceof NeedsSetup) throw new Error('Install the GitHub CLI to attach issues by number, or paste a link.')
+    }
+    throw new Error(`Couldn’t read issue #${number}. Check the number and your GitHub CLI sign-in, or paste a link.`)
   }
   const url = URL.parse(link)
   if (!url || !/^https?:$/.test(url.protocol)) throw new Error('Enter an issue number or a link that starts with https://.')
   const kind = url.hostname === 'github.com' && /^\/[^/]+\/[^/]+\/(issues|pull)\/\d+/.exec(url.pathname)?.[1]
   // The CLI can read private repositories. Without it, a public issue is still a web page.
-  const issue = kind && await readIssue(cwd, kind === 'pull' ? 'pr' : 'issue', url.origin + url.pathname)
+  const issue = kind && await readIssue(cwd, kind === 'pull' ? 'pr' : 'issue', url.origin + url.pathname).catch(() => undefined)
   return issue || readPage(url, fetchPage)
 }

@@ -1,8 +1,8 @@
 import { app, screen, type BrowserWindow, type Rectangle } from 'electron'
-import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { scales, type Scale } from '../shared/bridge'
+import { readJson, writeJson } from './history'
 
 // The renderer's sizes match the designs, which are drawn larger than the default interface.
 const base = 0.8
@@ -19,19 +19,13 @@ function file() {
 }
 
 function read() {
-  if (current) return current
-  try {
-    current = schema.parse(JSON.parse(readFileSync(file(), 'utf8')))
-  } catch {
-    // Missing on first launch. An unreadable file shouldn't stop the app from opening.
-    current = { scale: 100 }
-  }
-  return current
+  // Missing on first launch. An unreadable file shouldn't stop the app from opening.
+  return (current ??= readJson(file(), schema, { scale: 100 }))
 }
 
 function save(change: Partial<z.infer<typeof schema>>) {
   const next = { ...read(), ...change }
-  writeFileSync(file(), JSON.stringify(next))
+  writeJson(file(), next)
   current = next
 }
 

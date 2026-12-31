@@ -23,7 +23,7 @@
 
 <!-- Closing the dialog keeps a tag that was typed but not entered. -->
 <form onsubmit={event => { event.preventDefault(); add(value) }}>
-  <input type="search" aria-label="Add a tag" placeholder="Add a tag…" maxlength="60" bind:value
+  <input type="search" class="ui-field" aria-label="Add a tag" placeholder="Add a tag…" maxlength="60" bind:value
     onblur={event => { if (!(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest('.suggestions'))) add(value) }} />
 </form>
 {#if tags.length}
@@ -42,8 +42,7 @@
 {/if}
 
 <style>
-  input { width: 100%; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); padding: 9px var(--space-3); }
-  input::placeholder { color: var(--muted); }
+  input { padding: 9px var(--space-3); }
   ul, .suggestions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
   li, .suggestions button {
     display: flex;

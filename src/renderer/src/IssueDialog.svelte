@@ -90,11 +90,11 @@
 {#if chosen}
   <form onsubmit={start}>
     <div class="top">
-      <button type="button" class="back" disabled={starting} onclick={() => { chosen = undefined; error = '' }}><ArrowLeft size={15} />Issues</button>
-      <button type="button" class="back" onclick={() => chosen && api.openPage(chosen.url).catch(() => {})}>Open in {trackers[chosen.tracker]}<ArrowUpRight size={14} /></button>
+      <button type="button" class="ui-link back" disabled={starting} onclick={() => { chosen = undefined; error = '' }}><ArrowLeft size={15} />Issues</button>
+      <button type="button" class="ui-link back" onclick={() => chosen && api.openPage(chosen.url).catch(() => {})}>Open in {trackers[chosen.tracker]}<ArrowUpRight size={14} /></button>
     </div>
     <h3><span>{chosen.key}</span> {chosen.title}</h3>
-    {#if error}<p class="problem" role="alert"><CircleAlert size={16} />{error}</p>{/if}
+    {#if error}<p class="ui-alert problem" role="alert"><CircleAlert size={16} />{error}</p>{/if}
     {#if issue}
       <pre>{issue.text}</pre>
       {#if canIsolate}
@@ -103,7 +103,7 @@
             <span>Work in a new worktree<span class="hint">, so your project stays as it is</span></span>
           </label>
           {#if isolate}
-            <label class="branch"><GitBranch size={15} />Branch<input aria-label="Branch" maxlength="200" spellcheck="false" disabled={starting} bind:value={branch} /></label>
+            <label class="branch"><GitBranch size={15} />Branch<input class="ui-field" aria-label="Branch" maxlength="200" spellcheck="false" disabled={starting} bind:value={branch} /></label>
           {:else}
             <p class="local">The agent will edit this project directly.</p>
           {/if}
@@ -120,16 +120,16 @@
     </div>
   </form>
 {:else}
-  <div class="trackers" role="group" aria-label="Where to look">
+  <div class="ui-segmented trackers" role="group" aria-label="Where to look">
     {#each names as name (name)}<button aria-pressed={name === tracker} onclick={() => choose(name)}>{trackers[name]}</button>{/each}
   </div>
   <div class="search">
     <Search size={16} />
-    <input type="search" aria-label="Search issues" placeholder={tracker === 'github' ? 'Search open issues, or enter a number' : 'Search issues, or enter a key'} maxlength="300" bind:value={query} />
+    <input type="search" class="ui-field" aria-label="Search issues" placeholder={tracker === 'github' ? 'Search open issues, or enter a number' : 'Search issues, or enter a key'} maxlength="300" bind:value={query} />
   </div>
   <div class="list" aria-busy={loading}>
     {#if error}
-      <p class="problem" role="alert"><CircleAlert size={16} />{error}</p>
+      <p class="ui-alert problem" role="alert"><CircleAlert size={16} />{error}</p>
     {:else if list?.state === 'ready'}
       {#each list.issues as item (item.key)}
         <button class="item" title={item.title} onclick={() => open(item)}>
@@ -158,23 +158,11 @@
 {/if}
 
 <style>
-  .trackers {
-    display: flex;
-    gap: 2px;
-    width: max-content;
-    margin-bottom: var(--space-3);
-    padding: 3px;
-    background: var(--canvas);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-  }
-  .trackers button { height: 30px; padding: 0 var(--space-4); font-size: var(--text-sm); font-weight: 530; border-radius: var(--radius-sm); color: var(--muted); }
-  .trackers button:hover { color: var(--text); }
-  .trackers [aria-pressed="true"] { color: var(--text); background: var(--selected); }
+  .trackers { margin-bottom: var(--space-3); padding: 3px; }
+  .trackers button { height: 30px; padding: 0 var(--space-4); }
   .search { position: relative; display: flex; align-items: center; }
   .search > :global(svg) { position: absolute; left: var(--space-3); color: var(--muted); pointer-events: none; }
-  input[type="search"], .branch input { width: 100%; padding: 9px 12px 9px 36px; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); }
-  input::placeholder { color: var(--muted); }
+  input[type="search"] { padding: 9px 12px 9px 36px; }
   .list { height: min(340px, 95vh - var(--top) - 210px); margin-top: var(--space-3); overflow-y: auto; }
   .list .ui-button { margin: auto; }
   .item { width: 100%; gap: 10px; min-height: 44px; padding: 6px 10px; border-radius: var(--radius-md); text-align: left; }
@@ -194,21 +182,10 @@
   small { flex: none; max-width: 28%; font-size: var(--text-sm); color: var(--muted); }
   p { font-size: var(--text-sm); line-height: 1.5; color: var(--muted); }
   .busy { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
-  .problem {
-    display: flex;
-    gap: var(--space-2);
-    margin-bottom: var(--space-3);
-    padding: 10px 12px;
-    color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 8%, transparent);
-    border-radius: var(--radius-md);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
+  .problem { align-items: flex-start; margin-bottom: var(--space-3); padding: 10px 12px; color: var(--danger); white-space: pre-wrap; }
   .problem > :global(svg) { margin-top: 2px; }
   .top { display: flex; justify-content: space-between; margin-bottom: var(--space-3); }
-  .back { gap: 5px; min-height: 26px; font-size: var(--text-sm); color: var(--accent); }
-  .back:hover:enabled { text-decoration: underline; }
+  .back { gap: 5px; min-height: 26px; font-size: var(--text-sm); }
   h3 { margin: 0 0 var(--space-3); font-size: var(--text-heading); font-weight: 570; line-height: 1.4; overflow-wrap: anywhere; user-select: text; }
   h3 span { color: var(--muted); font-weight: 480; }
   pre {

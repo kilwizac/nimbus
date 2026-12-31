@@ -1,74 +1,49 @@
-import { _electron, expect, test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { FileChange, Hunk } from '../src/shared/bridge'
 import { sentText } from '../src/main/attachments'
 import { parseReview, reviewPrompt } from '../src/main/review'
 import { locate, pairsOf, rowsOf } from '../src/renderer/src/changes'
+import { stubOpenDialog } from './electron'
+import { createAgyFixture, initGitRepo, lineNumbers as numbers, readJsonLines } from './fixtures'
 
 type Step = { when: string; files?: Record<string, string | null>; reply?: string; hang?: boolean; crash?: boolean }
 
-const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}\n`).join('')
 const start = numbers(1, 40)
 const edited = start.replace('line 5\n', 'five\n').replace('line 30\n', 'const thirty = "30"\n')
 const reviewReply = (findings: object[]) => 'Here it is.\n\n```json\n' + JSON.stringify({ summary: 'Mostly fine.', findings }) + '\n```'
 
 function setup(info: TestInfo, steps: Step[]) {
-  const [gitPath] = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' }).trim().split(/\r?\n/)
-  const [cwd, bin, profile] = ['atlas', 'bin', 'profile'].map(name => info.outputPath(name))
-  for (const dir of [cwd, bin, profile]) mkdirSync(dir, { recursive: true })
-  // The agent is started with "acp", which Node resolves against the folder it runs in.
-  for (const dir of [cwd, profile]) copyFileSync('tests/editing-agent.mjs', join(dir, 'acp'))
-  const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
+  const cwd = info.outputPath('atlas')
   const [script, prompts] = ['script.json', 'prompts.log'].map(name => info.outputPath(name))
   const plan = (next: Step[]) => writeFileSync(script, JSON.stringify(next))
   plan(steps)
-  const write = (path: string, text: string) => writeFileSync(join(cwd, path), text)
-  write('a.ts', start)
-  write('b.md', 'b\n')
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
-  git('init', '-q')
-  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['core.autocrlf', 'false']]) git('config', key, value)
-  git('add', '.')
-  git('commit', '-qm', 'start')
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
-  }
-  Object.assign(env, { PATH: bin + delimiter + dirname(gitPath), SCRIPT: script, PROMPTS: prompts })
-  let app: ElectronApplication | undefined
+  // Copy editing-agent into cwd/acp before committing so worktrees check it out too.
+  const fixture = createAgyFixture(info, {
+    agentScript: 'tests/editing-agent.mjs',
+    acpDirs: [cwd, info.outputPath('profile')],
+    withGit: true,
+    env: { SCRIPT: script, PROMPTS: prompts }
+  })
+  const { git, write } = initGitRepo(cwd, { files: { 'a.ts': start, 'b.md': 'b\n' }, commit: 'start' })
   return {
     git, plan, write,
     read: (path: string) => existsSync(join(cwd, path)) ? readFileSync(join(cwd, path), 'utf8') : undefined,
-    prompts: () => readFileSync(prompts, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { mode: string; text: string }),
+    prompts: () => readJsonLines<{ mode: string; text: string }>(prompts),
     async open() {
-      app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env })
-      const page = await app.firstWindow()
+      const { app, page } = await fixture.launch()
       await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
       const picker = page.getByRole('combobox', { name: 'Project' })
       if (await picker.inputValue().catch(() => '') !== cwd) {
-        await app.evaluate(({ dialog }, path) => {
-          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-        }, cwd)
+        await stubOpenDialog(app, cwd)
         await page.keyboard.press('Control+o')
       }
       await expect(picker).toHaveValue(cwd)
       return page
     },
-    async close() {
-      await app?.close()
-      app = undefined
-    },
-    async end() {
-      await app?.close()
-      // Windows keeps the file locked until the agent has exited.
-      await expect.poll(() => {
-        try { unlinkSync(executable); return true } catch { return !existsSync(executable) }
-      }).toBe(true)
-    }
+    close: fixture.close,
+    end: fixture.end
   }
 }
 

@@ -154,6 +154,20 @@
   {/if}
 {/snippet}
 
+{#snippet reviewActions(isDone: boolean, ids: string[], hunkId?: string, target?: string)}
+  {#if isDone}
+    <button type="button" class="act done" disabled={!!locked} title={locked ?? 'Needs review again'} aria-label={target && 'Accepted ' + target}
+      aria-pressed="true" onclick={() => setAccepted(ids, false)}><Check size={13} />Accepted</button>
+  {:else}
+    <button type="button" class="act reject" disabled={!!locked}
+      title={locked ?? (hunkId ? 'Take only this part out of the file' : 'Take these changes out of the file')}
+      aria-label={target && 'Reject ' + target} onclick={() => onreject(hunkId)}>Reject</button>
+    <button type="button" class="act" disabled={!!locked}
+      title={locked ?? (hunkId ? 'Keep this part and mark it as reviewed' : 'Keep these changes and mark them as reviewed')}
+      aria-label={target && 'Accept ' + target} onclick={() => setAccepted(ids, true)}>Accept</button>
+  {/if}
+{/snippet}
+
 <section aria-label={file.path} data-path={file.path} bind:this={section} {@attach watch}>
   <header>
     <button type="button" class="name" aria-expanded={open} title={file.path} bind:this={toggle} onclick={() => chosen = !open}>
@@ -162,15 +176,7 @@
       {#if label}<small class="truncate" title={label}>{label}</small>{/if}
     </button>
     <span class="counts">{#if file.added || !file.removed}<ins>+{file.added}</ins>{/if} {#if file.removed}<del>−{file.removed}</del>{/if}</span>
-    {#if done}
-      <button type="button" class="act done" disabled={!!locked} title={locked ?? 'Needs review again'} aria-label={'Accepted ' + file.path}
-        aria-pressed="true" onclick={() => setAccepted(parts, false)}><Check size={13} />Accepted</button>
-    {:else}
-      <button type="button" class="act reject" disabled={!!locked} title={locked ?? 'Take these changes out of the file'} aria-label={'Reject ' + file.path}
-        onclick={() => onreject()}>Reject</button>
-      <button type="button" class="act" disabled={!!locked} title={locked ?? 'Keep these changes and mark them as reviewed'} aria-label={'Accept ' + file.path}
-        onclick={() => setAccepted(parts, true)}>Accept</button>
-    {/if}
+    {@render reviewActions(done, parts, undefined, file.path)}
   </header>
   {#if open}
     {#each notes.loose as note ((note.comment ?? note.finding).id)}<LineNote {note} {thread} where="line" />{/each}
@@ -186,15 +192,7 @@
           <span class="truncate" title={heading(hunk)}>{heading(hunk)}</span>
           <button type="button" class="act" onclick={() => writeOnHunk(rows)}>Comment</button>
           {#if file.hunks.length > 1}
-            {#if kept}
-              <button type="button" class="act done" disabled={!!locked} aria-pressed="true" title={locked ?? 'Needs review again'}
-                onclick={() => setAccepted([hunk.id], false)}><Check size={13} />Accepted</button>
-            {:else}
-              <button type="button" class="act reject" disabled={!!locked} title={locked ?? 'Take only this part out of the file'}
-                onclick={() => onreject(hunk.id)}>Reject</button>
-              <button type="button" class="act" disabled={!!locked} title={locked ?? 'Keep this part and mark it as reviewed'}
-                onclick={() => setAccepted([hunk.id], true)}>Accept</button>
-            {/if}
+            {@render reviewActions(kept, [hunk.id], hunk.id)}
           {/if}
         </div>
         <div class="lines">

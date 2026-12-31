@@ -2,6 +2,7 @@
   import { Check, ChevronDown } from '@lucide/svelte'
   import type { AgentId, ContextMode } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
+  import { cycleMenuKey } from './ui.svelte'
   import { agents, contextModes } from './workspace'
 
   let { agent, mode, onmode }: {
@@ -13,13 +14,6 @@
   let menu = $state<HTMLDivElement>()
   let open = $state(false)
   const modes = Object.keys(contextModes) as ContextMode[]
-
-  function key(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    event.preventDefault()
-    const next = event.key === 'ArrowDown' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling
-    if (next instanceof HTMLButtonElement) next.focus()
-  }
 
   function choose(next: ContextMode) {
     menu?.hidePopover()
@@ -39,7 +33,7 @@
     <!-- Popovers focus the element with this attribute as they open. Svelte's own autofocus only runs on mount. -->
     <button type="button" {@attach node => { node.toggleAttribute('autofocus', mode === id) }} aria-pressed={mode === id} aria-label={item.label}
       aria-describedby={item.readOnly ? `read-only context-${id}` : `context-${id}`}
-      onkeydown={key} onclick={() => choose(id)}>
+      onkeydown={event => cycleMenuKey(event, menu)} onclick={() => choose(id)}>
       <span>
         <strong>{item.label}{#if item.readOnly}<span id="read-only" class="ui-badge" data-tone="accent">Read-only</span>{/if}</strong>
         <small id={'context-' + id}>{item.about}</small>
@@ -77,9 +71,7 @@
     overflow-y: auto;
     margin: 6px 0;
     padding: var(--space-1);
-    transition: opacity var(--fast);
   }
-  @starting-style { .modes { opacity: 0; } }
   .modes button {
     width: 100%;
     gap: var(--space-3);

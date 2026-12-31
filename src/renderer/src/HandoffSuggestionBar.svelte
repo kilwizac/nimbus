@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowRight, ArrowRightFromLine, GitBranch, Terminal } from '@lucide/svelte'
-  import type { HandoffMode, HandoffSuggestion } from '../../shared/bridge'
-  import { agents, contextModes } from './workspace'
+  import type { HandoffSuggestion } from '../../shared/bridge'
+  import { agents, handoffModeLabel } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let {
@@ -11,19 +11,10 @@
     ondismiss
   }: {
     suggestions: HandoffSuggestion[]
-    onaccept: (suggestion: HandoffSuggestion, sendNow: boolean) => void
+    onaccept: (suggestion: HandoffSuggestion) => void
     onreview: (suggestion: HandoffSuggestion) => void
     ondismiss: (id: string) => void
   } = $props()
-
-  function modeLabel(mode: HandoffMode): string {
-    switch (mode) {
-      case 'fork': return 'Full history'
-      case 'cold-read': return contextModes['cold-read'].label
-      case 'full': return contextModes.full.label
-      case 'capsule': return contextModes.relay.label
-    }
-  }
 </script>
 
 {#if suggestions.length > 0}
@@ -52,7 +43,7 @@
             {/if}
             {#if suggestion.mode}
               <span class="badge" data-tone={suggestion.mode === 'cold-read' ? 'accent' : undefined}>
-                {modeLabel(suggestion.mode)}
+                {handoffModeLabel(suggestion.mode)}
               </span>
             {/if}
             {#if suggestion.isolateWorktree}
@@ -76,7 +67,7 @@
         <footer>
           <button type="button" class="ui-button" onclick={() => ondismiss(suggestion.id)}>Dismiss</button>
           <button type="button" class="ui-button" onclick={() => onreview(suggestion)}>Review &amp; edit…</button>
-          <button type="button" class="ui-button primary" onclick={() => onaccept(suggestion, true)}>Hand off now</button>
+          <button type="button" class="ui-button primary" onclick={() => onaccept(suggestion)}>Hand off now</button>
         </footer>
       </div>
     {/each}

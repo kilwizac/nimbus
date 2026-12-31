@@ -21,8 +21,9 @@
 
 <!-- The close event waits for the next frame, and shortcuts are ignored until then.
   Cancel fires right away. Skip the late close event once the dialog is gone. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog {@attach openDialog} oncancel={onclose} onclose={event => event.currentTarget.isConnected && onclose()}
-  closedby="any" aria-label={title}>
+  onkeydown={event => event.stopPropagation()} closedby="any" aria-label={title}>
   <header>
     <h2>{title}</h2>
     <button class="icon" aria-label="Close" onclick={onclose}><X size={17} /></button>
