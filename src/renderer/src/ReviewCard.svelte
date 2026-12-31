@@ -9,45 +9,20 @@
 
   let {
     thread,
-    request,
-    review: reviewProp,
     reviews,
-    queueLength,
-    otherAgents = [],
-    oncancel
+    otherAgents = []
   }: {
     thread: Thread
-    request?: TaggedReview
-    review?: TaggedReview
     reviews?: TaggedReview[]
-    queueLength?: number
     otherAgents?: AgentId[]
-    oncancel?: (auditId: string) => void
   } = $props()
 
   const id = $props.id()
 
-  let allReviews = $derived.by(() => {
-    if (reviews?.length) return reviews
-    if (thread.reviews?.length) return thread.reviews
-    const single = request ?? reviewProp
-    return single ? [single] : []
-  })
-  let totalWaiting = $derived(Math.max(allReviews.length, queueLength ?? 0))
+  let allReviews = $derived(reviews ?? thread.reviews ?? [])
   let selectedId = $state<string>()
-  let activeIndex = $derived.by(() => {
-    if (selectedId) {
-      const idx = allReviews.findIndex(item => item.id === selectedId)
-      if (idx >= 0) return idx
-    }
-    const preferred = request ?? reviewProp
-    if (preferred) {
-      const idx = allReviews.findIndex(item => item.id === preferred.id)
-      if (idx >= 0) return idx
-    }
-    return 0
-  })
-  let activeRequest = $derived(allReviews[activeIndex] ?? request ?? reviewProp)
+  let activeIndex = $derived(Math.max(0, selectedId ? allReviews.findIndex(item => item.id === selectedId) : 0))
+  let activeRequest = $derived(allReviews[activeIndex])
   let review = $derived(activeRequest?.review)
   let requester = $derived(activeRequest?.agent ?? activeRequest?.source?.agent ?? thread.agent)
   let subagentTitle = $derived(activeRequest?.subagentTitle ?? activeRequest?.source?.subagentTitle)
@@ -63,6 +38,8 @@
   let choosing = $state(false)
   let actions = $state<HTMLDivElement>()
 
+  const cancelRunningAudit = (auditId: string) => void window.nimbus.cancelAsk(auditId).catch(() => {})
+
   $effect.pre(() => {
     void activeRequest?.id
     const runningAudit = untrack(() => auditing)
@@ -75,11 +52,6 @@
     stopped = false
     choosing = false
   })
-
-  function cancelRunningAudit(auditId: string) {
-    if (oncancel) oncancel(auditId)
-    else void window.nimbus.cancelAudit(auditId).catch(() => {})
-  }
 
   $effect(() => () => {
     if (auditing) cancelRunningAudit(auditing.id)
@@ -136,9 +108,8 @@
 
   function closeActions() {
     if (auditing) {
-      const auditId = auditing.id
       stopped = true
-      cancelRunningAudit(auditId)
+      cancelRunningAudit(auditing.id)
     }
     auditing = undefined
     choosing = false
@@ -158,7 +129,6 @@
       const result = await window.nimbus.auditReview({
         id: auditId,
         sessionId: activeRequest.sessionId ?? thread.id,
-        requestId: activeRequest.id,
         reviewerAgent: reviewer,
         project: targetProject,
         tool: $state.snapshot(review.tool)
@@ -202,7 +172,7 @@
         {/if}
       </span>
       <span class="project truncate" title={targetProject}>{targetProject}</span>
-      {#if totalWaiting > 1}<span class="ui-badge" data-tone="warning">{totalWaiting} waiting</span>{/if}
+      {#if allReviews.length > 1}<span class="ui-badge" data-tone="warning">{allReviews.length} waiting</span>{/if}
     </header>
     {#if allReviews.length > 1}
       <div class="switcher" role="group" aria-label="Switch pending request">

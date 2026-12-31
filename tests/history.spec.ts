@@ -1,59 +1,38 @@
-import { _electron, expect, test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Nimbus } from '../src/shared/bridge'
 import { History } from '../src/main/history'
 import { transcript } from '../src/renderer/src/transcript'
 import { acceptTitle, editPoint, parseTags, titleFrom, type Thread } from '../src/renderer/src/workspace'
+import { openProject, setSize } from './electron'
+import { createAgyFixture, initGitRepo, pasteText, readLines } from './fixtures'
 
 type Bridge = { nimbus: Nimbus }
 
-function setup(info: TestInfo, extra: Record<string, string> = {}) {
-  const [cwd, other, bin, profile, store] = ['atlas', 'borealis', 'bin', 'profile', 'store'].map(name => info.outputPath(name))
-  for (const dir of [cwd, other, bin, profile, store]) mkdirSync(dir, { recursive: true })
-  // The agent is started with "acp", which Node resolves against the folder it runs in.
-  for (const dir of [cwd, other, profile]) copyFileSync('tests/history-agent.mjs', join(dir, 'acp'))
-  const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
+function setup(info: TestInfo, extra: Record<string, string> = {}, withGit = false) {
+  const [cwd, other, store] = ['atlas', 'borealis', 'store'].map(name => info.outputPath(name))
+  mkdirSync(store, { recursive: true })
   const callsFile = info.outputPath('calls.log')
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
-  }
-  Object.assign(env, { PATH: bin, CALLS: callsFile, STORE: store, ...extra })
-  let app: ElectronApplication | undefined
+  const fixture = createAgyFixture(info, {
+    // The agent is started with "acp", which Node resolves against the folder it runs in.
+    agentScript: 'tests/history-agent.mjs',
+    acpDirs: [cwd, other, info.outputPath('profile')],
+    withGit,
+    env: { CALLS: callsFile, STORE: store, ...extra }
+  })
   return {
-    cwd, other, profile, store,
-    calls: () => existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n') : [],
-    saved: () => existsSync(join(profile, 'history', 'threads')) ? readdirSync(join(profile, 'history', 'threads')) : [],
+    cwd, other, profile: fixture.profile, store,
+    calls: () => readLines(callsFile),
+    saved: () => existsSync(join(fixture.profile, 'history', 'threads')) ? readdirSync(join(fixture.profile, 'history', 'threads')) : [],
     async open(more: Record<string, string> = {}) {
-      app = await _electron.launch({ args: ['.', '--user-data-dir=' + profile], env: { ...env, ...more } })
-      const page = await app.firstWindow()
-      await expect(page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
-      return { app, page }
+      const launched = await fixture.launch(more)
+      await expect(launched.page.getByRole('heading', { name: 'What shall we build?' })).toBeVisible()
+      return launched
     },
-    async close() {
-      await app?.close()
-      app = undefined
-    },
-    async end() {
-      await app?.close()
-      // Windows keeps the file locked until the agent has exited.
-      await expect.poll(() => {
-        try { unlinkSync(executable); return true } catch { return !existsSync(executable) }
-      }).toBe(true)
-    }
+    close: fixture.close,
+    end: fixture.end
   }
-}
-
-async function openProject(app: ElectronApplication, page: Page, folder: string) {
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-  }, folder)
-  await page.keyboard.press('Control+o')
-  await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(folder)
 }
 
 const message = (page: Page) => page.getByRole('textbox', { name: 'Message', exact: true })
@@ -163,11 +142,7 @@ test('a turn cut short by closing says so, and an agent that can’t resume is t
 
 test('attachments and queued messages survive a restart, and nothing is sent until the queue resumes', async ({}, info) => {
   const fixture = setup(info)
-  const paste = (page: Page, text: string) => page.evaluate(`{
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', ${JSON.stringify(text)})
-    document.querySelector('textarea[aria-label="Message"]').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-  }`)
+  const paste = (page: Page, text: string) => pasteText(page, text, 'textarea[aria-label="Message"]')
   const attached = (page: Page, name: string) => page.getByRole('button', { name: 'Preview ' + name })
   const sent = () => fixture.calls().filter(call => call.startsWith('prompt'))
   try {
@@ -338,7 +313,7 @@ test('past session search keeps keyboard selection visible across pages and open
   }
   try {
     const { app, page } = await fixture.open()
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await setSize(app, 780, 600)
     await openProject(app, page, fixture.cwd)
     await page.keyboard.press('Control+k')
     await page.getByRole('button', { name: 'Open a past session…' }).click()
@@ -474,12 +449,8 @@ test('find steps through matches in the open conversation without stopping the a
 })
 
 test('the window, recent folders and worktrees come back, and a removed folder stays closed', async ({}, info) => {
-  const [gitPath] = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' }).trim().split(/\r?\n/)
-  const fixture = setup(info, { PATH: info.outputPath('bin') + delimiter + dirname(gitPath) })
-  const git = (...args: string[]) => execFileSync('git', ['-C', fixture.cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args])
-  git('init', '-q')
-  git('add', '.')
-  git('commit', '-qm', 'start')
+  const fixture = setup(info, {}, true)
+  initGitRepo(fixture.cwd, { commit: 'start' })
   try {
     let { app, page } = await fixture.open()
     await openProject(app, page, fixture.cwd)

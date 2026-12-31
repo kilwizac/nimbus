@@ -1,15 +1,25 @@
 import { z } from 'zod'
 import {
-  mergeMethods, type CheckRun, type Connections, type GitHubSetup, type IssueDetails, type IssueList, type MergeRequest, type NewPull,
+  maxAttachmentText, mergeMethods, type CheckRun, type Connections, type GitHubSetup, type IssueDetails, type IssueList, type MergeRequest, type NewPull,
   type PullComment, type PullRequest, type PullStatus, type ReviewThread
 } from '../shared/bridge'
 import { findExecutable } from './agents'
-import { issueSchema, issueText } from './attachments'
 import { truncateText } from './handoff'
-import { branchName, deleteRemoteBranch, git, isMerged, plain, push, readStatus, run, type CommandOptions, type CommandResult } from './repository'
+import { git, run, type CommandOptions, type CommandResult } from './process'
+import { branchName, deleteRemoteBranch, isMerged, plain, push, readStatus } from './repository'
 
 const maxLog = 40_000
 const settingsAge = 5 * 60_000
+
+export const issueSchema = z.object({
+  number: z.number(), title: z.string(), state: z.string(), url: z.string(), body: z.string(),
+  comments: z.array(z.object({ author: z.object({ login: z.string() }).nullish(), body: z.string() }))
+})
+
+export function issueText({ title, state, body, comments }: Pick<z.infer<typeof issueSchema>, 'title' | 'state' | 'body' | 'comments'>) {
+  const replies = comments.map(({ author, body }) => `## Comment from ${author?.login ?? 'unknown'}\n\n${body}`)
+  return truncateText([`# ${title}`, 'State: ' + state.toLowerCase(), body, ...replies].filter(Boolean).join('\n\n'), maxAttachmentText)
+}
 
 // The person has to set something up before GitHub can be used here.
 export class NeedsSetup extends Error {
@@ -44,6 +54,16 @@ async function call(cwd: string, args: string[], options?: CommandOptions) {
   return result.stdout
 }
 
+export async function viewGitHubItem(cwd: string, kind: 'issue' | 'pr', item: string) {
+  const result = await gh(cwd, [kind, 'view', item, '--json', Object.keys(issueSchema.shape).join()], { timeout: 20_000 })
+  if (result.code) return
+  try {
+    return issueSchema.parse(JSON.parse(result.stdout))
+  } catch {
+    return
+  }
+}
+
 const repoSchema = z.object({
   nameWithOwner: z.string(), url: z.string(),
   mergeCommitAllowed: z.boolean(), squashMergeAllowed: z.boolean(), rebaseMergeAllowed: z.boolean(),
@@ -66,8 +86,11 @@ const target = ({ nameWithOwner, url }: Repo) => ({
   flag: ['--repo', new URL(url).hostname + '/' + nameWithOwner]
 })
 
+const graphqlRequest = (host: string, query: string, variables: Record<string, unknown>): [string[], CommandOptions] =>
+  [['api', 'graphql', '--hostname', host, '--input', '-'], { input: JSON.stringify({ query, variables }) }]
+
 async function graphql(cwd: string, host: string, query: string, variables: Record<string, unknown>) {
-  const result = await gh(cwd, ['api', 'graphql', '--hostname', host, '--input', '-'], { input: JSON.stringify({ query, variables }) })
+  const result = await gh(cwd, ...graphqlRequest(host, query, variables))
   // A token that can't read one field still gets the rest.
   const answer = z.object({ data: z.record(z.string(), z.unknown()).nullish() }).safeParse(parse(result.stdout))
   if (!answer.success || !answer.data.data || (result.code && !answer.data.data.repository)) throw problem(result)
@@ -275,9 +298,7 @@ export async function mergePull(cwd: string, { number, head, method }: Omit<Merg
 }
 
 async function change(cwd: string, mutation: string, variables: Record<string, unknown>) {
-  const { host } = target(await readRepo(cwd))
-  const answer = await gh(cwd, ['api', 'graphql', '--hostname', host, '--input', '-'], { input: JSON.stringify({ query: mutation, variables }) })
-  if (answer.code) throw problem(answer)
+  await call(cwd, ...graphqlRequest(target(await readRepo(cwd)).host, mutation, variables))
 }
 
 export function replyToThread(cwd: string, thread: string, body: string) {

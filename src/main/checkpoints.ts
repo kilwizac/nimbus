@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agentIds, type AgentId, type ChangeRequest, type Changes, type RejectRequest, type TurnInfo } from '../shared/bridge'
+import { readJson, writeJson } from './history'
 import { NoRepository, Snapshots, type Edit } from './snapshots'
 
 const entry = z.object({ mode: z.string(), id: z.string() })
@@ -47,21 +48,14 @@ export class Checkpoints {
     let thread = this.threads.get(id)
     if (thread) return thread
     const dir = join(this.root, id)
-    thread = { dir, snapshots: new Snapshots(dir), turns: [] }
-    try {
-      thread.turns = fileSchema.parse(JSON.parse(readFileSync(join(dir, 'turns.json'), 'utf8'))).turns
-    } catch {
-      // Nothing yet, or damaged. The files in the project are what matters.
-    }
+    // Nothing yet, or damaged. The files in the project are what matters.
+    thread = { dir, snapshots: new Snapshots(dir), turns: readJson(join(dir, 'turns.json'), fileSchema, { turns: [] }).turns }
     this.threads.set(id, thread)
     return thread
   }
 
   private save({ dir, turns }: Thread) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const file = join(dir, 'turns.json')
-    writeFileSync(file + '.tmp', JSON.stringify({ turns }), { encoding: 'utf8', mode: 0o600 })
-    renameSync(file + '.tmp', file)
+    writeJson(join(dir, 'turns.json'), { turns })
   }
 
   private drop(thread: Thread, turn: Turn) {
@@ -213,10 +207,19 @@ export class Checkpoints {
     return record.id
   }
 
-  // What an agent has to know before it edits files that no longer look the way it left them.
-  note(threadId: string) {
+  private unreported(threadId: string) {
     const changed = this.open(threadId).turns.filter(turn => isReverted(turn) !== !!turn.told)
     const files = [...new Set(changed.flatMap(turn => turn.edits?.map(edit => edit.path) ?? []))]
+    return { changed, files }
+  }
+
+  undoneFiles(threadId: string): string[] {
+    return this.unreported(threadId).files
+  }
+
+  // What an agent has to know before it edits files that no longer look the way it left them.
+  note(threadId: string) {
+    const { changed, files } = this.unreported(threadId)
     if (!files.length) return
     return [
       changed.some(isReverted) ? 'The user undid or rejected some or all of the changes to these files since the last turn:'

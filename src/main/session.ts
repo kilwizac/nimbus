@@ -15,15 +15,13 @@ import { agentFailure, connect, initializeChat } from './acp'
 import type { Launch } from './agents'
 import { sentText, withAttachments } from './attachments'
 import { parseForm } from './forms'
-import { buildPromptBlocks, contextBlock, escapeTag } from './handoff'
+import { buildPromptBlocks, contextBlock, wrapTag } from './handoff'
 import type { SavedSession } from './history'
 import { Reviews } from './reviews'
 import { readOnlyMode, SessionSettings } from './settings'
 
 export interface SessionMcpCapabilities {
   http: boolean
-  sse: boolean
-  acp: boolean
 }
 
 export type McpServersProvider = McpServer[] | ((capabilities: SessionMcpCapabilities) => McpServer[])
@@ -53,16 +51,20 @@ export interface SessionOptions {
   onNativeSubagent?: (event: NativeSubagentEvent) => void
 }
 
-interface NativeChildState {
+interface ToolStream {
+  tools: Map<string, Tool>
+  outputs: Map<string, { text: string; replace: boolean }>
+  outputTimer?: NodeJS.Timeout
+  emit: (update: SessionUpdate) => void
+}
+
+interface NativeChildState extends ToolStream {
   sessionId: string
   title?: string
   description?: string
   cwd?: string
   state?: NativeSubagentState
   canCancel?: boolean
-  tools: Map<string, Tool>
-  outputs: Map<string, { text: string; replace: boolean }>
-  outputTimer?: NodeJS.Timeout
   messageKinds: Map<string, 'user' | 'text'>
 }
 
@@ -75,7 +77,7 @@ export class Session {
   private _canEmbeddedContext = false
   private canReadImages = false
   private canSteer = false
-  private _mcpCapabilities: SessionMcpCapabilities = { http: false, sse: false, acp: false }
+  private _mcpCapabilities: SessionMcpCapabilities = { http: false }
   private mcpServersProvider?: McpServersProvider
   private permissionPolicy: PermissionPolicy = 'ask'
   private reviewSource?: ReviewSource
@@ -86,9 +88,11 @@ export class Session {
   private systemPrompt?: string
   private systemPromptInjected = false
   private settings = new SessionSettings(settings => this.emit({ type: 'settings', settings }))
-  private tools = new Map<string, Tool>()
-  private outputs = new Map<string, { text: string; replace: boolean }>()
-  private outputTimer?: NodeJS.Timeout
+  private mainStream: ToolStream = {
+    tools: new Map(),
+    outputs: new Map(),
+    emit: update => this.emit(update)
+  }
   private pendingReviewSource?: ReviewSource
   private reviewSourcesByTool = new Map<string, ReviewSource>()
   private reviews = new Reviews(update => {
@@ -159,18 +163,6 @@ export class Session {
     return this._canFork
   }
 
-  get canSystemPrompt(): boolean {
-    return this._canSystemPrompt
-  }
-
-  get canEmbeddedContext(): boolean {
-    return this._canEmbeddedContext
-  }
-
-  get mcpCapabilities(): SessionMcpCapabilities {
-    return { ...this._mcpCapabilities }
-  }
-
   get settingsValue(): Settings {
     return this.settings.value
   }
@@ -189,10 +181,6 @@ export class Session {
 
   setSink(send: (update: SessionUpdate) => void) {
     this.send = send
-  }
-
-  setMcpServers(provider?: McpServersProvider) {
-    this.mcpServersProvider = provider
   }
 
   configureOptions(options: SessionOptions) {
@@ -263,17 +251,12 @@ export class Session {
         const child = params.sessionId !== this.sessionId ? this.nativeChildren.get(params.sessionId) : undefined
         const form = parseForm(params.requestedSchema)
         if (!form) {
-          const notice: SessionUpdate = { type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' }
-          if (child) this.emitChild(child, notice)
-          else this.emit(notice)
+          ;(child ?? this.mainStream).emit({ type: 'status', text: 'The agent requested an unsupported form. No answers were sent.' })
           return { action: 'cancel' }
         }
         const source = child ? this.nativeChildReviewSource(child) : this.reviewSource
-        const answer = await this.askReview(
-          { kind: 'form', form, message: params.message },
-          signal,
-          source,
-          params.toolCallId ?? undefined
+        const answer = await this.withReviewSource(source, () =>
+          this.reviews.ask({ kind: 'form', form, message: params.message }, signal, params.toolCallId ?? undefined)
         )
         if (signal.aborted || !canAsk(params.sessionId) || answer === undefined) return { action: 'cancel' }
         return answer && 'answers' in answer ? { action: 'accept', content: answer.answers } : { action: 'decline' }
@@ -287,13 +270,12 @@ export class Session {
 
   private cacheCapabilities(info: Awaited<ReturnType<typeof initializeChat>>) {
     const sessionCaps = info.agentCapabilities?.sessionCapabilities
-    const mcpCaps = info.agentCapabilities?.mcpCapabilities
     this._canFork = !!(sessionCaps as { fork?: unknown } | undefined)?.fork
     this._canSystemPrompt = !!sessionCaps?.systemPrompt
     this._canSetTitle = !!sessionCaps?.title
     this._canEmbeddedContext = !!info.agentCapabilities?.promptCapabilities?.embeddedContext
     this.canReadImages = !!info.agentCapabilities?.promptCapabilities?.image
-    this._mcpCapabilities = { http: !!mcpCaps?.http, sse: !!mcpCaps?.sse, acp: !!mcpCaps?.acp }
+    this._mcpCapabilities = { http: !!info.agentCapabilities?.mcpCapabilities?.http }
     // An extension that the Codex and Claude adapters share.
     this.canSteer = (info._meta?.steering as { supported?: unknown } | undefined)?.supported === true
     return !!sessionCaps?.resume
@@ -306,7 +288,8 @@ export class Session {
         sessionId: childSessionId,
         tools: new Map(),
         outputs: new Map(),
-        messageKinds: new Map()
+        messageKinds: new Map(),
+        emit: update => this.onNativeSubagent?.({ type: 'update', sessionId: childSessionId, update })
       }
       this.nativeChildren.set(childSessionId, child)
     }
@@ -322,10 +305,6 @@ export class Session {
     }
   }
 
-  private emitChild(child: NativeChildState, update: SessionUpdate) {
-    this.onNativeSubagent?.({ type: 'update', sessionId: child.sessionId, update })
-  }
-
   private noteSessionReferences(tool: Tool) {
     for (const item of tool.content ?? []) {
       if (item.type === 'session' && typeof item.sessionId === 'string' && item.sessionId) {
@@ -339,12 +318,12 @@ export class Session {
     }
   }
 
-  private tool(update: ToolCallUpdate, requesting = false) {
+  private tool(stream: ToolStream, update: ToolCallUpdate, requesting = false) {
     // ACP sends sparse updates, including on request_permission. In particular,
     // Codex sends diff hunks on tool_call and only paths on the request.
     const { toolCallId } = update
-    const previous = this.tools.get(toolCallId)
-    const exitCode = this.commandOutput(update)
+    const previous = stream.tools.get(toolCallId)
+    const exitCode = this.commandOutput(stream, update)
     // Output on its own doesn't change the tool call.
     if (previous && Object.keys(update).every(key => ['sessionUpdate', 'toolCallId', '_meta'].includes(key))) return previous
     let content = update.content ?? previous?.content
@@ -364,9 +343,9 @@ export class Session {
       rawOutput: update.rawOutput ?? previous?.rawOutput,
       exitCode: exitCode ?? previous?.exitCode
     }
-    this.tools.set(toolCallId, tool)
+    stream.tools.set(toolCallId, tool)
     this.noteSessionReferences(tool)
-    this.emit({ type: 'tool', tool })
+    stream.emit({ type: 'tool', tool })
     if (tool.status === 'completed' || tool.status === 'failed') {
       this.reviews.cancel(toolCallId)
       this.reviewSourcesByTool.delete(toolCallId)
@@ -376,110 +355,44 @@ export class Session {
     return tool
   }
 
-  private toolForChild(child: NativeChildState, update: ToolCallUpdate, requesting = false) {
-    const { toolCallId } = update
-    const previous = child.tools.get(toolCallId)
-    const exitCode = this.commandOutputForChild(child, update)
-    if (previous && Object.keys(update).every(key => ['sessionUpdate', 'toolCallId', '_meta'].includes(key))) return previous
-    let content = update.content ?? previous?.content
-    if (requesting && update.content && !update.content.some(item => item.type === 'diff')) {
-      const diffs = previous?.content?.filter(item => item.type === 'diff')
-      if (diffs?.length) content = [...diffs, ...update.content]
-    }
-    const tool: Tool = {
-      toolCallId,
-      title: update.title ?? previous?.title,
-      name: update.name ?? previous?.name,
-      kind: update.kind ?? previous?.kind,
-      status: update.status ?? previous?.status,
-      content,
-      locations: update.locations ?? previous?.locations,
-      rawInput: update.rawInput ?? previous?.rawInput,
-      rawOutput: update.rawOutput ?? previous?.rawOutput,
-      exitCode: exitCode ?? previous?.exitCode
-    }
-    child.tools.set(toolCallId, tool)
-    this.noteSessionReferences(tool)
-    this.emitChild(child, { type: 'tool', tool })
-    if (tool.status === 'completed' || tool.status === 'failed') {
-      this.reviews.cancel(toolCallId)
-      this.reviewSourcesByTool.delete(toolCallId)
-    } else if (!requesting && (update.content || update.locations || update.rawInput != null || update.title || update.kind)) {
-      this.reviews.refresh(tool)
-    }
-    return tool
-  }
-
-  private commandOutput({ toolCallId, _meta }: ToolCallUpdate) {
+  private commandOutput(stream: ToolStream, { toolCallId, _meta }: ToolCallUpdate) {
     const read = (key: string) => (_meta?.[key] ?? {}) as { data?: unknown; exit_code?: unknown }
     const added = read('terminal_output_delta').data
     const whole = read('terminal_output').data
-    if (typeof whole === 'string') this.outputs.set(toolCallId, { text: whole, replace: true })
+    if (typeof whole === 'string') stream.outputs.set(toolCallId, { text: whole, replace: true })
     if (typeof added === 'string') {
-      const waiting = this.outputs.get(toolCallId)
-      this.outputs.set(toolCallId, { text: (waiting?.text ?? '') + added, replace: !!waiting?.replace })
+      const waiting = stream.outputs.get(toolCallId)
+      stream.outputs.set(toolCallId, { text: (waiting?.text ?? '') + added, replace: !!waiting?.replace })
     }
     // A busy command can report thousands of times a second.
-    if (this.outputs.size) this.outputTimer ??= setTimeout(() => this.sendOutput(), 50)
+    if (stream.outputs.size) stream.outputTimer ??= setTimeout(() => this.sendOutput(stream), 50)
     const exitCode = read('terminal_exit').exit_code
     return typeof exitCode === 'number' ? exitCode : undefined
   }
 
-  private commandOutputForChild(child: NativeChildState, { toolCallId, _meta }: ToolCallUpdate) {
-    const read = (key: string) => (_meta?.[key] ?? {}) as { data?: unknown; exit_code?: unknown }
-    const added = read('terminal_output_delta').data
-    const whole = read('terminal_output').data
-    if (typeof whole === 'string') child.outputs.set(toolCallId, { text: whole, replace: true })
-    if (typeof added === 'string') {
-      const waiting = child.outputs.get(toolCallId)
-      child.outputs.set(toolCallId, { text: (waiting?.text ?? '') + added, replace: !!waiting?.replace })
-    }
-    if (child.outputs.size) child.outputTimer ??= setTimeout(() => this.sendChildOutput(child), 50)
-    const exitCode = read('terminal_exit').exit_code
-    return typeof exitCode === 'number' ? exitCode : undefined
+  private sendOutput(stream: ToolStream) {
+    clearTimeout(stream.outputTimer)
+    stream.outputTimer = undefined
+    for (const [toolCallId, output] of stream.outputs) stream.emit({ type: 'output', toolCallId, ...output })
+    stream.outputs.clear()
   }
 
-  private sendOutput() {
-    clearTimeout(this.outputTimer)
-    this.outputTimer = undefined
-    for (const [toolCallId, output] of this.outputs) this.emit({ type: 'output', toolCallId, ...output })
-    this.outputs.clear()
-  }
-
-  private sendChildOutput(child: NativeChildState) {
-    clearTimeout(child.outputTimer)
-    child.outputTimer = undefined
-    for (const [toolCallId, output] of child.outputs) this.emitChild(child, { type: 'output', toolCallId, ...output })
-    child.outputs.clear()
-  }
-
-  private finishChildTools(child: NativeChildState) {
-    this.sendChildOutput(child)
-    for (const tool of child.tools.values()) {
-      this.reviews.cancel(tool.toolCallId)
+  private finishTools(stream: ToolStream = this.mainStream, cancelReviews = false) {
+    this.sendOutput(stream)
+    for (const tool of stream.tools.values()) {
+      if (cancelReviews) this.reviews.cancel(tool.toolCallId)
       this.reviewSourcesByTool.delete(tool.toolCallId)
       if (tool.status !== 'completed' && tool.status !== 'failed') {
-        this.emitChild(child, { type: 'tool', tool: { ...tool, status: 'cancelled' } })
+        stream.emit({ type: 'tool', tool: { ...tool, status: 'cancelled' } })
       }
     }
-    child.tools.clear()
+    stream.tools.clear()
   }
 
   private finishAllNativeChildren() {
-    for (const child of this.nativeChildren.values()) this.finishChildTools(child)
+    for (const child of this.nativeChildren.values()) this.finishTools(child, true)
     this.nativeChildren.clear()
     this.announcedRefs.clear()
-  }
-
-  private finishTools() {
-    this.sendOutput()
-    for (const tool of this.tools.values()) {
-      this.reviewSourcesByTool.delete(tool.toolCallId)
-      if (tool.status !== 'completed' && tool.status !== 'failed') {
-        this.emit({ type: 'tool', tool: { ...tool, status: 'cancelled' } })
-      }
-    }
-    this.tools.clear()
   }
 
   private userText(content: ContentBlock) {
@@ -529,7 +442,7 @@ export class Session {
         if (update.state.state === 'idle' && typeof update.state.stopReason === 'string') {
           event.stopReason = update.state.stopReason
         }
-        if (normalized === 'idle') this.finishChildTools(child)
+        if (normalized === 'idle') this.finishTools(child, true)
       }
     }
     this.onNativeSubagent?.(event)
@@ -542,22 +455,58 @@ export class Session {
       .map(block => (block.type === 'text' ? block.text : ''))
       .filter(Boolean)
       .join('\n')
-    if (text) this.emitChild(child, { type: kind, text, messageId: update.messageId })
+    if (text) child.emit({ type: kind, text, messageId: update.messageId })
   }
 
   private handleChildSessionMessageChunk(child: NativeChildState, update: AcpSessionMessageChunk) {
     if (update.content.type !== 'text' || !update.content.text) return
     const kind = child.messageKinds.get(update.messageId) ?? 'text'
-    this.emitChild(child, { type: kind, text: update.content.text, messageId: update.messageId })
+    child.emit({ type: kind, text: update.content.text, messageId: update.messageId })
+  }
+
+  private applyCommonUpdate(stream: ToolStream, update: AcpUpdate): boolean {
+    switch (update.sessionUpdate) {
+      case 'subagent_update':
+        this.handleSubagentUpdate(update)
+        return true
+      case 'agent_message_chunk':
+      case 'agent_thought_chunk':
+        if (update.content.type === 'text') stream.emit({
+          type: update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thought',
+          text: update.content.text, messageId: update.messageId ?? undefined
+        })
+        return true
+      case 'tool_call':
+      case 'tool_call_update':
+        this.tool(stream, update)
+        return true
+      case 'notice':
+        stream.emit({
+          type: update.severity === 'error' ? 'error' : 'status',
+          text: [update.title, update.description].filter(Boolean).join(' — ')
+        })
+        return true
+      case 'usage_update':
+        stream.emit({ type: 'usage', usage: { used: update.used, size: update.size, cost: update.cost } })
+        return true
+      case 'plan':
+        stream.emit({ type: 'plan', plan: { type: 'items', planId: '', entries: update.entries } })
+        return true
+      case 'plan_update':
+        stream.emit({ type: 'plan', plan: update.plan })
+        return true
+      case 'plan_removed':
+        stream.emit({ type: 'removePlan', planId: update.planId })
+        return true
+      default:
+        return false
+    }
   }
 
   private updateChild(childSessionId: string, update: AcpUpdate) {
     const child = this.nativeChildren.get(childSessionId)
-    if (!child) return
+    if (!child || this.applyCommonUpdate(child, update)) return
     switch (update.sessionUpdate) {
-      case 'subagent_update':
-        this.handleSubagentUpdate(update)
-        break
       case 'session_message':
         this.handleChildSessionMessage(child, update)
         break
@@ -566,7 +515,7 @@ export class Session {
         break
       case 'user_message_chunk': {
         const text = this.userText(update.content)
-        if (text) this.emitChild(child, { type: 'user', text, messageId: update.messageId ?? undefined })
+        if (text) child.emit({ type: 'user', text, messageId: update.messageId ?? undefined })
         break
       }
       case 'session_info_update':
@@ -575,43 +524,12 @@ export class Session {
           this.onNativeSubagent?.({ type: 'status', sessionId: child.sessionId, title: child.title })
         }
         break
-      case 'agent_message_chunk':
-      case 'agent_thought_chunk':
-        if (update.content.type === 'text') this.emitChild(child, {
-          type: update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thought',
-          text: update.content.text, messageId: update.messageId ?? undefined
-        })
-        break
-      case 'tool_call':
-      case 'tool_call_update':
-        this.toolForChild(child, update)
-        break
-      case 'notice':
-        this.emitChild(child, {
-          type: update.severity === 'error' ? 'error' : 'status',
-          text: [update.title, update.description].filter(Boolean).join(' — ')
-        })
-        break
-      case 'usage_update':
-        this.emitChild(child, { type: 'usage', usage: { used: update.used, size: update.size, cost: update.cost } })
-        break
-      case 'plan':
-        this.emitChild(child, { type: 'plan', plan: { type: 'items', planId: '', entries: update.entries } })
-        break
-      case 'plan_update':
-        this.emitChild(child, { type: 'plan', plan: update.plan })
-        break
-      case 'plan_removed':
-        this.emitChild(child, { type: 'removePlan', planId: update.planId })
-        break
     }
   }
 
   private update(update: AcpUpdate) {
+    if (this.applyCommonUpdate(this.mainStream, update)) return
     switch (update.sessionUpdate) {
-      case 'subagent_update':
-        this.handleSubagentUpdate(update)
-        break
       case 'user_message_chunk': {
         // Nimbus already shows what it sent. Only an imported conversation needs these.
         const text = this.replay && this.userText(update.content)
@@ -641,36 +559,9 @@ export class Session {
       case 'current_mode_update':
         this.settings.mode(update.currentModeId)
         break
-      case 'agent_message_chunk':
-      case 'agent_thought_chunk':
-        if (update.content.type === 'text') this.emit({
-          type: update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thought',
-          text: update.content.text, messageId: update.messageId ?? undefined
-        })
-        break
-      case 'tool_call':
-      case 'tool_call_update':
-        this.tool(update)
-        break
-      case 'notice':
-        this.emit({ type: update.severity === 'error' ? 'error' : 'status',
-          text: [update.title, update.description].filter(Boolean).join(' — ') })
-        break
-      case 'usage_update':
-        this.emit({ type: 'usage', usage: { used: update.used, size: update.size, cost: update.cost } })
-        break
       case 'available_commands_update':
         this.emit({ type: 'commands', commands: update.availableCommands.map(({ name, description, input }) =>
           ({ name, description, hint: input?.hint })) })
-        break
-      case 'plan':
-        this.emit({ type: 'plan', plan: { type: 'items', planId: '', entries: update.entries } })
-        break
-      case 'plan_update':
-        this.emit({ type: 'plan', plan: update.plan })
-        break
-      case 'plan_removed':
-        this.emit({ type: 'removePlan', planId: update.planId })
         break
     }
   }
@@ -679,15 +570,10 @@ export class Session {
     this.reviews.answer(requestId, answer)
   }
 
-  private askReview(
-    review: Parameters<Reviews['ask']>[0],
-    signal: AbortSignal,
-    source?: ReviewSource,
-    toolCallId?: string
-  ) {
+  private withReviewSource<T>(source: ReviewSource | undefined, fn: () => T): T {
     this.pendingReviewSource = source
     try {
-      return this.reviews.ask(review, signal, toolCallId)
+      return fn()
     } finally {
       this.pendingReviewSource = undefined
     }
@@ -697,16 +583,9 @@ export class Session {
     const child = params.sessionId !== this.sessionId ? this.nativeChildren.get(params.sessionId) : undefined
     const source = child ? this.nativeChildReviewSource(child) : this.reviewSource
     if (source) this.reviewSourcesByTool.set(params.toolCall.toolCallId, source)
-    const tool = child ? this.toolForChild(child, params.toolCall, true) : this.tool(params.toolCall, true)
+    const tool = this.tool(child ?? this.mainStream, params.toolCall, true)
     if (tool.status === 'failed' || tool.status === 'completed') return { outcome: { outcome: 'cancelled' } }
-    this.pendingReviewSource = source
-    let pending: ReturnType<Reviews['permission']>
-    try {
-      pending = this.reviews.permission(tool, params.options, signal)
-    } finally {
-      this.pendingReviewSource = undefined
-    }
-    const answer = await pending
+    const answer = await this.withReviewSource(source, () => this.reviews.permission(tool, params.options, signal))
     if (!answer || !('optionId' in answer) || signal.aborted || this.stopping || this.closed) {
       return { outcome: { outcome: 'cancelled' } }
     }
@@ -736,35 +615,61 @@ export class Session {
     return false
   }
 
-  private async start(load?: string) {
+  private async openConnection<T>(
+    run: (ctx: {
+      connection: ClientConnection
+      info: Awaited<ReturnType<typeof initializeChat>>
+      resumable: boolean
+      accept: (session: { sessionId: string; configOptions?: SessionConfigOption[] | null; modes?: SessionModeState | null }) => void
+    }) => Promise<T>,
+    onError: (error: unknown, connection: ClientConnection) => T
+  ): Promise<T> {
     const early: SessionNotification[] = []
     let ready = false
     const active = () => this.connection === connection && !this.closed
-    const app = this.createApp(active, () => ready, early)
-
-    const connection = connect(this.launch, this.project, app)
+    const connection = connect(this.launch, this.project, this.createApp(active, () => ready, early))
     this.connection = connection
     connection.closed.then(() => {
-      if (active() && !this.operation) {
-        if (!this.prompted) {
-          this.connection = undefined
-          this.sessionId = undefined
-          this.resumable = false
-        } else {
-          this.emit({
-            type: this.resumable ? 'status' : 'error',
-            text: this.disconnected(connection)
-          })
-        }
+      if (!active() || this.operation) return
+      if (!this.prompted) {
+        this.connection = undefined
+        this.sessionId = undefined
+        this.resumable = false
+      } else {
+        this.emit({
+          type: this.resumable ? 'status' : 'error',
+          text: this.disconnected(connection)
+        })
       }
     })
-
-    const resuming = this.sessionId
-    const previousMode = this.settings.value.mode?.current
-    const restoring = !!this.choices
     try {
       const info = await initializeChat(connection)
       const resumable = this.cacheCapabilities(info)
+      const accept = (session: { sessionId: string; configOptions?: SessionConfigOption[] | null; modes?: SessionModeState | null }) => {
+        if (!active() || this.stopping || connection.signal.aborted) throw new Error('Session closed.')
+        this.sessionId = session.sessionId
+        this.resumable = resumable
+        this.settings.read(session.configOptions ?? [], session.modes ?? null)
+      }
+      const result = await run({ connection, info, resumable, accept })
+      if (active()) {
+        ready = true
+        for (const item of early) this.dispatchUpdate(item)
+        early.length = 0
+      }
+      return result
+    } catch (error) {
+      this.connection = undefined
+      connection.close()
+      return onError(error, connection)
+    }
+  }
+
+  private start(load?: string) {
+    const resuming = this.sessionId
+    const previousMode = this.settings.value.mode?.current
+    const restoring = !!this.choices
+    return this.openConnection(async ({ connection, info, resumable, accept }) => {
       if (resuming && !resumable) throw new Error('Resume unavailable.')
       if (load && (!resumable || !info.agentCapabilities?.loadSession)) throw new Error('Load unavailable.')
       const sendSystemPrompt = !resuming && !!this.systemPrompt && this._canSystemPrompt
@@ -784,11 +689,8 @@ export class Session {
         : resuming
         ? { ...await connection.agent.request(methods.agent.session.resume, { ...params, sessionId: resuming }, options), sessionId: resuming }
         : await connection.agent.request(methods.agent.session.new, params, options)
-      if (!active() || this.stopping || connection.signal.aborted) throw new Error('Session closed.')
-      this.sessionId = session.sessionId
-      this.resumable = resumable
+      accept(session)
       if (sendSystemPrompt) this.systemPromptInjected = true
-      this.settings.read(session.configOptions ?? [], session.modes ?? null)
       await this.restoreChoices(connection, session.sessionId)
       const mode = this.settings.value.mode?.current
       if (resuming && !restoring && previousMode !== mode) this.lostMode ??= { mode: previousMode }
@@ -796,19 +698,12 @@ export class Session {
         this.modeBeforeReadOnly = undefined
         await this.applyReadOnlyMode(connection, session.sessionId)
       }
-      ready = true
-      for (const item of early) this.dispatchUpdate(item)
-      early.length = 0
-    } catch (error) {
-      this.connection = undefined
-      connection.close()
-      if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
-        throw error
-      }
+    }, (error, connection) => {
+      if (error instanceof RequestError && error.code === RequestError.authRequired().code) throw error
       const cause = agentFailure(error, connection, true)
       if (resuming || load) throw new Error(`Could not ${load ? 'open' : 'resume'} this conversation. ` + (cause ?? 'Try again or start a new session.'))
       throw new Error(agents[this.agent].name + ' could not start. ' + (cause ?? 'Check your CLI version, account and project settings.'))
-    }
+    })
   }
 
   // Opens a conversation from the agent's own history and returns everything in it.
@@ -852,62 +747,36 @@ export class Session {
     if (this.closed || this.operation || this.connection || this.sessionId) {
       return { forked: false, reason: 'Target session is already active or closed.' }
     }
-
     this.operation = 'connecting'
-    const early: SessionNotification[] = []
-    let ready = false
-    const active = () => this.connection === connection && !this.closed
-    const app = this.createApp(active, () => ready, early)
-    const connection = connect(this.launch, this.project, app)
-    this.connection = connection
-    connection.closed.then(() => {
-      if (active() && !this.operation) {
-        this.emit({
-          type: this.resumable ? 'status' : 'error',
-          text: this.disconnected(connection)
-        })
-      }
-    })
-
     try {
-      const info = await initializeChat(connection)
-      const resumable = this.cacheCapabilities(info)
-      if (!this._canFork) {
-        this.connection = undefined
-        connection.close()
-        return { forked: false, reason: 'This agent does not advertise session/fork support.' }
-      }
-      const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
-      const session = await connection.agent.request<
-        { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
-        { sessionId: string; cwd: string; mcpServers: McpServer[]; cursorId?: string }
-      >(methods.agent.session.fork, {
-        sessionId: source, cwd: this.project, mcpServers: this.resolveMcpServers(), ...(cursorId ? { cursorId } : {})
-      }, options)
-      if (!active() || this.stopping || connection.signal.aborted) {
-        throw new Error('Session closed.')
-      }
-      this.sessionId = session.sessionId
-      this.resumable = resumable
-      this.prompted = true
-      this.settings.read(session.configOptions ?? [], session.modes ?? null)
-      if (!await this.restoreChoices(connection, session.sessionId)) {
-        throw new Error('Could not keep the permission mode.')
-      }
-      if (this.readOnly) {
-        await this.applyReadOnlyMode(connection, session.sessionId)
-      }
-      ready = true
-      for (const item of early) this.dispatchUpdate(item)
-      early.length = 0
-      return { forked: true, settings: this.settings.value }
-    } catch (error) {
-      this.connection = undefined
-      connection.close()
-      if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
-        return { forked: false, reason: agents[this.agent].authHelp }
-      }
-      return { forked: false, reason: agentFailure(error, connection, true) ?? 'Could not fork this session.' }
+      return await this.openConnection<ForkSessionResult>(async ({ connection, accept }) => {
+        if (!this._canFork) {
+          this.connection = undefined
+          connection.close()
+          return { forked: false, reason: 'This agent does not advertise session/fork support.' }
+        }
+        const options = { cancellationSignal: AbortSignal.timeout(45_000), stopWaitingOnCancel: true }
+        const session = await connection.agent.request<
+          { sessionId: string; modes?: SessionModeState | null; configOptions?: SessionConfigOption[] | null },
+          { sessionId: string; cwd: string; mcpServers: McpServer[]; cursorId?: string }
+        >(methods.agent.session.fork, {
+          sessionId: source, cwd: this.project, mcpServers: this.resolveMcpServers(), ...(cursorId ? { cursorId } : {})
+        }, options)
+        accept(session)
+        this.prompted = true
+        if (!await this.restoreChoices(connection, session.sessionId)) {
+          throw new Error('Could not keep the permission mode.')
+        }
+        if (this.readOnly) {
+          await this.applyReadOnlyMode(connection, session.sessionId)
+        }
+        return { forked: true, settings: this.settings.value }
+      }, (error, connection) => {
+        if (error instanceof RequestError && error.code === RequestError.authRequired().code) {
+          return { forked: false, reason: agents[this.agent].authHelp }
+        }
+        return { forked: false, reason: agentFailure(error, connection, true) ?? 'Could not fork this session.' }
+      })
     } finally {
       this.operation = undefined
     }
@@ -997,7 +866,7 @@ export class Session {
         await this.leaveReadOnlyMode(this.connection, this.sessionId)
       }
       if (this.closed || this.stopping) return this.stopping ? 'stopped' : 'failed'
-      this.tools.clear()
+      this.mainStream.tools.clear()
       this.prompted = true
       this.operation = 'prompting'
       if (this.canSteer) this.emit({ type: 'steerable' })
@@ -1005,7 +874,7 @@ export class Session {
         ? buildPromptBlocks(text, context, this._canEmbeddedContext)
         : [{ type: 'text', text }]
       if (this.systemPrompt && !this._canSystemPrompt && !this.systemPromptInjected) {
-        const body = `<subagent_brief>\n${escapeTag(this.systemPrompt, 'subagent_brief')}\n</subagent_brief>`
+        const body = wrapTag('subagent_brief', this.systemPrompt)
         baseBlocks = [contextBlock('nimbus://context/subagent-brief', body, this._canEmbeddedContext), ...baseBlocks]
         this.systemPromptInjected = true
       }
@@ -1034,7 +903,7 @@ export class Session {
       if (this.stopping || this.closed || !this.hasActiveNativeChild()) {
         this.reviews.cancel()
       } else {
-        for (const toolCallId of this.tools.keys()) this.reviews.cancel(toolCallId)
+        for (const toolCallId of this.mainStream.tools.keys()) this.reviews.cancel(toolCallId)
       }
       if (this.stopping && !this.closed) {
         this.finishTools()

@@ -3,13 +3,13 @@ import {
   agents,
   type AgentId, type Answer, type ApplyResult, type Attachment, type HandoffSuggestion,
   type PromptContextPayload, type PromptOutcome, type Resolution, type SessionUpdate,
-  type Settings, type SubagentMessageRequest, type SubagentRun, type SubagentSpawnRequest,
-  type SubagentStatus, type SubagentUpdate, type Tool, type WorktreeDiffResult,
+  type Settings, type Steer, type SubagentRun, type SubagentSpawnRequest,
+  type SubagentStatus, type SubagentUpdate, type WorktreeDiffResult,
   type WorktreeInfo, type WorktreeOptions
 } from '../shared/bridge'
 import type { Launch } from './agents'
 import type { Checkpoints } from './checkpoints'
-import { execGit } from './handoff'
+import { extractToolLocations, hasGitHead } from './handoff'
 import type { SavedSession } from './history'
 import type {
   ApplySubagentToolArgs, CancelSubagentToolArgs, GetSubagentToolArgs, McpSessionContext,
@@ -22,6 +22,8 @@ export const MAX_SUBAGENT_DEPTH = 2
 const MAX_RESULT_CHARS = 50_000
 const MAX_TOUCHED_FILES = 100
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000
+
+type RunPatch = Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>>
 
 export interface SubagentWorktreeManager {
   createWorktree(parentProject: string, label: string, options?: WorktreeOptions): Promise<WorktreeInfo>
@@ -104,26 +106,12 @@ function cloneRun(run: SubagentRun): SubagentRun {
   }
 }
 
-function extractToolPaths(tool: Tool): string[] {
-  const paths: string[] = []
-  for (const location of tool.locations ?? []) {
-    if (location.path) paths.push(location.path)
-  }
-  for (const block of tool.content ?? []) {
-    if (block.type === 'diff' && block.path) paths.push(block.path)
-  }
-  return paths
-}
-
 function isTerminal(status: SubagentStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled'
 }
 
-async function canIsolateInWorktree(cwd: string): Promise<boolean> {
-  const inside = await execGit(cwd, ['rev-parse', '--is-inside-work-tree'])
-  if (!inside.ok || inside.stdout.trim() !== 'true') return false
-  const head = await execGit(cwd, ['rev-parse', '--verify', 'HEAD'])
-  return head.ok
+function appendCapped(current: string, delta: string): string {
+  return current.length < MAX_RESULT_CHARS ? (current + delta).slice(0, MAX_RESULT_CHARS) : current
 }
 
 function buildSubagentSystemPrompt(run: SubagentRun): string {
@@ -166,27 +154,15 @@ export class SubagentManager {
   private managed = new Map<string, ManagedEntry>()
   private persisted = new Map<string, PersistedEntry>()
   private native = new Map<string, NativeEntry>()
-  private activeMcpApplies = new Set<string>()
   private depthBySession = new Map<string, number>()
 
   constructor(private readonly deps: SubagentManagerDeps) {
     this.deps.mcpServer?.setHandlers(this.createMcpHandlers())
   }
 
-  get activeMcpApplySessions(): ReadonlySet<string> {
-    return this.activeMcpApplies
-  }
-
-  isApplyingFromSession(sessionId: string): boolean {
-    return this.activeMcpApplies.has(sessionId)
-  }
-
   getManagedSessionIds(parentThreadId?: string): string[] {
     const ids: string[] = []
-    for (const entry of this.managed.values()) {
-      if (!parentThreadId || entry.run.parentThreadId === parentThreadId) ids.push(entry.run.id)
-    }
-    for (const entry of this.persisted.values()) {
+    for (const entry of [...this.managed.values(), ...this.persisted.values()]) {
       if (!parentThreadId || entry.run.parentThreadId === parentThreadId) ids.push(entry.run.id)
     }
     return ids
@@ -228,20 +204,9 @@ export class SubagentManager {
   }
 
   markWorktreeApplied(worktreePath: string) {
-    for (const entry of this.managed.values()) {
+    for (const entry of [...this.managed.values(), ...this.persisted.values()]) {
       if (entry.run.worktree?.path === worktreePath && !entry.run.worktreeApplied) {
-        this.patchManaged(entry, { worktreeApplied: true })
-      }
-    }
-    for (const entry of this.persisted.values()) {
-      if (entry.run.worktree?.path === worktreePath && !entry.run.worktreeApplied) {
-        entry.run.worktreeApplied = true
-        this.deps.onUpdate({
-          type: 'patch',
-          id: entry.run.id,
-          parentThreadId: entry.run.parentThreadId,
-          patch: { worktreeApplied: true }
-        })
+        this.patchRun(entry.run, { worktreeApplied: true })
       }
     }
   }
@@ -272,13 +237,15 @@ export class SubagentManager {
     const depth = ctx.depth ?? this.depthBySession.get(ctx.sessionId) ?? 0
     this.depthBySession.set(ctx.sessionId, depth)
     const { token, update: updateToken, dispose: revoke } = mcp.registerSession({ ...ctx, depth })
-    session.setMcpServers(capabilities => {
-      const server = mcp.serverConfigFor(token, capabilities)
-      return server ? [server] : []
+    session.configureOptions({
+      mcpServers: capabilities => {
+        const server = mcp.serverConfigFor(token, capabilities)
+        return server ? [server] : []
+      }
     })
     const dispose = () => {
       revoke()
-      session.setMcpServers(undefined)
+      session.configureOptions({ mcpServers: undefined })
       this.depthBySession.delete(ctx.sessionId)
     }
     const update = (patch: Partial<McpSessionContext>) => {
@@ -293,10 +260,7 @@ export class SubagentManager {
     if (resolvedParentDepth >= MAX_SUBAGENT_DEPTH) {
       throw new Error(`Maximum subagent nesting depth (${MAX_SUBAGENT_DEPTH}) reached.`)
     }
-    const launch = this.deps.getLaunch(request.agent)
-    if (!launch) {
-      throw new Error(`${agents[request.agent].name} is unavailable. Check Settings → Agents for setup instructions.`)
-    }
+    const launch = this.requireLaunch(request.agent)
 
     const id = request.id ?? randomUUID()
     if (this.managed.has(id)) throw new Error('Subagent already exists.')
@@ -308,7 +272,7 @@ export class SubagentManager {
     let seedDirty = request.seedDirtyChanges
     if (isolate === undefined) {
       if (request.origin === 'agent' && request.mode === 'edit') {
-        isolate = await canIsolateInWorktree(request.project)
+        isolate = await hasGitHead(request.project)
         if (isolate && seedDirty === undefined) seedDirty = true
       } else {
         isolate = false
@@ -354,24 +318,13 @@ export class SubagentManager {
   async awaitRun(id: string, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS): Promise<{ run: SubagentRun; timedOut: boolean }> {
     const entry = this.findEntry(id)
     if (!entry) throw new Error('Subagent not found.')
-
-    if (entry.kind === 'persisted') {
-      return { run: cloneRun(entry.run), timedOut: false }
-    }
-    if (entry.kind === 'managed') {
-      if (!entry.activeTurn || isTerminal(entry.run.status)) {
-        return { run: cloneRun(entry.run), timedOut: false }
-      }
-      return this.waitUntilSettled(entry, timeoutMs)
-    }
-
-    if (isTerminal(entry.run.status)) {
+    if (entry.kind === 'persisted' || isTerminal(entry.run.status) || (entry.kind === 'managed' && !entry.activeTurn)) {
       return { run: cloneRun(entry.run), timedOut: false }
     }
     return this.waitUntilSettled(entry, timeoutMs)
   }
 
-  async message(request: SubagentMessageRequest): Promise<PromptOutcome | void> {
+  async message(request: Steer): Promise<PromptOutcome | void> {
     const { steered, turn } = await this.startMessage(request)
     if (steered) return undefined
     return turn
@@ -394,12 +347,7 @@ export class SubagentManager {
   async close(id: string): Promise<void> {
     const managed = this.managed.get(id)
     if (managed) {
-      this.managed.delete(id)
-      this.depthBySession.delete(id)
-      managed.mcpHandle?.dispose()
-      managed.mcpHandle = undefined
-      managed.session.close()
-      this.notifyWaiters(managed)
+      this.teardownManaged(managed)
       if (!managed.promoted && managed.run.worktree) {
         await this.deps.worktrees.discardWorktree(managed.run.worktree.path).catch(() => {})
       }
@@ -431,53 +379,22 @@ export class SubagentManager {
 
   // Closes and detaches any idle managed/persisted subagents bound to a worktree being discarded.
   detachWorktree(worktreePath: string): void {
-    for (const [id, entry] of this.managed) {
-      if (entry.run.worktree?.path !== worktreePath && entry.run.project !== worktreePath) continue
-      this.managed.delete(id)
-      this.depthBySession.delete(id)
-      entry.mcpHandle?.dispose()
-      entry.mcpHandle = undefined
-      entry.session.close()
-      this.notifyWaiters(entry)
-      const parentProject = entry.run.worktree?.parentProject ?? entry.run.project
-      entry.run.worktree = undefined
-      entry.run.worktreeApplied = undefined
-      entry.run.project = parentProject
-      this.deps.onUpdate({
-        type: 'patch',
-        id,
-        parentThreadId: entry.run.parentThreadId,
-        patch: { worktree: undefined, worktreeApplied: undefined, project: parentProject }
-      })
-    }
-    for (const [id, entry] of this.persisted) {
+    for (const entry of [...this.managed.values(), ...this.persisted.values()]) {
       if (entry.run.worktree?.path !== worktreePath && entry.run.project !== worktreePath) continue
       const parentProject = entry.run.worktree?.parentProject ?? entry.run.project
-      entry.run.worktree = undefined
-      entry.run.worktreeApplied = undefined
-      entry.run.project = parentProject
-      entry.saved = { agent: entry.saved.agent, choices: entry.saved.choices, project: parentProject }
-      this.deps.onUpdate({
-        type: 'patch',
-        id,
-        parentThreadId: entry.run.parentThreadId,
-        patch: { worktree: undefined, worktreeApplied: undefined, project: parentProject }
-      })
+      if (entry.kind === 'managed') this.teardownManaged(entry)
+      else entry.saved = { agent: entry.saved.agent, choices: entry.saved.choices, project: parentProject }
+      this.patchRun(entry.run, { worktree: undefined, worktreeApplied: undefined, project: parentProject })
     }
   }
 
   // Closes all idle managed subagents tied to a forgotten project (or its worktrees), returning their saved state.
   closeForProject(projectPath: string): [string, SavedSession][] {
     const saved: [string, SavedSession][] = []
-    for (const [id, entry] of this.managed) {
+    for (const entry of this.managed.values()) {
       if (entry.run.project !== projectPath && entry.run.worktree?.parentProject !== projectPath) continue
-      saved.push([id, entry.session.saved])
-      this.managed.delete(id)
-      this.depthBySession.delete(id)
-      entry.mcpHandle?.dispose()
-      entry.mcpHandle = undefined
-      entry.session.close()
-      this.notifyWaiters(entry)
+      saved.push([entry.run.id, entry.session.saved])
+      this.teardownManaged(entry)
     }
     for (const [id, entry] of this.persisted) {
       if (entry.run.project !== projectPath && entry.run.worktree?.parentProject !== projectPath) continue
@@ -492,7 +409,7 @@ export class SubagentManager {
     if (!entry) throw new Error('Managed subagent not found.')
     const worktree = entry.run.worktree
     if (!worktree) throw new Error('This subagent does not have an isolated Git worktree.')
-    if (entry.kind === 'managed' && (entry.session.running || !!entry.activeTurn || entry.run.status === 'starting' || entry.run.status === 'running' || entry.run.status === 'waiting')) {
+    if (entry.kind === 'managed' && this.isBusy(entry)) {
       throw new Error('Wait for the subagent to finish or stop it before applying its worktree.')
     }
     if (this.deps.isProjectBusy?.(worktree.parentProject, requesterSessionId)
@@ -500,94 +417,59 @@ export class SubagentManager {
       throw new Error('Another agent is working in the parent project. Wait for it to finish, or stop it first.')
     }
 
-    if (requesterSessionId) this.activeMcpApplies.add(requesterSessionId)
-    try {
-      const result = await this.deps.worktrees.applyWorktree(worktree.path, resolution)
-      if (result.applied) {
-        if (entry.kind === 'managed') this.patchManaged(entry, { worktreeApplied: true })
-        else {
-          entry.run.worktreeApplied = true
-          this.deps.onUpdate({
-            type: 'patch',
-            id: entry.run.id,
-            parentThreadId: entry.run.parentThreadId,
-            patch: { worktreeApplied: true }
-          })
-        }
-      }
-      return result
-    } finally {
-      if (requesterSessionId) this.activeMcpApplies.delete(requesterSessionId)
-    }
+    const result = await this.deps.worktrees.applyWorktree(worktree.path, resolution)
+    if (result.applied) this.patchRun(entry.run, { worktreeApplied: true })
+    return result
   }
 
   promote(id: string, newThreadId: string): PromotedSubagent {
     const live = this.managed.get(id)
+    let run: SubagentRun
+    let session: Session
+    let mcpHandle: SessionMcpHandle | undefined
     if (live) {
-      if (live.activeTurn || live.session.running || live.run.status === 'starting' || live.run.status === 'running' || live.run.status === 'waiting') {
+      if (this.isBusy(live)) {
         throw new Error('Wait for this subagent to finish or stop it before opening it as a thread.')
       }
       live.promoted = true
       this.managed.delete(id)
       // Preserve the live ACP session's existing MCP token and update its context in place.
       live.mcpHandle?.update({ threadId: newThreadId, depth: 0, readOnly: false })
-      this.depthBySession.set(id, 0)
       live.session.configureOptions({ permissionPolicy: 'ask', reviewSource: undefined })
-      live.run.promotedThreadId = newThreadId
-      this.deps.onUpdate({
-        type: 'patch',
-        id: live.run.id,
-        parentThreadId: live.run.parentThreadId,
-        patch: { promotedThreadId: newThreadId }
-      })
-      this.notifyWaiters(live)
-      return {
-        session: live.session,
-        worktree: live.run.worktree ? { ...live.run.worktree } : undefined,
-        settings: live.session.settingsValue,
-        run: cloneRun(live.run),
-        mcpHandle: live.mcpHandle
-      }
+      ;({ run, session, mcpHandle } = live)
+    } else {
+      const persisted = this.persisted.get(id)
+      if (!persisted) throw new Error('Managed subagent not found.')
+      const launch = this.requireLaunch(persisted.saved.agent)
+      this.persisted.delete(id)
+      run = persisted.run
+      session = new Session(
+        persisted.saved.agent,
+        persisted.saved.project,
+        launch,
+        () => {},
+        persisted.saved,
+        { permissionPolicy: 'ask' }
+      )
+      mcpHandle = this.deps.mcpServer?.running
+        ? this.attachMcpToSession(session, {
+          sessionId: id,
+          threadId: newThreadId,
+          agent: persisted.saved.agent,
+          project: persisted.saved.project,
+          depth: 0,
+          readOnly: false
+        })
+        : undefined
     }
-
-    const persisted = this.persisted.get(id)
-    if (!persisted) throw new Error('Managed subagent not found.')
-    const launch = this.deps.getLaunch(persisted.saved.agent)
-    if (!launch) {
-      throw new Error(`${agents[persisted.saved.agent].name} is unavailable. Check Settings → Agents for setup instructions.`)
-    }
-    this.persisted.delete(id)
-    const session = new Session(
-      persisted.saved.agent,
-      persisted.saved.project,
-      launch,
-      () => {},
-      persisted.saved,
-      { permissionPolicy: 'ask' }
-    )
-    const mcpHandle = this.deps.mcpServer?.running
-      ? this.attachMcpToSession(session, {
-        sessionId: id,
-        threadId: newThreadId,
-        agent: persisted.saved.agent,
-        project: persisted.saved.project,
-        depth: 0,
-        readOnly: false
-      })
-      : undefined
     this.depthBySession.set(id, 0)
-    persisted.run.promotedThreadId = newThreadId
-    this.deps.onUpdate({
-      type: 'patch',
-      id: persisted.run.id,
-      parentThreadId: persisted.run.parentThreadId,
-      patch: { promotedThreadId: newThreadId }
-    })
+    this.patchRun(run, { promotedThreadId: newThreadId })
+    if (live) this.notifyWaiters(live)
     return {
       session,
-      worktree: persisted.run.worktree ? { ...persisted.run.worktree } : undefined,
+      worktree: run.worktree ? { ...run.worktree } : undefined,
       settings: session.settingsValue,
-      run: cloneRun(persisted.run),
+      run: cloneRun(run),
       mcpHandle
     }
   }
@@ -657,41 +539,27 @@ export class SubagentManager {
       created = true
     }
 
-    const patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>> = {}
+    const patch: RunPatch = {}
 
     if (event.type === 'reference') {
-      if (entry.run.parentToolCallId !== event.toolCallId) {
-        entry.run.parentToolCallId = event.toolCallId
-        patch.parentToolCallId = event.toolCallId
-      }
+      if (entry.run.parentToolCallId !== event.toolCallId) patch.parentToolCallId = event.toolCallId
+      Object.assign(entry.run, patch)
       if (created) this.deps.onUpdate({ type: 'created', run: cloneRun(entry.run) })
-      else if (Object.keys(patch).length) {
-        this.deps.onUpdate({ type: 'patch', id: entry.run.id, parentThreadId, patch })
-      }
+      else if (Object.keys(patch).length) this.patchRun(entry.run, patch)
       return
     }
 
     if (event.type === 'status') {
-      if (event.title && event.title !== entry.run.title) {
-        entry.run.title = event.title
-        patch.title = event.title
-      }
+      let terminal = false
+      if (event.title && event.title !== entry.run.title) patch.title = event.title
       if (event.description && event.description !== entry.run.task) {
-        entry.run.task = event.description
         patch.task = event.description
-        if (entry.run.title === `${agents[agent].name} subagent`) {
-          entry.run.title = defaultTitle(event.description, agent)
-          patch.title = entry.run.title
+        if ((patch.title ?? entry.run.title) === `${agents[agent].name} subagent`) {
+          patch.title = defaultTitle(event.description, agent)
         }
       }
-      if (event.cwd && event.cwd !== entry.run.project) {
-        entry.run.project = event.cwd
-        patch.project = event.cwd
-      }
-      if (event.canCancel !== undefined && event.canCancel !== entry.run.canCancel) {
-        entry.run.canCancel = event.canCancel
-        patch.canCancel = event.canCancel
-      }
+      if (event.cwd && event.cwd !== entry.run.project) patch.project = event.cwd
+      if (event.canCancel !== undefined && event.canCancel !== entry.run.canCancel) patch.canCancel = event.canCancel
       if (event.state) {
         const nextStatus: SubagentStatus =
           event.state === 'running' ? 'running'
@@ -701,26 +569,18 @@ export class SubagentManager {
                 : event.stopReason === 'error' ? 'failed'
                 : 'completed'
               : entry.run.status
-        if (nextStatus !== entry.run.status) {
-          entry.run.status = nextStatus
-          patch.status = nextStatus
-        }
+        if (nextStatus !== entry.run.status) patch.status = nextStatus
         if (isTerminal(nextStatus)) {
-          entry.run.finishedAt = Date.now()
-          entry.run.currentStep = undefined
-          patch.finishedAt = entry.run.finishedAt
+          terminal = true
+          patch.finishedAt = Date.now()
           patch.currentStep = undefined
-          if (entry.text.trim()) {
-            entry.run.result = entry.text.trim()
-            patch.result = entry.run.result
-          }
-          this.notifyWaiters(entry)
+          if (entry.text.trim()) patch.result = entry.text.trim()
         }
       }
+      Object.assign(entry.run, patch)
+      if (terminal) this.notifyWaiters(entry)
       if (created) this.deps.onUpdate({ type: 'created', run: cloneRun(entry.run) })
-      else if (Object.keys(patch).length) {
-        this.deps.onUpdate({ type: 'patch', id: entry.run.id, parentThreadId, patch })
-      }
+      else if (Object.keys(patch).length) this.patchRun(entry.run, patch)
       return
     }
 
@@ -728,56 +588,25 @@ export class SubagentManager {
     if (created) this.deps.onUpdate({ type: 'created', run: cloneRun(entry.run) })
     const { update } = event
     if (update.type === 'text' && update.text) {
-      if (entry.text.length < MAX_RESULT_CHARS) {
-        entry.text = (entry.text + update.text).slice(0, MAX_RESULT_CHARS)
-      }
+      entry.text = appendCapped(entry.text, update.text)
     } else if (update.type === 'user' && update.text && !entry.run.task) {
-      entry.run.task = update.text.slice(0, 1_000)
-      patch.task = entry.run.task
-    } else if (update.type === 'tool') {
-      const beforeSize = entry.touchedFiles.size
-      for (const filePath of extractToolPaths(update.tool)) {
-        if (entry.touchedFiles.size < MAX_TOUCHED_FILES) entry.touchedFiles.add(filePath)
-      }
-      if (entry.touchedFiles.size !== beforeSize) {
-        entry.run.touchedFiles = [...entry.touchedFiles]
-        patch.touchedFiles = [...entry.touchedFiles]
-      }
-      if (update.tool.status === 'pending' || update.tool.status === 'in_progress') {
-        const step = update.tool.title?.trim() || update.tool.name?.trim() || update.tool.kind || undefined
-        if (step && step !== entry.run.currentStep) {
-          entry.run.currentStep = step
-          patch.currentStep = step
-        }
-      }
-    } else if (update.type === 'usage') {
-      entry.run.usage = update.usage
-      patch.usage = update.usage
-    } else if (update.type === 'error') {
-      entry.run.error = update.text
-      patch.error = update.text
+      patch.task = update.text.slice(0, 1_000)
+    } else {
+      this.applyCommonUpdate(entry.run, entry.touchedFiles, update, patch)
     }
 
-    this.deps.onUpdate({ type: 'session', id: entry.run.id, parentThreadId, update })
-    if (Object.keys(patch).length) {
-      this.deps.onUpdate({ type: 'patch', id: entry.run.id, parentThreadId, patch })
-    }
+    this.emitSession(entry.run, update)
+    if (Object.keys(patch).length) this.patchRun(entry.run, patch)
   }
 
   async closeForParent(parentThreadId: string): Promise<void> {
-    const ids: string[] = []
-    for (const entry of this.managed.values()) {
-      if (entry.run.parentThreadId === parentThreadId) ids.push(entry.run.id)
-    }
-    for (const entry of this.persisted.values()) {
-      if (entry.run.parentThreadId === parentThreadId) ids.push(entry.run.id)
-    }
+    const ids = this.getManagedSessionIds(parentThreadId)
     for (const entry of this.native.values()) {
       if (entry.run.parentThreadId === parentThreadId) ids.push(entry.key)
     }
     await Promise.allSettled(ids.map(id => {
-      if (this.native.has(id)) {
-        const native = this.native.get(id)!
+      const native = this.native.get(id)
+      if (native) {
         this.native.delete(id)
         this.notifyWaiters(native)
         return Promise.resolve()
@@ -791,15 +620,11 @@ export class SubagentManager {
     this.managed.clear()
     this.persisted.clear()
     this.depthBySession.clear()
-    this.activeMcpApplies.clear()
     for (const native of this.native.values()) this.notifyWaiters(native)
     this.native.clear()
 
     await Promise.allSettled(managedEntries.map(async entry => {
-      entry.mcpHandle?.dispose()
-      entry.mcpHandle = undefined
-      entry.session.close()
-      this.notifyWaiters(entry)
+      this.teardownManaged(entry, false)
     }))
   }
 
@@ -821,12 +646,7 @@ export class SubagentManager {
           isolateWorktree: args.isolateWorktree,
           seedDirtyChanges: args.seedDirtyChanges
         }, ctx.depth)
-
-        if (!args.wait) {
-          return summarizeRunForMcp(run, false)
-        }
-        const { run: finished, timedOut } = await this.awaitRun(run.id, args.timeoutSeconds * 1000)
-        return { ...summarizeRunForMcp(finished, true), ...(timedOut && { timedOut: true }) }
+        return this.waitOrSummarize(run.id, run, args.wait, args.timeoutSeconds)
       },
 
       listSubagents: async ctx => ({
@@ -856,11 +676,7 @@ export class SubagentManager {
         }
         const { turn } = await this.startMessage({ id: entry.run.id, text: args.message })
         void turn.catch(() => {})
-        if (!args.wait) {
-          return summarizeRunForMcp(this.get(entry.run.id) ?? entry.run, false)
-        }
-        const { run, timedOut } = await this.awaitRun(entry.run.id, args.timeoutSeconds * 1000)
-        return { ...summarizeRunForMcp(run, true), ...(timedOut && { timedOut: true }) }
+        return this.waitOrSummarize(entry.run.id, this.get(entry.run.id) ?? entry.run, args.wait, args.timeoutSeconds)
       },
 
       cancelSubagent: async (ctx, args: CancelSubagentToolArgs) => {
@@ -958,29 +774,21 @@ export class SubagentManager {
     if (live) return live
     const persisted = this.persisted.get(id)
     if (!persisted) throw new Error('Managed subagent not found.')
-    const launch = this.deps.getLaunch(persisted.saved.agent)
-    if (!launch) {
-      throw new Error(`${agents[persisted.saved.agent].name} is unavailable. Check Settings → Agents for setup instructions.`)
-    }
+    const launch = this.requireLaunch(persisted.saved.agent)
     this.persisted.delete(id)
     const entry = this.createManagedEntry(persisted.run, launch, 1, persisted.saved, !persisted.saved.sessionId)
     this.managed.set(id, entry)
     return entry
   }
 
-  private async startMessage(request: SubagentMessageRequest): Promise<{ steered: boolean; turn: Promise<PromptOutcome | void> }> {
+  private async startMessage(request: Steer): Promise<{ steered: boolean; turn: Promise<PromptOutcome | void> }> {
     const entry = this.ensureManagedEntry(request.id)
 
     if (entry.activeTurn || entry.session.running) {
       if (entry.session.running && entry.session.steerable) {
         const injected = await entry.session.steer(request.text, request.attachments)
         if (injected) {
-          this.deps.onUpdate({
-            type: 'session',
-            id: entry.run.id,
-            parentThreadId: entry.run.parentThreadId,
-            update: { type: 'user', text: request.text }
-          })
+          this.emitSession(entry.run, { type: 'user', text: request.text })
           return { steered: true, turn: entry.activeTurn ?? Promise.resolve(undefined) }
         }
       }
@@ -993,12 +801,7 @@ export class SubagentManager {
       }
     }
 
-    this.deps.onUpdate({
-      type: 'session',
-      id: entry.run.id,
-      parentThreadId: entry.run.parentThreadId,
-      update: { type: 'user', text: request.text }
-    })
+    this.emitSession(entry.run, { type: 'user', text: request.text })
     const turn = this.runTurn(entry, request.text, undefined, request.attachments)
     entry.activeTurn = turn
     return { steered: false, turn }
@@ -1013,7 +816,7 @@ export class SubagentManager {
     const turnId = randomUUID()
     entry.turnText = ''
     entry.lastError = undefined
-    this.patchManaged(entry, {
+    this.patchRun(entry.run, {
       status: 'running',
       finishedAt: undefined,
       outcome: undefined,
@@ -1027,12 +830,7 @@ export class SubagentManager {
       text
     }).then(problem => {
       if (problem && this.managed.get(entry.run.id) === entry) {
-        this.deps.onUpdate({
-          type: 'session',
-          id: entry.run.id,
-          parentThreadId: entry.run.parentThreadId,
-          update: { type: 'status', text: problem }
-        })
+        this.emitSession(entry.run, { type: 'status', text: problem })
       }
     })
 
@@ -1047,12 +845,7 @@ export class SubagentManager {
       outcome = 'failed'
       entry.lastError = error instanceof Error ? error.message : 'Subagent failed.'
       if (this.managed.get(entry.run.id) === entry) {
-        this.deps.onUpdate({
-          type: 'session',
-          id: entry.run.id,
-          parentThreadId: entry.run.parentThreadId,
-          update: { type: 'error', text: entry.lastError }
-        })
+        this.emitSession(entry.run, { type: 'error', text: entry.lastError })
       }
       return 'failed'
     } finally {
@@ -1060,12 +853,7 @@ export class SubagentManager {
       await ready.catch(() => {})
       const changes = await this.deps.checkpoints.finish(entry.run.id, turnId, sent).catch(() => undefined)
       if (changes && this.managed.get(entry.run.id) === entry) {
-        this.deps.onUpdate({
-          type: 'session',
-          id: entry.run.id,
-          parentThreadId: entry.run.parentThreadId,
-          update: { type: 'changes', turn: changes }
-        })
+        this.emitSession(entry.run, { type: 'changes', turn: changes })
       }
       entry.activeTurn = undefined
       if (this.managed.get(entry.run.id) === entry) {
@@ -1074,7 +862,7 @@ export class SubagentManager {
             : outcome === 'stopped' ? 'cancelled'
             : 'failed'
         const finalResult = entry.turnText.trim() || entry.run.result
-        const patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>> = {
+        this.patchRun(entry.run, {
           status: finalStatus,
           outcome,
           finishedAt: Date.now(),
@@ -1082,8 +870,7 @@ export class SubagentManager {
           ...(finalResult !== undefined && { result: finalResult }),
           ...(finalStatus === 'failed' && { error: entry.lastError ?? 'Subagent could not complete the task.' }),
           ...(changes && { changes: { files: changes.files, added: changes.added, removed: changes.removed } })
-        }
-        this.patchManaged(entry, patch)
+        })
       }
       this.notifyWaiters(entry)
     }
@@ -1091,29 +878,10 @@ export class SubagentManager {
 
   private handleManagedSessionUpdate(entry: ManagedEntry, update: SessionUpdate) {
     if (this.managed.get(entry.run.id) !== entry) return
-    const patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>> = {}
+    const patch: RunPatch = {}
 
     if (update.type === 'text' && update.text) {
-      if (entry.turnText.length < MAX_RESULT_CHARS) {
-        entry.turnText = (entry.turnText + update.text).slice(0, MAX_RESULT_CHARS)
-      }
-    } else if (update.type === 'tool') {
-      const beforeSize = entry.touchedFiles.size
-      for (const filePath of extractToolPaths(update.tool)) {
-        if (entry.touchedFiles.size < MAX_TOUCHED_FILES) entry.touchedFiles.add(filePath)
-      }
-      if (entry.touchedFiles.size !== beforeSize) {
-        patch.touchedFiles = [...entry.touchedFiles]
-      }
-      if (update.tool.status === 'pending' || update.tool.status === 'in_progress') {
-        const step = update.tool.title?.trim() || update.tool.name?.trim() || update.tool.kind || undefined
-        if (step && step !== entry.run.currentStep) patch.currentStep = step
-      }
-    } else if (update.type === 'usage') {
-      patch.usage = update.usage
-    } else if (update.type === 'error') {
-      entry.lastError = update.text
-      patch.error = update.text
+      entry.turnText = appendCapped(entry.turnText, update.text)
     } else if (update.type === 'review') {
       entry.pendingReviews.add(update.id)
       if (entry.run.status !== 'waiting') patch.status = 'waiting'
@@ -1122,25 +890,70 @@ export class SubagentManager {
       if (!entry.pendingReviews.size && entry.run.status === 'waiting' && entry.activeTurn) {
         patch.status = 'running'
       }
+    } else {
+      if (update.type === 'error') entry.lastError = update.text
+      this.applyCommonUpdate(entry.run, entry.touchedFiles, update, patch)
     }
 
-    this.deps.onUpdate({
-      type: 'session',
-      id: entry.run.id,
-      parentThreadId: entry.run.parentThreadId,
-      update
-    })
-    if (Object.keys(patch).length) this.patchManaged(entry, patch)
+    this.emitSession(entry.run, update)
+    if (Object.keys(patch).length) this.patchRun(entry.run, patch)
   }
 
-  private patchManaged(entry: ManagedEntry, patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>>) {
-    Object.assign(entry.run, patch)
-    this.deps.onUpdate({
-      type: 'patch',
-      id: entry.run.id,
-      parentThreadId: entry.run.parentThreadId,
-      patch
-    })
+  private applyCommonUpdate(run: SubagentRun, touchedFiles: Set<string>, update: SessionUpdate, patch: RunPatch) {
+    if (update.type === 'tool') {
+      const beforeSize = touchedFiles.size
+      for (const filePath of extractToolLocations(update.tool)) {
+        if (touchedFiles.size < MAX_TOUCHED_FILES) touchedFiles.add(filePath)
+      }
+      if (touchedFiles.size !== beforeSize) patch.touchedFiles = [...touchedFiles]
+      if (update.tool.status === 'pending' || update.tool.status === 'in_progress') {
+        const step = update.tool.title?.trim() || update.tool.name?.trim() || update.tool.kind || undefined
+        if (step && step !== run.currentStep) patch.currentStep = step
+      }
+    } else if (update.type === 'usage') {
+      patch.usage = update.usage
+    } else if (update.type === 'error') {
+      patch.error = update.text
+    }
+  }
+
+  private requireLaunch(agent: AgentId): Launch {
+    const launch = this.deps.getLaunch(agent)
+    if (!launch) {
+      throw new Error(`${agents[agent].name} is unavailable. Check Settings → Agents for setup instructions.`)
+    }
+    return launch
+  }
+
+  private isBusy(entry: ManagedEntry): boolean {
+    return entry.session.running || !!entry.activeTurn
+      || entry.run.status === 'starting' || entry.run.status === 'running' || entry.run.status === 'waiting'
+  }
+
+  private teardownManaged(entry: ManagedEntry, deleteFromMaps = true) {
+    if (deleteFromMaps) {
+      this.managed.delete(entry.run.id)
+      this.depthBySession.delete(entry.run.id)
+    }
+    entry.mcpHandle?.dispose()
+    entry.mcpHandle = undefined
+    entry.session.close()
+    this.notifyWaiters(entry)
+  }
+
+  private async waitOrSummarize(id: string, fallback: SubagentRun, wait: boolean, timeoutSeconds: number) {
+    if (!wait) return summarizeRunForMcp(fallback, false)
+    const { run, timedOut } = await this.awaitRun(id, timeoutSeconds * 1000)
+    return { ...summarizeRunForMcp(run, true), ...(timedOut && { timedOut: true }) }
+  }
+
+  private emitSession(run: SubagentRun, update: SessionUpdate) {
+    this.deps.onUpdate({ type: 'session', id: run.id, parentThreadId: run.parentThreadId, update })
+  }
+
+  private patchRun(run: SubagentRun, patch: RunPatch) {
+    Object.assign(run, patch)
+    this.deps.onUpdate({ type: 'patch', id: run.id, parentThreadId: run.parentThreadId, patch })
   }
 
   private notifyWaiters(entry: ManagedEntry | NativeEntry) {

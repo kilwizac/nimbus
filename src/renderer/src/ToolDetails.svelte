@@ -4,6 +4,7 @@
   import type { Diff } from '@agentclientprotocol/sdk/unstable'
   import type { Tool } from '../../shared/bridge'
   import { blockCopy } from './Markdown.svelte'
+  import { createCopyState } from './ui.svelte'
   import { isToolRunning, maxOutput, plainOutput } from './workspace'
 
   let { tool, output = '', onopensession }: {
@@ -12,21 +13,7 @@
     onopensession?: (sessionId: string) => void
   } = $props()
 
-  let copiedSession = $state<{ id: string; failed?: boolean }>()
-  $effect(() => {
-    if (!copiedSession) return
-    const timer = setTimeout(() => copiedSession = undefined, 2000)
-    return () => clearTimeout(timer)
-  })
-
-  async function copySessionId(sessionId: string) {
-    try {
-      await window.nimbus.copyText(sessionId)
-      copiedSession = { id: sessionId }
-    } catch {
-      copiedSession = { id: sessionId, failed: true }
-    }
-  }
+  const copy = createCopyState<string>(2000)
 
   let printed = $derived(plainOutput(output))
   // Codex sends the full output again if some of it was missed.
@@ -75,7 +62,7 @@
     {#if item.type === 'diff'}
       <div class="file">
         <div class="path">{item.path}</div>
-        <pre aria-label="Proposed changes">{#each changes(item) as chunk (chunk)}<span
+        <pre class="ui-diff" aria-label="Proposed changes">{#each changes(item) as chunk (chunk)}<span
           class={{ added: chunk.added, removed: chunk.removed }}
         >{chunk.value.replace(/^(?!$)/gm, chunk.added ? '+ ' : chunk.removed ? '− ' : '  ')}</span>{/each}{#if !item.oldText && !item.newText}(empty){/if}</pre>
       </div>
@@ -97,27 +84,20 @@
     {:else if item.type === 'session'}
       {const shortId = $derived(item.sessionId.length > 16 ? item.sessionId.slice(0, 12) + '…' : item.sessionId)}
       <div class="session-row">
-        {#if onopensession}
-          <button type="button" class="session-chip" title={'Inspect subagent session ' + item.sessionId}
-            onclick={() => onopensession(item.sessionId)}>
-            <Layers size={13} />
-            <span>Subagent session</span>
-            <code>{shortId}</code>
+        <button type="button" class="session-chip"
+          title={(onopensession ? 'Inspect subagent session ' : 'Copy session ID: ') + item.sessionId}
+          onclick={() => onopensession ? onopensession(item.sessionId) : copy.copy(item.sessionId, item.sessionId)}>
+          <Layers size={13} />
+          <span>Subagent session</span>
+          <code>{shortId}</code>
+          {#if onopensession}
             <ArrowUpRight size={13} />
-          </button>
-        {:else}
-          <button type="button" class="session-chip" title={'Copy session ID: ' + item.sessionId}
-            onclick={() => copySessionId(item.sessionId)}>
-            <Layers size={13} />
-            <span>Subagent session</span>
-            <code>{shortId}</code>
-            {#if copiedSession?.id === item.sessionId}
-              {#if copiedSession.failed}<span class="failed">Copy failed</span>{:else}<Check size={12} color="var(--success)" /><span class="copied">Copied</span>{/if}
-            {:else}
-              <Copy size={12} />
-            {/if}
-          </button>
-        {/if}
+          {:else if copy.key === item.sessionId && (copy.status === 'ok' || copy.status === 'failed')}
+            {#if copy.status === 'failed'}<span class="failed">Copy failed</span>{:else}<Check size={12} color="var(--success)" /><span class="copied">Copied</span>{/if}
+          {:else}
+            <Copy size={12} />
+          {/if}
+        </button>
       </div>
     {/if}
   {/each}
@@ -155,9 +135,6 @@
   .result pre { background: none; padding-top: 0; }
   small, b { color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
   .exit { color: var(--danger); }
-  pre span { display: block; margin-inline: calc(-1 * var(--space-3)); padding-inline: var(--space-3); }
-  .added { background: var(--diff-add); color: var(--success); }
-  .removed { background: var(--diff-remove); color: var(--danger); }
   .session-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .session-chip {
     display: inline-flex;

@@ -246,7 +246,6 @@
     border-radius: var(--radius-md);
   }
   textarea { field-sizing: content; max-height: 12dvh; resize: vertical; }
-  textarea::placeholder { color: var(--muted); }
   [aria-invalid="true"] { border-color: var(--danger); }
   footer {
     display: flex;

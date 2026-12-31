@@ -1,12 +1,11 @@
 // Simulate approval withdrawal, unresponsive turns and restart without a provider.
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
+import { emitUpdate, send, serveAcp } from './acp-peer.mjs'
 
 const sessionId = 'original-session'
 const scenario = process.env.SCENARIO
-const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
-const update = update => send({ method: 'session/update', params: { sessionId, update } })
+const update = payload => emitUpdate(sessionId, payload)
 const request = (id, session = sessionId) => send({
   id, method: 'session/request_permission',
   params: {
@@ -21,8 +20,7 @@ let pending
 let replace
 let asked
 
-for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params, result } = JSON.parse(line)
+await serveAcp(({ id, method, params, result }) => {
   if (method === 'initialize') {
     asked = params.clientCapabilities
     const sessionCapabilities = scenario === 'unsupported' ? {} : { resume: {} }
@@ -35,7 +33,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (resume && (scenario === 'retry' || scenario === 'hang') && !existsSync('attempt')) {
       writeFileSync('attempt', '')
       if (scenario === 'retry') send({ id, error: { code: -32603, message: 'Internal error' } })
-      continue
+      return
     }
     const modes = {
       currentModeId: resume && scenario === 'changed' ? 'auto' : 'ask',
@@ -61,7 +59,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (!['slow', 'crash', 'withdraw'].includes(prompt)) {
       send({ id, result: { stopReason: 'end_turn' } })
-      continue
+      return
     }
     pending = id
     replace = prompt === 'withdraw'
@@ -91,4 +89,4 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'pending', status: 'completed' })
     send({ id: pending, result: { stopReason: 'end_turn' } })
   }
-}
+})

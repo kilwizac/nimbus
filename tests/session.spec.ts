@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Session } from '../src/main/session'
 import { Reviews } from '../src/main/reviews'
 import type { SessionUpdate } from '../src/shared/bridge'
+import { inlineAcpPeer, readLines } from './fixtures'
 
 const script = fileURLToPath(new URL('./session-agent.mjs', import.meta.url))
 
@@ -17,7 +18,7 @@ function peer(scenario = 'normal') {
   }, update => updates.push(update))
   return {
     session, updates,
-    calls: () => readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n'),
+    calls: () => readLines(join(cwd, 'calls')),
     reviews: () => updates.filter(update => update.type === 'review'),
     cancelled: () => updates.flatMap(update =>
       update.type === 'tool' && update.tool.status === 'cancelled' ? [update.tool.toolCallId] : [])
@@ -160,32 +161,10 @@ test('a disconnected agent without resume support is never replaced with a fresh
 })
 
 function inlinePeer(name: string, body: string, env: Record<string, string> = {}) {
-  const cwd = test.info().outputDir
-  mkdirSync(cwd, { recursive: true })
-  const file = join(cwd, name + '.mjs')
-  const log = join(cwd, name + '.calls')
-  writeFileSync(log, '')
-  writeFileSync(file, `
-    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
-    import { createInterface } from 'node:readline'
-    const log = ${JSON.stringify(log)}
-    const cwd = ${JSON.stringify(cwd)}
-    const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
-    const record = entry => appendFileSync(log, entry + '\\n')
-    const modes = {
-      currentModeId: 'ask',
-      availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }]
-    }
-    ${body}
-  `)
+  const peer = inlineAcpPeer(test.info().outputDir, name, body, { env })
   const updates: SessionUpdate[] = []
-  const session = new Session('codex', cwd, {
-    file: process.execPath, args: [file], env, source: 'bundled'
-  }, update => updates.push(update))
-  return {
-    cwd, session, updates,
-    calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
-  }
+  const session = new Session('codex', peer.cwd, peer.launch, update => updates.push(update))
+  return { cwd: peer.cwd, session, updates, calls: peer.calls }
 }
 
 test('preload starts once and subsequent configure and prompt reuse the same session', async () => {
@@ -205,20 +184,12 @@ test('preload starts once and subsequent configure and prompt reuse the same ses
 test('configure called while preload is in flight joins startup without spawning a second process', async () => {
   const { cwd, session, calls } = inlinePeer('join-configure', `
     record('pid:' + process.pid)
-    const release = cwd + '/release-configure'
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method, params } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        while (!existsSync(release)) await new Promise(resolve => setTimeout(resolve, 10))
+    await serve({
+      async 'session/new'({ id }) {
+        while (!existsSync(cwd + '/release-configure')) await new Promise(resolve => setTimeout(resolve, 10))
         send({ id, result: { sessionId: 's1', modes } })
-      } else if (method === 'session/set_mode') {
-        modes.currentModeId = params.modeId
-        send({ id, result: {} })
       }
-    }
+    })
   `)
   try {
     const preloading = session.preload()
@@ -242,19 +213,12 @@ test('configure called while preload is in flight joins startup without spawning
 test('prompt called while preload is in flight joins startup without spawning a second process', async () => {
   const { cwd, session, calls } = inlinePeer('join-prompt', `
     record('pid:' + process.pid)
-    const release = cwd + '/release-prompt'
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        while (!existsSync(release)) await new Promise(resolve => setTimeout(resolve, 10))
+    await serve({
+      async 'session/new'({ id }) {
+        while (!existsSync(cwd + '/release-prompt')) await new Promise(resolve => setTimeout(resolve, 10))
         send({ id, result: { sessionId: 's1', modes } })
-      } else if (method === 'session/prompt') {
-        send({ id, result: { stopReason: 'end_turn' } })
       }
-    }
+    })
   `)
   try {
     const preloading = session.preload()
@@ -275,22 +239,12 @@ test('prompt called while preload is in flight joins startup without spawning a 
 
 test('failed preload does not poison the session and later configure or prompt retries with a user-facing error', async () => {
   const { cwd, session, calls, updates } = inlinePeer('failed-preload', `
-    const succeed = cwd + '/allow-start'
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        if (!existsSync(succeed)) {
-          send({ id, error: { code: -32603, message: 'private failure detail' } })
-        } else {
-          send({ id, result: { sessionId: 's1', modes } })
-        }
-      } else if (method === 'session/prompt') {
-        send({ id, result: { stopReason: 'end_turn' } })
+    await serve({
+      'session/new'({ id }) {
+        if (!existsSync(cwd + '/allow-start')) send({ id, error: { code: -32603, message: 'private failure detail' } })
+        else send({ id, result: { sessionId: 's1', modes } })
       }
-    }
+    })
   `)
   try {
     await expect(session.preload()).rejects.toThrow(/^Codex could not start\./)
@@ -316,24 +270,15 @@ test('an idle unprompted preloaded session that disconnects clears silently and 
     writeFileSync(countFile, String(count))
     record('spawn:' + count)
     const dropFile = cwd + '/drop-' + count
-    const timer = setInterval(() => {
+    setInterval(() => {
       if (existsSync(dropFile)) {
         writeFileSync(cwd + '/dropped-' + count, '')
         process.exit(17)
       }
-    }, 10)
-    timer.unref()
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        send({ id, result: { sessionId: 's-' + count, modes } })
-      } else if (method === 'session/prompt') {
-        send({ id, result: { stopReason: 'end_turn' } })
-      }
-    }
+    }, 10).unref()
+    await serve({
+      'session/new'({ id }) { send({ id, result: { sessionId: 's-' + count, modes } }) }
+    })
   `)
   try {
     await session.preload()
@@ -366,15 +311,8 @@ test('an idle unprompted preloaded session that disconnects clears silently and 
 
 test('cancel during a prompt that joined an in-flight preload aborts cleanly', async () => {
   const { session, calls, updates } = inlinePeer('cancel-joined', `
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        // Stall startup so cancel interrupts the joined startup.
-      }
-    }
+    // Stall startup so cancel interrupts the joined startup.
+    await serve({ 'session/new'() {} })
   `)
   try {
     const preloading = session.preload()
@@ -410,18 +348,11 @@ test('park releases a resumable child process silently and resumes on the next p
 
 test('park keeps a non-resumable session intact and incomplete stop reasons report incomplete', async () => {
   const { session, calls, updates } = inlinePeer('park-and-incomplete', `
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method, params } = JSON.parse(line)
-      record(method)
-      if (method === 'initialize') {
-        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
-      } else if (method === 'session/new') {
-        send({ id, result: { sessionId: 's1', modes } })
-      } else if (method === 'session/prompt') {
-        const text = params.prompt[0].text
-        send({ id, result: { stopReason: text === 'cutoff' ? 'max_tokens' : 'end_turn' } })
+    await serve({
+      'session/prompt'({ id, params }) {
+        send({ id, result: { stopReason: params.prompt[0].text === 'cutoff' ? 'max_tokens' : 'end_turn' } })
       }
-    }
+    })
   `)
   try {
     expect(await session.prompt('cutoff')).toBe('incomplete')

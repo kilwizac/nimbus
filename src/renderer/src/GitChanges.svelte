@@ -60,7 +60,7 @@
     // Git has nothing left to add for a file that's already staged.
     const paths = on ? chosen.filter(file => file.unstaged).map(file => file.path)
       : chosen.flatMap(file => [file.path, ...(file.oldPath ? [file.oldPath] : [])])
-    void run('stage', () => api.stageFiles(repository.path, paths, on)).then(() => repository.read())
+    void run('stage', () => api.stageFiles(repository.path, paths, on))
   }
 
   async function show(file: GitFile) {
@@ -114,7 +114,7 @@
           <button class="name" title={file.oldPath ? file.oldPath + ' → ' + file.path : file.path} onclick={() => show(file)}>
             <span class="file">{file.path.slice(slash)}</span>{#if slash}<span class="folder truncate">{file.path.slice(0, slash - 1)}</span>{/if}
           </button>
-          <span class={['kind', kind]} title={words[kind]}>{words[kind][0]}<span class="spoken">{words[kind].slice(1)}</span></span>
+          <span class={['kind', kind]} title={words[kind]}>{words[kind][0]}<span class="sr-only">{words[kind].slice(1)}</span></span>
         </li>
       {/each}
     </ul>
@@ -158,14 +158,12 @@
 </section>
 
 {#if viewed}
-  <div role="presentation" onkeydown={event => event.stopPropagation()}>
-    <Dialog title={viewed.path} onclose={() => viewed = undefined} --dialog-width="860px">
-      {#if viewed.error}<p class="problem">{viewed.error}</p>
-      {:else if viewed.diff === undefined}<p class="none" role="status">Reading…</p>
-      {:else if !viewed.diff.trim()}<p class="none">Nothing to show for this file.</p>
-      {:else}<pre>{#each diffLines(viewed.diff.trimEnd()).runs as run (run)}<span class={run.type}>{run.text}</span>{/each}</pre>{/if}
-    </Dialog>
-  </div>
+  <Dialog title={viewed.path} onclose={() => viewed = undefined} --dialog-width="860px">
+    {#if viewed.error}<p class="problem">{viewed.error}</p>
+    {:else if viewed.diff === undefined}<p class="none" role="status">Reading…</p>
+    {:else if !viewed.diff.trim()}<p class="none">Nothing to show for this file.</p>
+    {:else}<pre class="ui-diff">{#each diffLines(viewed.diff.trimEnd()).runs as run (run)}<span class={run.type}>{run.text}</span>{/each}</pre>{/if}
+  </Dialog>
 {/if}
 
 <style>
@@ -186,16 +184,11 @@
   .added, .clean :global(svg) { color: var(--success); }
   .modified, .renamed, .hidden { color: var(--warning); }
   .deleted, .conflicted { color: var(--danger); }
-  .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .none { color: var(--muted); }
   .clean, .scope { display: flex; align-items: center; gap: var(--space-2); }
   .scope { margin-bottom: var(--space-3); color: var(--muted); font-variant-numeric: tabular-nums; }
   .scope :global(svg) { color: var(--accent); }
   .end { display: flex; gap: 6px; }
   strong { font-weight: 500; color: var(--text); }
-  pre { margin: 0; padding: 10px 14px; font: var(--text-sm)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; color: var(--text); background: var(--canvas); border-radius: var(--radius-md); user-select: text; }
-  pre span { display: block; margin-inline: -14px; padding-inline: 14px; }
-  pre .header { color: var(--muted); }
-  pre .added { background: var(--diff-add); }
-  pre .removed { background: var(--diff-remove); color: var(--danger); }
+  pre { --diff-pad: 14px; padding-block: 10px; }
 </style>

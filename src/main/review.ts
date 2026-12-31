@@ -3,8 +3,7 @@ import { relative } from 'node:path'
 import { z } from 'zod'
 import { agents, severities, type AgentId, type ChangeReview, type FileChange, type Finding } from '../shared/bridge'
 import type { Launch } from './agents'
-import { AgentProblem, askOnce, escapeTag } from './handoff'
-import { readOnlyMode } from './settings'
+import { AgentProblem, askReadOnly, parseReply, wrapTag } from './handoff'
 
 const maxPrompt = 200_000
 const maxMinutes = 15
@@ -59,25 +58,11 @@ export function reviewPrompt(files: FileChange[]) {
     '- "severity" is "high" for something that breaks or loses data, "medium" for a likely bug and "low" for the rest.',
     '- Return an empty list if you find nothing worth fixing.',
     '',
-    '<changes>',
-    escapeTag(included.join('\n'), 'changes'),
-    ...(left.length ? ['These files changed too, but are too long to include. Read them in the project:', ...left.map(path => '- ' + path)] : []),
-    '</changes>'
+    wrapTag('changes', [
+      included.join('\n'),
+      ...(left.length ? ['These files changed too, but are too long to include. Read them in the project:', ...left.map(path => '- ' + path)] : [])
+    ].join('\n'))
   ].join('\n')
-}
-
-// The JSON object an agent was asked to finish its reply with.
-export function parseReply<T extends z.ZodType>(text: string, schema: T): z.infer<T> | undefined {
-  const blocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n\s*```/g)].map(match => match[1]).toReversed()
-  // Code in a finding can contain a fence of its own.
-  for (const candidate of [...blocks, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)]) {
-    try {
-      const reply = schema.safeParse(JSON.parse(candidate))
-      if (reply.success) return reply.data
-    } catch {
-      // Not this one.
-    }
-  }
 }
 
 export function parseReview(agent: AgentId, text: string, project: string, files: FileChange[]): ChangeReview {
@@ -96,22 +81,12 @@ export function parseReview(agent: AgentId, text: string, project: string, files
 }
 
 export async function reviewChanges(launch: Launch, agent: AgentId, project: string, files: FileChange[], signal: AbortSignal) {
-  const timeout = AbortSignal.timeout(maxMinutes * 60_000)
   const { name } = agents[agent]
-  try {
-    const text = await askOnce(launch, agent, project, reviewPrompt(files), {
-      signal: AbortSignal.any([signal, timeout]), limit: 400_000, decline: 'reject',
-      mode(options) {
-        const choice = readOnlyMode(options)
-        if (!choice) throw new AgentProblem(name + ' has no read-only mode, so it can’t review changes safely.')
-        return choice
-      }
-    })
-    return parseReview(agent, text, project, files)
-  } catch (error) {
-    if (signal.aborted) throw new Error('Review stopped.')
-    if (timeout.aborted) throw new Error(`${name} didn’t finish the review in ${maxMinutes} minutes.`)
-    if (error instanceof AgentProblem) throw error
-    throw new Error(name + ' couldn’t finish the review. Check that it’s signed in under Settings → Agents.')
-  }
+  const text = await askReadOnly(launch, agent, project, reviewPrompt(files), {
+    signal, timeoutMs: maxMinutes * 60_000, limit: 400_000, action: 'review changes',
+    cancelledMessage: 'Review stopped.',
+    timeoutMessage: `${name} didn’t finish the review in ${maxMinutes} minutes.`,
+    failedMessage: name + ' couldn’t finish the review. Check that it’s signed in under Settings → Agents.'
+  })
+  return parseReview(agent, text, project, files)
 }

@@ -5,16 +5,13 @@ import { dirname, join } from 'node:path'
 import type { Changes, WorktreeInfo } from '../src/shared/bridge'
 import { Checkpoints } from '../src/main/checkpoints'
 import { WorktreeManager } from '../src/main/handoff'
+import { initGitRepo, lineNumbers as numbers } from './fixtures'
 
 const thread = crypto.randomUUID()
-const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}\n`).join('')
 
 function setup(info: TestInfo, config: Record<string, string> = {}) {
   const project = info.outputPath('atlas')
-  mkdirSync(project, { recursive: true })
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  git('init', '-q')
-  for (const [key, value] of Object.entries({ 'user.name': 'Test', 'user.email': 'test@example.com', 'core.autocrlf': 'false', ...config })) git('config', key, value)
+  const { git } = initGitRepo(project, { config })
   const files = (root: string) => ({
     write(path: string, text: string | Buffer) {
       mkdirSync(dirname(join(root, path)), { recursive: true })

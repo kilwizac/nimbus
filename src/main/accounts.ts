@@ -1,30 +1,22 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import { client, methods, type AuthStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { type AccountAction, type AccountState, type AgentId } from '../shared/bridge'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'
+import { claudeCliCommand, execCli } from './validation'
 
 // Only a coarse state leaves the main process. Never copy account identity or
 // agent-supplied text into IPC, logs or persistent storage.
-function accountState(status: AuthStatusResponse): AccountState {
-  if (status.state === 'unauthenticated') return 'setup'
-  if (status.state === 'not_required') return 'not-required'
-  if (status.state === 'authenticated') return 'signed-in'
-  return 'unknown'
+const accountStates: Partial<Record<AuthStatusResponse['state'], AccountState>> = {
+  unauthenticated: 'setup', not_required: 'not-required', authenticated: 'signed-in'
 }
+const accountState = (status: AuthStatusResponse): AccountState => accountStates[status.state] ?? 'unknown'
 
 // ACP account labels are display-only and may be stale. Ask the same CLI that
 // runs the session which credential it would use, including project settings.
-const exec = promisify(execFile)
-const apiSources = new Set(['ANTHROPIC_API_KEY', '/login managed key', 'apiKeyHelper'])
+const apiSources = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', '/login managed key', 'apiKeyHelper'])
 const clouds = new Set(['bedrock', 'vertex', 'foundry', 'anthropicAws', 'anthropicGoogleCloud', 'mantle'])
-
-function claudeCliCommand(launch: Launch) {
-  const cli = launch.env.CLAUDE_CODE_EXECUTABLE
-  return { file: cli ?? launch.file, args: cli ? [] : [...launch.args, '--cli'] }
-}
 
 function claudeState(stdout: string, exitCode: number): AccountState {
   try {
@@ -38,7 +30,7 @@ function claudeState(stdout: string, exitCode: number): AccountState {
     if ((authMethod === 'third_party' && clouds.has(apiProvider)) || apiProvider === 'gateway') return 'cloud'
     if (apiProvider === 'firstParty') {
       if (authMethod === 'claude.ai' || authMethod === 'oauth_token') return 'subscription'
-      if (authMethod === 'api_key' && (apiSources.has(apiKeySource) || apiKeySource === 'ANTHROPIC_AUTH_TOKEN')) return 'api-key'
+      if (authMethod === 'api_key' && apiSources.has(apiKeySource)) return 'api-key'
       if (authMethod === 'api_key_helper' && apiKeySource === 'apiKeyHelper') return 'api-key'
     }
     return 'setup'
@@ -50,8 +42,8 @@ function claudeState(stdout: string, exitCode: number): AccountState {
 async function claudeStatus(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
   const { file, args } = claudeCliCommand(launch)
   try {
-    const { stdout } = await exec(file, [...args, 'auth', 'status', '--json'], {
-      cwd, env: launch.env, signal, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
+    const { stdout } = await execCli(file, [...args, 'auth', 'status', '--json'], {
+      cwd, env: launch.env, signal, timeout: 10_000, maxBuffer: 64 * 1024
     })
     return claudeState(stdout, 0)
   } catch (error) {
@@ -61,28 +53,24 @@ async function claudeStatus(launch: Launch, cwd: string, signal: AbortSignal): P
   }
 }
 
-async function claudeLogin(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
-  const { file, args } = claudeCliCommand(launch)
-  const exitCode = await new Promise<number | null>(resolve => {
-    const child = spawn(file, [...args, 'auth', 'login', '--claudeai'], {
-      cwd, env: launch.env, signal, stdio: 'ignore', windowsHide: true
-    })
-    child.once('error', () => resolve(null))
+function spawnExitCode(file: string, args: string[], launch: Launch, cwd: string, signal: AbortSignal) {
+  return new Promise<number | null | undefined>(resolve => {
+    const child = spawn(file, args, { cwd, env: launch.env, signal, stdio: 'ignore', windowsHide: true })
+    child.once('error', () => resolve(undefined))
     child.once('close', code => resolve(code))
   })
-  if (exitCode !== 0 || signal.aborted) return 'failed'
-  return claudeStatus(launch, cwd, signal)
 }
 
-function checkAntigravity(launch: Launch, cwd: string, signal: AbortSignal) {
+async function claudeLogin(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
+  const { file, args } = claudeCliCommand(launch)
+  const exitCode = await spawnExitCode(file, [...args, 'auth', 'login', '--claudeai'], launch, cwd, signal)
+  return exitCode !== 0 || signal.aborted ? 'failed' : claudeStatus(launch, cwd, signal)
+}
+
+async function checkAntigravity(launch: Launch, cwd: string, signal: AbortSignal): Promise<AccountState> {
   // agy supports an exit-code check but does not advertise ACP auth/status.
-  return new Promise<AccountState>(resolve => {
-    const child = spawn(launch.file, ['login', '--status'], {
-      cwd, env: launch.env, signal, stdio: 'ignore', windowsHide: true
-    })
-    child.once('error', () => resolve('failed'))
-    child.once('close', code => resolve(code === 0 ? 'signed-in' : code === 1 ? 'setup' : 'unknown'))
-  })
+  const code = await spawnExitCode(launch.file, ['login', '--status'], launch, cwd, signal)
+  return code === undefined ? 'failed' : code === 0 ? 'signed-in' : code === 1 ? 'setup' : 'unknown'
 }
 
 export async function runAccountAction(

@@ -1,67 +1,39 @@
-import { _electron, expect, test, type TestInfo } from '@playwright/test'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
+import { expect, test, type TestInfo } from '@playwright/test'
 import { join } from 'node:path'
-
-function fixtureEnv(bin: string, extra: Record<string, string> = {}) {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE)$/i.test(key)) env[key] = value
-  }
-  env.PATH = bin
-  // A configured but broken Codex stays in the composer, next to the agent under test.
-  env.CODEX_PATH = './codex'
-  return { ...env, ...extra }
-}
-
-function installAgy(bin: string) {
-  const executable = join(bin, process.platform === 'win32' ? 'agy.exe' : 'agy')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
-  return executable
-}
+import { openProject } from './electron'
+import { createAgyFixture, installFakeCli, readLines, removeExecutables } from './fixtures'
 
 function setupFixture(info: TestInfo, install = true) {
   const cwd = info.outputPath('example project')
-  const bin = info.outputPath('bin')
-  const profile = info.outputPath('profile')
   const callsLog = join(cwd, 'calls.log')
-  mkdirSync(cwd, { recursive: true })
-  mkdirSync(bin, { recursive: true })
-  mkdirSync(profile, { recursive: true })
-  copyFileSync('tests/agent.mjs', join(cwd, 'acp'))
-  copyFileSync('tests/agent.mjs', join(profile, 'acp'))
-  const executable = install ? installAgy(bin) : undefined
-  const calls = () => existsSync(callsLog) ? readFileSync(callsLog, 'utf8').split('\n').filter(Boolean) : []
-  return {
-    cwd, bin, profile, calls, executable,
-    env: fixtureEnv(bin, { CALLS: callsLog }),
-    cleanup() {
-      if (executable && existsSync(executable)) unlinkSync(executable)
-    }
-  }
+  const fixture = createAgyFixture(info, {
+    agentScript: 'tests/agent.mjs',
+    acpDirs: [cwd, info.outputPath('profile')],
+    clis: install ? ['agy'] : [],
+    // A configured but broken Codex stays in the composer, next to the agent under test.
+    env: { CODEX_PATH: './codex', CALLS: callsLog }
+  })
+  return { ...fixture, cwd, calls: () => readLines(callsLog) }
 }
 
 test('startup CLI validation runs automatically in the background without clicking Check CLIs', async ({}, info) => {
   const fixture = setupFixture(info)
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
   try {
-    const page = await app.firstWindow()
+    const { page } = await fixture.launch()
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await settings.getByRole('tab', { name: 'Agents' }).click()
     const agy = settings.getByRole('region', { name: 'Antigravity' })
     await expect(agy).toContainText('ACP supported')
   } finally {
-    await app.close()
-    fixture.cleanup()
+    await fixture.end()
   }
 })
 
 test('copying a sign-in command uses only the fixed CLI text and never starts account setup', async ({}, info) => {
   const fixture = setupFixture(info, false)
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
   try {
-    const page = await app.firstWindow()
+    const { app, page } = await fixture.launch()
     await app.evaluate(({ ipcMain }) => {
       const calls: string[] = []
       Object.assign(globalThis, { calls })
@@ -88,22 +60,15 @@ test('copying a sign-in command uses only the fixed CLI text and never starts ac
     expect(await app.evaluate(() => (globalThis as unknown as { calls: string[] }).calls)).toEqual(['codex login', 'codex login'])
     expect(fixture.calls()).toEqual([])
   } finally {
-    await app.close()
-    fixture.cleanup()
+    await fixture.end()
   }
 })
 
 test('opening a project preloads pickers and slash commands and reuses the session on first prompt', async ({}, info) => {
   const fixture = setupFixture(info)
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
   try {
-    const page = await app.firstWindow()
-    await app.evaluate(({ dialog }, folder) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-    }, fixture.cwd)
-    await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
-    await page.keyboard.press('Control+o')
-    await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(fixture.cwd)
+    const { app, page } = await fixture.launch()
+    await openProject(app, page, fixture.cwd)
     // Preloading must start automatically once the project is open, even before selecting Antigravity.
     await expect.poll(fixture.calls).toContain('session/new')
 
@@ -122,22 +87,15 @@ test('opening a project preloads pickers and slash commands and reuses the sessi
     await expect(page.getByRole('log')).toContainText('Turn 1 received first preloaded prompt using pro/high')
     expect(fixture.calls().filter(method => method === 'session/new')).toHaveLength(1)
   } finally {
-    await app.close()
-    fixture.cleanup()
+    await fixture.end()
   }
 })
 
 test('switching agents on the welcome screen preserves warm drafts without closing the previous session', async ({}, info) => {
   const fixture = setupFixture(info)
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
   try {
-    const page = await app.firstWindow()
-    await app.evaluate(({ dialog }, folder) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-    }, fixture.cwd)
-    await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
-    await page.keyboard.press('Control+o')
-    await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(fixture.cwd)
+    const { app, page } = await fixture.launch()
+    await openProject(app, page, fixture.cwd)
     // Preloading must start automatically once the project is open, even before selecting Antigravity.
     await expect.poll(fixture.calls).toContain('session/new')
 
@@ -164,23 +122,16 @@ test('switching agents on the welcome screen preserves warm drafts without closi
     await expect(page.getByRole('log')).toContainText('Turn 1 received keep this draft using flash/high')
     expect(fixture.calls().filter(method => method === 'session/new')).toHaveLength(1)
   } finally {
-    await app.close()
-    fixture.cleanup()
+    await fixture.end()
   }
 })
 
 test('installing a CLI after startup and clicking Check CLIs triggers preloading', async ({}, info) => {
   const fixture = setupFixture(info, false)
   let installed: string | undefined
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + fixture.profile], env: fixture.env })
   try {
-    const page = await app.firstWindow()
-    await app.evaluate(({ dialog }, folder) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-    }, fixture.cwd)
-    await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
-    await page.keyboard.press('Control+o')
-    await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(fixture.cwd)
+    const { app, page } = await fixture.launch()
+    await openProject(app, page, fixture.cwd)
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
@@ -188,7 +139,7 @@ test('installing a CLI after startup and clicking Check CLIs triggers preloading
     const agy = settings.getByRole('region', { name: 'Antigravity' })
     await expect(agy).toContainText('Not installed')
 
-    installed = installAgy(fixture.bin)
+    installed = installFakeCli(fixture.bin, 'agy')
     await settings.getByRole('button', { name: 'Check CLIs' }).click()
     await expect(agy).toContainText('ACP supported')
     // Check CLIs must trigger preloading automatically for the newly available agent.
@@ -201,8 +152,7 @@ test('installing a CLI after startup and clicking Check CLIs triggers preloading
     await expect(page.getByRole('button', { name: 'Permission mode' })).toHaveText('Auto review')
     expect(fixture.calls().filter(method => method === 'session/new')).toHaveLength(1)
   } finally {
-    await app.close()
-    if (installed && existsSync(installed)) unlinkSync(installed)
-    fixture.cleanup()
+    await fixture.end()
+    await removeExecutables(installed)
   }
 })

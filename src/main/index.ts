@@ -8,9 +8,9 @@ import { z } from 'zod'
 import {
   agentIds, agents, links, mergeMethods, scales, trackers,
   type AgentId, type AgentSetup, type CleanUpResult, type Connections, type ForkSessionResult,
-  type HandoffCheckpointSummary, type HandoffDistillRequest, type ImportedSession, type Limits,
+  type HandoffDistillRequest, type ImportedSession, type Limits,
   type PastSession, type PastSessions, type SavedHistory, type SavedThread, type SessionKey,
-  type SessionUpdate, type Project, type SubagentRun, type Tool, type Tracker, type UnsavedWork, type Workspace
+  type SessionUpdate, type Project, type Tool, type Tracker, type UnsavedWork, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
@@ -22,7 +22,7 @@ import {
   commentOnPull, createPull, deleteMergedBranch, findLeftovers, githubAccount, listIssues, markReady, mergePull, readCheck, readIssue, readPull,
   replyToThread, resolveThread
 } from './github'
-import { auditReview, buildHandoffCapsule, distillHandoff, ThreadLedger, WorktreeManager } from './handoff'
+import { auditReview, buildHandoffCapsule, distillHandoff, summarizeCheckpoint, ThreadLedger, WorktreeManager } from './handoff'
 import { History, homeDraft, type SavedSession } from './history'
 import { NimbusMcpServer } from './mcp'
 import { listPastSessions } from './past'
@@ -42,9 +42,21 @@ const environment = process.platform === 'darwin' && app.isPackaged && !process.
   ? readShellEnvironment(userInfo().shell || '/bin/zsh').then(env => { Object.assign(process.env, env) })
   : undefined
 
+const agentSchema = z.enum(agentIds)
+const agentsListSchema = z.array(agentSchema).max(10)
+const fileListSchema = z.array(z.string().max(1_000)).max(200)
+const settingSchema = z.enum(['model', 'thought_level', 'mode'])
+const gitSha = z.string().regex(/^[0-9a-f]{40,64}$/)
+const worktreePathSchema = z.string().max(1_000)
+const transcriptSchema = z.array(z.object({
+  role: z.enum(['user', 'assistant']),
+  agent: agentSchema.optional(),
+  text: z.string().max(20_000)
+})).max(100)
+
 const sessionSchema = z.object({
   id: z.uuid(),
-  agent: z.enum(agentIds),
+  agent: agentSchema,
   project: z.string(),
   threadId: z.uuid().optional(),
   readOnly: z.boolean().optional()
@@ -62,20 +74,19 @@ const gitSnapshotSchema = z.object({
   isRepo: z.boolean(),
   hasHead: z.boolean().optional(),
   branch: z.string().max(300).optional(),
-  changedFiles: z.array(z.string().max(1_000)).max(200),
+  changedFiles: fileListSchema,
   diffStat: z.string().max(10_000),
   diffExcerpt: z.string().max(50_000)
 })
 const promptOutcomeSchema = z.enum(['completed', 'stopped', 'incomplete', 'failed', 'unsent'])
 const handoffReturnSchema = z.object({
-  childThreadId: z.uuid(),
   childTitle: z.string().max(300),
-  childAgents: z.array(z.enum(agentIds)).max(10),
+  childAgents: agentsListSchema,
   summary: z.string().max(30_000),
   outcome: promptOutcomeSchema.optional(),
   worktreeBranch: z.string().max(300).optional(),
   appliedToProject: z.boolean().optional(),
-  touchedFiles: z.array(z.string().max(1_000)).max(200),
+  touchedFiles: fileListSchema,
   git: gitSnapshotSchema.optional()
 })
 const contextSchema = z.object({
@@ -85,20 +96,16 @@ const contextSchema = z.object({
   git: gitSnapshotSchema.optional(),
   decisions: z.array(z.string().max(1_000)).max(50).optional(),
   negativeSpace: z.array(z.string().max(1_000)).max(50).optional(),
-  touchedFiles: z.array(z.string().max(1_000)).max(200).optional(),
-  undoneFiles: z.array(z.string().max(1_000)).max(200).optional(),
+  touchedFiles: fileListSchema.optional(),
+  undoneFiles: fileListSchema.optional(),
   recentReplies: z.array(z.object({
-    agent: z.enum(agentIds),
+    agent: agentSchema,
     text: z.string().max(10_000)
   })).max(10).optional(),
-  transcript: z.array(z.object({
-    role: z.enum(['user', 'assistant']),
-    agent: z.enum(agentIds).optional(),
-    text: z.string().max(20_000)
-  })).max(100).optional(),
+  transcript: transcriptSchema.optional(),
   attachedThreads: z.array(z.object({
     title: z.string().max(300),
-    agents: z.array(z.enum(agentIds)).max(10),
+    agents: agentsListSchema,
     summary: z.string().max(10_000),
     touchedFiles: z.array(z.string().max(1_000)).max(100)
   })).max(20).optional(),
@@ -121,22 +128,21 @@ const handoffPrepareSchema = z.object({
   threadId: z.uuid(),
   project: z.string(),
   sourceSessionIds: z.array(z.uuid()).max(50),
-  activeSessionId: z.uuid().optional(),
   sourceTitle: z.string().max(300),
-  sourceAgents: z.array(z.enum(agentIds)).max(10),
-  targetAgent: z.enum(agentIds).optional(),
+  sourceAgents: agentsListSchema,
+  targetAgent: agentSchema.optional(),
   fromMessageId: z.string().max(200).optional(),
   fromCursor: cursorSchema.optional(),
   rejectedReviews: z.array(z.object({
     id: z.string().max(200),
-    agent: z.enum(agentIds),
+    agent: agentSchema,
     summary: z.string().max(1_000),
     turnIndex: z.int().nonnegative().optional()
   })).max(50).optional(),
   fallbackMessages: z.array(z.object({
     id: z.string().max(200),
     type: z.enum(['user', 'text', 'error', 'status', 'tool', 'plan']),
-    agent: z.enum(agentIds).optional(),
+    agent: agentSchema.optional(),
     text: z.string().max(20_000),
     toolStatus: z.string().max(100).optional(),
     locations: z.array(z.string().max(1_000)).max(100).optional(),
@@ -147,13 +153,13 @@ const handoffDistillSchema = z.object({
   id: z.uuid(),
   threadId: z.uuid(),
   project: z.string(),
-  agent: z.enum(agentIds),
+  agent: agentSchema,
   sourceTitle: z.string().max(300),
   goal: z.string().max(10_000).optional(),
   capsule: z.looseObject({
     sourceThreadId: z.string().max(200),
     sourceTitle: z.string().max(300),
-    sourceAgents: z.array(z.enum(agentIds)).max(10),
+    sourceAgents: agentsListSchema,
     project: z.string(),
     turnCount: z.int().nonnegative(),
     objective: z.string().max(2_000),
@@ -164,19 +170,15 @@ const handoffDistillSchema = z.object({
       kind: z.enum(['rejected-review', 'failed-tool', 'error', 'stopped']),
       summary: z.string().max(1_000)
     })).max(50),
-    touchedFiles: z.array(z.string().max(1_000)).max(200),
+    touchedFiles: fileListSchema,
     canNativeFork: z.boolean()
   }),
-  transcript: z.array(z.object({
-    role: z.enum(['user', 'assistant']),
-    agent: z.enum(agentIds).optional(),
-    text: z.string().max(20_000)
-  })).max(100)
+  transcript: transcriptSchema
 })
 const forkSessionSchema = z.object({
   sourceSessionId: z.uuid(),
   newSessionId: z.uuid(),
-  agent: z.enum(agentIds),
+  agent: agentSchema,
   project: z.string(),
   threadId: z.uuid().optional(),
   cursor: cursorSchema.optional()
@@ -193,8 +195,7 @@ const savedThreadSchema = z.object({
 const auditReviewSchema = z.object({
   id: z.uuid().optional(),
   sessionId: z.uuid(),
-  requestId: z.uuid(),
-  reviewerAgent: z.enum(agentIds),
+  reviewerAgent: agentSchema,
   project: z.string(),
   tool: z.object({
     toolCallId: z.string().max(300)
@@ -205,7 +206,7 @@ const subagentSpawnSchema = z.object({
   parentThreadId: z.uuid(),
   parentSessionId: z.uuid(),
   origin: z.enum(['agent', 'user']),
-  agent: z.enum(agentIds),
+  agent: agentSchema,
   title: z.string().trim().max(200).optional(),
   task: z.string().trim().min(1).max(100_000),
   mode: z.enum(['read-only', 'edit']),
@@ -213,33 +214,48 @@ const subagentSpawnSchema = z.object({
   isolateWorktree: z.boolean().optional(),
   seedDirtyChanges: z.boolean().optional(),
   context: contextSchema.optional(),
-  choices: z.partialRecord(z.enum(['model', 'thought_level', 'mode']), z.string().max(200)).optional()
+  choices: z.partialRecord(settingSchema, z.string().max(200)).optional()
 })
-const subagentMessageSchema = messageSchema.refine(hasContent)
 const subagentPromoteSchema = z.object({
   id: z.uuid(),
   newThreadId: z.uuid()
 })
 const subagentIdSchema = z.string().min(1).max(300)
+const persistedSubagentSchema = z.object({
+  id: z.string(),
+  parentSessionId: z.string().optional().catch(undefined),
+  origin: z.enum(['agent', 'user']),
+  promotedThreadId: z.unknown().optional(),
+  title: z.string(),
+  task: z.string(),
+  mode: z.enum(['read-only', 'edit']),
+  status: z.enum(['starting', 'running', 'waiting', 'completed', 'failed', 'cancelled']).catch('cancelled'),
+  worktree: z.object({ path: z.string() }).optional().catch(undefined),
+  worktreeApplied: z.boolean().optional().catch(undefined),
+  startedAt: z.number().optional().catch(undefined),
+  finishedAt: z.number().optional().catch(undefined),
+  result: z.string().optional().catch(undefined),
+  touchedFiles: z.array(z.unknown()).optional().catch(undefined)
+})
 
-const versions = { from: z.string().regex(/^[0-9a-f]{40,64}$/), to: z.string().regex(/^[0-9a-f]{40,64}$/) }
+const versions = { from: gitSha, to: gitSha }
 const changesSchema = z.object({ threadId: z.uuid(), project: z.string() })
 const changedFileSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), oldPath: z.string().max(4_000).optional() })
 const rejectSchema = changesSchema.extend({ ...versions, path: z.string().max(4_000), hunk: z.string().max(100).optional() })
-const changeReviewSchema = changesSchema.extend({ ...versions, id: z.uuid(), reviewer: z.enum(agentIds) })
+const changeReviewSchema = changesSchema.extend({ ...versions, id: z.uuid(), reviewer: agentSchema })
 const gitFileState = z.enum(['added', 'modified', 'deleted', 'renamed', 'conflicted']).optional()
 const pathSchema = z.string().min(1).max(4_000).refine(path => !path.includes('\0'))
 const pathsSchema = z.array(pathSchema).min(1).max(50_000)
 const gitFileSchema = z.object({ path: pathSchema, oldPath: pathSchema.optional(), staged: gitFileState, unstaged: gitFileState })
 const branchSchema = z.string().trim().min(1).max(200)
 const draftRequestSchema = z.object({
-  id: z.uuid(), project: z.string(), agent: z.enum(agentIds), kind: z.enum(['commit', 'pull']), about: z.string().max(20_000).optional()
+  id: z.uuid(), project: z.string(), agent: agentSchema, kind: z.enum(['commit', 'pull']), about: z.string().max(20_000).optional()
 })
 const newPullSchema = z.object({
   project: z.string(), title: z.string().trim().min(1).max(256), body: z.string().max(65_000), base: branchSchema, draft: z.boolean()
 })
 const pullNumber = z.int().positive()
-const mergeSchema = z.object({ project: z.string(), number: pullNumber, head: z.string().regex(/^[0-9a-f]{40,64}$/), method: z.enum(mergeMethods) })
+const mergeSchema = z.object({ project: z.string(), number: pullNumber, head: gitSha, method: z.enum(mergeMethods) })
 const checkSchema = z.object({
   name: z.string().max(1_000), job: z.string().regex(/^\d+$/).optional(), detail: z.string().max(10_000).optional(), url: z.string().max(4_000).optional()
 })
@@ -293,27 +309,52 @@ function setupBridge(window: BrowserWindow) {
   const alerts = new Map<string, Notification>()
   let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
 
-  const subagents = new SubagentManager({
-    getLaunch,
-    worktrees,
-    checkpoints,
-    mcpServer,
-    onUpdate: update => {
-      if (!window.isDestroyed()) window.webContents.send('subagent:update', update)
-    },
-    onHandoffSuggestion: suggestion => {
-      if (!window.isDestroyed()) window.webContents.send('handoff:suggestion', suggestion)
-    },
-    onLimitsTouch: agent => void updateLimits(agent, 30_000),
-    isProjectBusy: (project, ignoreSessionId) =>
-      [...sessions.entries()].some(([sid, session]) => sid !== ignoreSessionId && session.project === project && session.running),
-    getParentSession: sessionId => sessions.get(sessionId)
-  })
+  const send = (channel: string, ...args: unknown[]) => {
+    if (!window.isDestroyed()) window.webContents.send(channel, ...args)
+  }
+
+  function hasRunningSession(project: string, ignoreSessionId?: string) {
+    return [...sessions.entries()].some(([sid, session]) => sid !== ignoreSessionId && session.project === project && session.running)
+  }
+
+  function requireLaunch(agent: AgentId) {
+    const launch = getLaunch(agent)
+    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    return launch
+  }
+
+  function dismissAlert(id: string) {
+    alerts.get(id)?.close()
+    alerts.delete(id)
+  }
 
   function disposeSessionMcp(id: string) {
     sessionMcpHandles.get(id)?.dispose()
     sessionMcpHandles.delete(id)
   }
+
+  function destroySession(id: string, clearMeta = false) {
+    const session = sessions.get(id)
+    sessions.delete(id)
+    disposeSessionMcp(id)
+    if (clearMeta) {
+      sessionThreads.delete(id)
+      ledger.clearSession(id)
+    }
+    session?.close()
+  }
+
+  const subagents = new SubagentManager({
+    getLaunch,
+    worktrees,
+    checkpoints,
+    mcpServer,
+    onUpdate: update => send('subagent:update', update),
+    onHandoffSuggestion: suggestion => send('handoff:suggestion', suggestion),
+    onLimitsTouch: agent => void updateLimits(agent, 30_000),
+    isProjectBusy: (project, ignoreSessionId) => hasRunningSession(project, ignoreSessionId),
+    getParentSession: sessionId => sessions.get(sessionId)
+  })
 
   // Opening a folder trusts it, until it's removed in Settings. Only folders opened here (or
   // Nimbus-created worktrees) can run agents.
@@ -344,8 +385,7 @@ function setupBridge(window: BrowserWindow) {
 
   // Changing files under a running agent would confuse it, and make the change part of its turn.
   function requireIdle(project: string) {
-    const sessionBusy = [...sessions.values()].some(session => session.project === project && session.running)
-    if (sessionBusy || subagents.hasActiveForProject(project)) {
+    if (hasRunningSession(project) || subagents.hasActiveForProject(project)) {
       throw new Error('An agent is working in this folder. Wait for it to finish, or stop it first.')
     }
   }
@@ -359,9 +399,7 @@ function setupBridge(window: BrowserWindow) {
     for (const [id, session] of sessions) {
       if (session.project !== path) continue
       savedSessions.set(id, session.saved)
-      sessions.delete(id)
-      disposeSessionMcp(id)
-      session.close()
+      destroySession(id)
     }
     subagents.detachWorktree(path)
     await worktrees.discardWorktree(path)
@@ -380,7 +418,6 @@ function setupBridge(window: BrowserWindow) {
       asking.delete(id)
     }
   }
-  const stopAsking = (id: unknown) => asking.get(z.uuid().parse(id))?.controller.abort()
 
   const channels: string[] = []
   function handle<T extends unknown[]>(name: string, action: (...args: T) => unknown) {
@@ -392,6 +429,7 @@ function setupBridge(window: BrowserWindow) {
       return action(...args as T)
     })
   }
+  handle('ask:cancel', (id: unknown) => asking.get(z.uuid().parse(id))?.controller.abort())
 
   function runCliCheck(background: boolean): Promise<AgentSetup> {
     if (cliCheck && !cliCheck.controller.signal.aborted) {
@@ -403,29 +441,24 @@ function setupBridge(window: BrowserWindow) {
       throw new Error('Already checking CLIs.')
     }
     const controller = new AbortController()
-    if (!window.isDestroyed()) window.webContents.send('agent:setup-update', { checking: true })
+    const isCurrent = () => cliCheck?.controller === controller
+    send('agent:setup-update', { checking: true })
     const promise = (async () => {
       try {
         const setup = await getAgentSetup({
           cwd: app.getPath('userData'),
           signal: controller.signal,
           onUpdate(update) {
-            if (!controller.signal.aborted && !window.isDestroyed() && cliCheck?.controller === controller) {
-              window.webContents.send('agent:setup-update', { setup: update, checking: true })
-            }
+            if (!controller.signal.aborted && isCurrent()) send('agent:setup-update', { setup: update, checking: true })
           }
         })
-        if (!window.isDestroyed() && cliCheck?.controller === controller) {
-          window.webContents.send('agent:setup-update', controller.signal.aborted ? { checking: false } : { setup, checking: false })
-        }
+        if (isCurrent()) send('agent:setup-update', controller.signal.aborted ? { checking: false } : { setup, checking: false })
         return setup
       } catch (error) {
-        if (!window.isDestroyed() && cliCheck?.controller === controller) {
-          window.webContents.send('agent:setup-update', { checking: false })
-        }
+        if (isCurrent()) send('agent:setup-update', { checking: false })
         throw error
       } finally {
-        if (cliCheck?.controller === controller) cliCheck = undefined
+        if (isCurrent()) cliCheck = undefined
       }
     })()
     cliCheck = { controller, promise, background }
@@ -476,9 +509,9 @@ function setupBridge(window: BrowserWindow) {
     if (agent === 'claude' && !claudeLimits) return
     if (window.isDestroyed() || Date.now() - (limitsReadAt.get(agent) ?? 0) < minAge) return
     const limits = await getLimits(agent)
-    if (!window.isDestroyed()) window.webContents.send('agent:limits-update', agent, limits)
+    send('agent:limits-update', agent, limits)
   }
-  handle('agent:limits', (value: unknown) => getLimits(z.enum(agentIds).parse(value)))
+  handle('agent:limits', (value: unknown) => getLimits(agentSchema.parse(value)))
   handle('agent:claude-limits', (value: unknown) => {
     claudeLimits = z.boolean().parse(value)
     if (claudeLimits) return
@@ -487,7 +520,6 @@ function setupBridge(window: BrowserWindow) {
     limitsReadAt.delete('claude')
   })
 
-  const agentSchema = z.enum(agentIds)
   handle('agent:check-clis', () => runCliCheck(false))
   handle('agent:cancel-check', () => cliCheck?.controller.abort())
   handle('agent:docs', (value: unknown) => shell.openExternal(value === 'claude-terminal'
@@ -521,9 +553,7 @@ function setupBridge(window: BrowserWindow) {
     terminals.set(id, terminal)
     try {
       await terminal.open(request, data => {
-        if (!window.isDestroyed() && terminals.get(id) === terminal) {
-          window.webContents.send('terminal:data:' + id, data)
-        }
+        if (terminals.get(id) === terminal) send('terminal:data:' + id, data)
       })
     } catch (error) {
       if (terminals.get(id) === terminal) terminals.delete(id)
@@ -549,7 +579,7 @@ function setupBridge(window: BrowserWindow) {
   // Returns the sessions that can't be resumed if the folder is opened again.
   handle('project:forget', (value: unknown) => {
     const path = z.string().parse(value)
-    if ([...sessions.values()].some(session => session.project === path && session.running) || subagents.hasActiveForProject(path, undefined, true)) {
+    if (hasRunningSession(path) || subagents.hasActiveForProject(path, undefined, true)) {
       throw new Error('An agent is still working in this folder. Stop it first.')
     }
     history.forgetProject(path)
@@ -560,9 +590,7 @@ function setupBridge(window: BrowserWindow) {
       const saved = session.saved
       savedSessions.set(id, saved)
       if (!saved.sessionId) lost.push(id)
-      sessions.delete(id)
-      disposeSessionMcp(id)
-      session.close()
+      destroySession(id)
     }
     for (const [id, saved] of subagents.closeForProject(path)) {
       savedSessions.set(id, saved)
@@ -600,13 +628,14 @@ function setupBridge(window: BrowserWindow) {
     session.setSink((update: SessionUpdate) => {
       if (sessions.get(id) !== session) return
       ledger.recordUpdate(id, agent, update)
-      if (!window.isDestroyed()) window.webContents.send('session:update', id, update)
+      send('session:update', id, update)
     })
   }
 
   function wireSession(id: string, session: Session, threadId: string, readOnly?: boolean) {
     session.configureOptions({
-      onNativeSubagent: event => subagents.handleNativeEvent(threadId, id, session.agent, session.project, event)
+      onNativeSubagent: event => subagents.handleNativeEvent(threadId, id, session.agent, session.project, event),
+      ...(readOnly !== undefined && { readOnly })
     })
     const existing = sessionMcpHandles.get(id)
     if (existing) {
@@ -637,14 +666,10 @@ function setupBridge(window: BrowserWindow) {
     threadId = sessionThreads.get(id) ?? id,
     readOnly?: boolean
   ) {
-    const launch = getLaunch(agent)
-    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    const launch = requireLaunch(agent)
     sessionThreads.set(id, threadId)
-    const session: Session = new Session(agent, project, launch, (update: SessionUpdate) => {
-      if (sessions.get(id) !== session) return
-      ledger.recordUpdate(id, agent, update)
-      if (!window.isDestroyed()) window.webContents.send('session:update', id, update)
-    }, saved)
+    const session = new Session(agent, project, launch, () => {}, saved)
+    bindSessionSink(id, agent, session)
     wireSession(id, session, threadId, readOnly)
     return session
   }
@@ -657,6 +682,7 @@ function setupBridge(window: BrowserWindow) {
     sessionThreads.set(id, effectiveThread)
     if (threadId) knownThreads.add(threadId)
     let session = sessions.get(id)
+    const existed = !!session
     if (!session) {
       const saved = savedSessions.get(id)
       session = createSession(
@@ -672,58 +698,22 @@ function setupBridge(window: BrowserWindow) {
       wireSession(id, session, effectiveThread, readOnly)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
-    if (readOnly !== undefined) {
+    if (existed && readOnly !== undefined) {
       session.configureOptions({ readOnly })
       sessionMcpHandles.get(id)?.update({ readOnly })
     }
     return session
   }
 
-  async function buildCheckpointSummary(threadId: string, project: string): Promise<HandoffCheckpointSummary | undefined> {
+  async function buildCheckpointSummary(threadId: string, project: string) {
     const base = worktrees.has(project) ? await worktrees.baseOf(worktrees.get(project)).catch(() => undefined) : undefined
     const result = await checkpoints.changes({ threadId, project }, base).catch(() => ({ state: 'none' as const }))
     if (result.state !== 'ready') return undefined
-    const note = checkpoints.note(threadId)
-    const undoneFiles = note
-      ? note.split('\n')
-        .filter(line => line.startsWith('- ') && !line.startsWith('- and '))
-        .map(line => line.slice(2).trim())
-        .filter(Boolean)
-      : []
-    if (!result.files.length && !result.turns.length && !undoneFiles.length) return undefined
-    let added = 0
-    let removed = 0
-    const changedFiles: string[] = []
-    const statLines: string[] = []
-    const excerptParts: string[] = []
-    let excerptLen = 0
-    for (const file of result.files) {
-      added += file.added
-      removed += file.removed
-      changedFiles.push(file.path)
-      statLines.push(`${file.path} (${file.status}, +${file.added} -${file.removed})`)
-      if (excerptLen < 12_000 && file.hunks.length) {
-        const header = `--- ${file.oldPath ?? file.path}\n+++ ${file.path}\n`
-        const body = file.hunks.map(h => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@${h.heading ? ' ' + h.heading : ''}\n${h.lines.join('\n')}`).join('\n')
-        const chunk = header + body + '\n'
-        const remaining = 12_000 - excerptLen
-        excerptParts.push(chunk.length <= remaining ? chunk : chunk.slice(0, Math.max(0, remaining - 14)) + '\n… (truncated)')
-        excerptLen += chunk.length
-      }
-    }
-    return {
-      files: result.files.length,
-      added,
-      removed,
-      changedFiles: changedFiles.slice(0, 100),
-      diffStat: statLines.join('\n').slice(0, 4_000),
-      diffExcerpt: excerptParts.join('\n').slice(0, 12_000),
-      ...(undoneFiles.length && { undoneFiles })
-    }
+    return summarizeCheckpoint(result.files, result.turns.length > 0, checkpoints.undoneFiles(threadId).slice(0, 50))
   }
 
   const configuration = sessionSchema.extend({
-    change: z.object({ setting: z.enum(['model', 'thought_level', 'mode']), value: z.string() }).optional()
+    change: z.object({ setting: settingSchema, value: z.string() }).optional()
   })
   handle('session:preload', async (value: unknown) => {
     const request = sessionSchema.parse(value)
@@ -744,14 +734,12 @@ function setupBridge(window: BrowserWindow) {
     await ensureMcp()
     const isReadOnly = !!(request.readOnly || request.context?.readOnly)
     const session = getSession({ ...request, readOnly: isReadOnly })
-    session.configureOptions({ readOnly: isReadOnly })
-    sessionMcpHandles.get(request.id)?.update({ readOnly: isReadOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
     useProject(request.project)
     const threadId = request.threadId ?? request.id
     const turn = randomUUID()
     const update = (value: SessionUpdate) => {
-      if (sessions.get(request.id) === session && !window.isDestroyed()) window.webContents.send('session:update', request.id, value)
+      if (sessions.get(request.id) === session) send('session:update', request.id, value)
     }
     const note = checkpoints.note(threadId)
     const ready = checkpoints.begin(threadId, turn, request).then(problem => { if (problem) update({ type: 'status', text: problem }) })
@@ -818,7 +806,6 @@ function setupBridge(window: BrowserWindow) {
       distillHandoff(request as HandoffDistillRequest, getLaunch, signal)
     ).finally(() => void updateLimits(request.agent, 30_000))
   })
-  handle('handoff:cancel-distill', stopAsking)
   handle('session:fork', async (value: unknown) => {
     const request = forkSessionSchema.parse(value)
     projectPath(request.project)
@@ -847,13 +834,7 @@ function setupBridge(window: BrowserWindow) {
     const result = request.cursor
       ? await target.fork(request.cursor.session, request.cursor.id)
       : await target.forkFrom(source)
-    if (!result.forked) {
-      sessions.delete(request.newSessionId)
-      sessionThreads.delete(request.newSessionId)
-      disposeSessionMcp(request.newSessionId)
-      ledger.clearSession(request.newSessionId)
-      target.close()
-    }
+    if (!result.forked) destroySession(request.newSessionId, true)
     return result
   })
   handle('session:rewind', async (value: unknown): Promise<ForkSessionResult> => {
@@ -871,7 +852,6 @@ function setupBridge(window: BrowserWindow) {
     }
     const add = () => {
       const session = createSession(newSessionId, agent, project, settings, threadId ?? newSessionId, !!request.readOnly)
-      if (request.readOnly) session.configureOptions({ readOnly: true })
       sessions.set(newSessionId, session)
       return session
     }
@@ -881,9 +861,7 @@ function setupBridge(window: BrowserWindow) {
     // Closed while the agent was working on it.
     if (sessions.get(newSessionId) !== session) return { forked: false, reason: 'Session closed.' }
     if (!result.forked) {
-      sessions.delete(newSessionId)
-      disposeSessionMcp(newSessionId)
-      session.close()
+      destroySession(newSessionId)
       add()
     }
     return result
@@ -900,7 +878,6 @@ function setupBridge(window: BrowserWindow) {
       auditReview(launch, request.reviewerAgent, request.project, request.tool as unknown as Tool, signal)
     )
   })
-  handle('handoff:cancel-audit', stopAsking)
   handle('subagent:spawn', async (value: unknown) => {
     const request = subagentSpawnSchema.parse(value)
     projectPath(request.project)
@@ -909,17 +886,13 @@ function setupBridge(window: BrowserWindow) {
     return subagents.spawn(request)
   })
   handle('subagent:message', async (value: unknown) => {
-    const request = subagentMessageSchema.parse(value)
+    const request = steerSchema.parse(value)
     await ensureMcp()
     return subagents.message(request)
   })
   handle('subagent:cancel', async (id: unknown) => {
     await subagents.cancel(subagentIdSchema.parse(id))
   })
-  handle('subagent:close', async (id: unknown) => {
-    await subagents.close(subagentIdSchema.parse(id))
-  })
-  handle('subagent:list', (parentThreadId: unknown) => subagents.list(z.uuid().parse(parentThreadId)))
   handle('subagent:promote', async (value: unknown) => {
     const { id, newThreadId } = subagentPromoteSchema.parse(value)
     await ensureMcp()
@@ -928,7 +901,6 @@ function setupBridge(window: BrowserWindow) {
     sessionThreads.set(promoted.run.id, newThreadId)
     knownThreads.add(newThreadId)
     bindSessionSink(promoted.run.id, promoted.run.agent, promoted.session)
-    promoted.session.configureOptions({ permissionPolicy: 'ask', reviewSource: undefined })
     // Adopt the live session's existing MCP handle so wireSession updates its context in place.
     if (promoted.mcpHandle) sessionMcpHandles.set(promoted.run.id, promoted.mcpHandle)
     wireSession(promoted.run.id, promoted.session, newThreadId, false)
@@ -958,39 +930,30 @@ function setupBridge(window: BrowserWindow) {
       const persistedSubagents = (file.thread as { subagents?: unknown }).subagents
       if (Array.isArray(persistedSubagents)) {
         for (const item of persistedSubagents) {
-          if (item && typeof item === 'object' && 'id' in item && typeof item.id === 'string') {
-            keepCheckpoints.add(item.id)
-            const run = item as Partial<SubagentRun>
-            const savedSub = file.sessions[item.id]
-            if (
-              savedSub
-              && run.origin && run.origin !== 'native'
-              && !run.promotedThreadId
-              && typeof run.title === 'string'
-              && typeof run.task === 'string'
-              && (run.mode === 'read-only' || run.mode === 'edit')
-              && (projects.has(savedSub.project) || worktrees.has(savedSub.project))
-            ) {
-              subagents.registerPersisted({
-                id: item.id,
-                parentThreadId: file.thread.id,
-                parentSessionId: typeof run.parentSessionId === 'string' ? run.parentSessionId : file.thread.id,
-                origin: run.origin,
-                agent: savedSub.agent,
-                title: run.title,
-                task: run.task,
-                mode: run.mode,
-                status: run.status ?? 'cancelled',
-                project: savedSub.project,
-                ...(run.worktree && worktrees.has(run.worktree.path) ? { worktree: worktrees.get(run.worktree.path) } : {}),
-                ...(run.worktreeApplied !== undefined && { worktreeApplied: run.worktreeApplied }),
-                startedAt: typeof run.startedAt === 'number' ? run.startedAt : Date.now(),
-                ...(typeof run.finishedAt === 'number' && { finishedAt: run.finishedAt }),
-                ...(typeof run.result === 'string' && { result: run.result }),
-                ...(Array.isArray(run.touchedFiles) && { touchedFiles: run.touchedFiles.filter((p): p is string => typeof p === 'string') })
-              }, savedSub)
-            }
-          }
+          if (item && typeof item === 'object' && 'id' in item && typeof item.id === 'string') keepCheckpoints.add(item.id)
+          const parsed = persistedSubagentSchema.safeParse(item)
+          if (!parsed.success || parsed.data.promotedThreadId) continue
+          const run = parsed.data
+          const savedSub = file.sessions[run.id]
+          if (!savedSub || (!projects.has(savedSub.project) && !worktrees.has(savedSub.project))) continue
+          subagents.registerPersisted({
+            id: run.id,
+            parentThreadId: file.thread.id,
+            parentSessionId: run.parentSessionId ?? file.thread.id,
+            origin: run.origin,
+            agent: savedSub.agent,
+            title: run.title,
+            task: run.task,
+            mode: run.mode,
+            status: run.status,
+            project: savedSub.project,
+            ...(run.worktree && worktrees.has(run.worktree.path) ? { worktree: worktrees.get(run.worktree.path) } : {}),
+            ...(run.worktreeApplied !== undefined && { worktreeApplied: run.worktreeApplied }),
+            startedAt: run.startedAt ?? Date.now(),
+            ...(run.finishedAt !== undefined && { finishedAt: run.finishedAt }),
+            ...(run.result !== undefined && { result: run.result }),
+            ...(run.touchedFiles && { touchedFiles: run.touchedFiles.filter((p): p is string => typeof p === 'string') })
+          }, savedSub)
         }
       }
     }
@@ -1037,7 +1000,7 @@ function setupBridge(window: BrowserWindow) {
   ipcMain.on('history:flush', flush)
 
   handle('history:past', async (value: unknown): Promise<PastSessions> => {
-    const agent = z.enum(agentIds).parse(value)
+    const agent = agentSchema.parse(value)
     const launch = getLaunch(agent)
     if (!launch) return { state: 'failed' }
     const result = await listPastSessions(launch, app.getPath('userData'))
@@ -1050,7 +1013,7 @@ function setupBridge(window: BrowserWindow) {
     return { state: 'ready', sessions: found }
   })
   handle('history:import', async (value: unknown): Promise<ImportedSession | null> => {
-    const { id, agent, past: pastId } = z.object({ id: z.uuid(), agent: z.enum(agentIds), past: z.string() }).parse(value)
+    const { id, agent, past: pastId } = z.object({ id: z.uuid(), agent: agentSchema, past: z.string() }).parse(value)
     const past = pastSessions.get(agent)?.find(session => session.id === pastId)
     if (!past) throw new Error('This session is no longer in the list. Refresh it and try again.')
     if (sessions.has(id) || terminals.has(id)) throw new Error('Session already exists.')
@@ -1075,10 +1038,7 @@ function setupBridge(window: BrowserWindow) {
       useProject(path)
       return { project: projects.get(path)!, title: past.title, ...loaded }
     } catch (error) {
-      sessions.delete(id)
-      sessionThreads.delete(id)
-      disposeSessionMcp(id)
-      session.close()
+      destroySession(id, true)
       throw error
     }
   })
@@ -1105,13 +1065,9 @@ function setupBridge(window: BrowserWindow) {
     const start = latest ? await repository.latestBase(parentProject) : undefined
     return worktrees.createWorktree(parentProject, z.string().max(100).parse(label), { branch, start, seedDirtyChanges })
   })
-  handle('worktree:diff', async (worktreePath: unknown) => {
-    const path = z.string().max(1_000).parse(worktreePath)
-    if (!worktrees.has(path)) throw new Error('Worktree not found.')
-    return worktrees.diffWorktree(path)
-  })
+  handle('worktree:diff', (worktreePath: unknown) => worktrees.diffWorktree(worktreePathSchema.parse(worktreePath)))
   handle('worktree:apply', async (worktreePath: unknown, resolution: unknown) => {
-    const { path, parentProject } = worktrees.get(z.string().max(1_000).parse(worktreePath))
+    const { path, parentProject } = worktrees.get(worktreePathSchema.parse(worktreePath))
     requireIdle(path)
     requireIdle(parentProject)
     const result = await worktrees.applyWorktree(path, resolutionSchema.optional().parse(resolution))
@@ -1119,12 +1075,12 @@ function setupBridge(window: BrowserWindow) {
     return result
   })
   handle('worktree:work', async (worktreePath: unknown): Promise<UnsavedWork> => {
-    const path = z.string().max(1_000).parse(worktreePath)
+    const path = worktreePathSchema.parse(worktreePath)
     if (!worktrees.has(path) || !existsSync(path) || await worktrees.isApplied(path)) return { files: 0, commits: 0 }
     return repository.unsavedWork(path, worktrees.get(path).branch)
   })
   handle('worktree:discard', async (worktreePath: unknown) => {
-    const path = z.string().max(1_000).parse(worktreePath)
+    const path = worktreePathSchema.parse(worktreePath)
     if (worktrees.has(path)) await removeWorktree(path)
   })
   handle('changes:read', async (value: unknown) => {
@@ -1146,14 +1102,12 @@ function setupBridge(window: BrowserWindow) {
   handle('changes:review', async (value: unknown) => {
     const { id, threadId, project, from, to, reviewer } = changeReviewSchema.parse(value)
     projectPath(project)
-    const launch = getLaunch(reviewer)
-    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    const launch = requireLaunch(reviewer)
     return ask(id, project, async signal => {
       const files = await checkpoints.show(threadId, project, from, to)
       return reviewChanges(launch, reviewer, project, files, signal)
     }).finally(() => void updateLimits(reviewer, 30_000))
   })
-  handle('changes:cancel-review', stopAsking)
 
   handle('git:status', (project: unknown) => repository.readStatus(projectPath(project)))
   handle('git:fetch', (project: unknown) => repository.fetchRemote(projectPath(project)))
@@ -1179,11 +1133,9 @@ function setupBridge(window: BrowserWindow) {
   handle('git:draft', (value: unknown) => {
     const { id, agent, ...request } = draftRequestSchema.parse(value)
     projectPath(request.project)
-    const launch = getLaunch(agent)
-    if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    const launch = requireLaunch(agent)
     return ask(id, request.project, signal => writeDraft(launch, agent, request, signal)).finally(() => void updateLimits(agent, 30_000))
   })
-  handle('git:cancel-draft', stopAsking)
 
   handle('pull:status', (project: unknown) => readPull(projectPath(project)))
   handle('pull:defaults', (project: unknown) => repository.pullDefaults(projectPath(project)))
@@ -1214,7 +1166,7 @@ function setupBridge(window: BrowserWindow) {
     else await repository.switchTo(project, base)
     if (branch && branch !== base && branch !== removed?.branch) await repository.deleteBranch(home, branch)
     // The branch is merged and gone from here. What's left can fail without losing anything.
-    const busy = [...sessions.values()].some(session => session.project === home && session.running)
+    const busy = hasRunningSession(home)
     const notes = [
       await deleteMergedBranch(home, left).catch(() => `${left.target} may still be on GitHub.`),
       busy ? `${base} wasn’t updated, because an agent is working in the project.` : await repository.updateBase(home, base).catch(() => `${base} wasn’t updated.`)
@@ -1256,18 +1208,14 @@ function setupBridge(window: BrowserWindow) {
       if (window.isMinimized()) window.restore()
       window.show()
       window.focus()
-      window.webContents.send('session:open', id)
+      send('session:open', id)
     })
     alert.on('close', () => {
       if (alerts.get(id) === alert) alerts.delete(id)
     })
     alert.show()
   })
-  handle('session:dismiss-notification', (id: unknown) => {
-    const key = z.uuid().parse(id)
-    alerts.get(key)?.close()
-    alerts.delete(key)
-  })
+  handle('session:dismiss-notification', (id: unknown) => dismissAlert(z.uuid().parse(id)))
   handle('app:badge', (value: unknown) => {
     const count = z.int().min(0).max(999).parse(value)
     if (process.platform === 'darwin') app.setBadgeCount(count)
@@ -1275,24 +1223,18 @@ function setupBridge(window: BrowserWindow) {
   handle('session:cancel', (id: unknown) => sessions.get(z.uuid().parse(id))?.cancel())
   handle('session:park', (id: unknown) => {
     const key = z.uuid().parse(id)
-    alerts.get(key)?.close()
-    alerts.delete(key)
+    dismissAlert(key)
     return (sessions.get(key) ?? subagents.getSession(key))?.park() ?? false
   })
   handle('session:close', (id: unknown) => {
     const key = z.uuid().parse(id)
-    sessions.get(key)?.close()
-    sessions.delete(key)
-    disposeSessionMcp(key)
+    destroySession(key, true)
     const sub = subagents.get(key)
     if (sub && sub.origin !== 'native') void subagents.close(key)
     savedSessions.delete(key)
-    sessionThreads.delete(key)
-    ledger.clearSession(key)
     terminals.get(key)?.close()
     terminals.delete(key)
-    alerts.get(key)?.close()
-    alerts.delete(key)
+    dismissAlert(key)
   })
 
   function closeSessions() {

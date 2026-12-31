@@ -6,6 +6,7 @@
     type AgentId, type AgentSetup, type LauncherInfo
   } from '../../shared/bridge'
   import AgentIcon from './AgentIcon.svelte'
+  import { createCopyState } from './ui.svelte'
 
   let { launchers, checkingClis = false, initialAgent, onchecked, onaccount, onterminal }: {
     launchers: AgentSetup['launchers']
@@ -25,22 +26,7 @@
   let pending = $state<Partial<Record<AgentId, AccountAction | 'cancelling'>>>({})
   let status = $state<Partial<Record<AgentId, AccountState>>>({})
   let error = $state('')
-  let copyResult = $state<{ id: AgentId; success: boolean }>()
-
-  async function copyCommand(id: AgentId) {
-    try {
-      await window.nimbus.copyText(agents[id].command)
-      copyResult = { id, success: true }
-    } catch {
-      copyResult = { id, success: false }
-    }
-  }
-
-  $effect(() => {
-    if (!copyResult) return
-    const timer = setTimeout(() => copyResult = undefined, 2500)
-    return () => clearTimeout(timer)
-  })
+  const copy = createCopyState<AgentId>(2500)
 
   $effect(() => {
     if (manualChecking === 'cancelling' && !checkingClis && !inFlightCheck) manualChecking = undefined
@@ -210,13 +196,13 @@
             <Terminal size={15} />
             <code>{agent.command}</code>
             <span role="status">
-              {#if copyResult?.id === id}
-                {#if copyResult.success}<span class="success">Copied</span>{:else}<span class="warning">Copy failed</span>{/if}
+              {#if copy.key === id && (copy.status === 'ok' || copy.status === 'failed')}
+                {#if copy.status === 'ok'}<span class="success">Copied</span>{:else}<span class="warning">Copy failed</span>{/if}
               {/if}
             </span>
             <button class="icon" aria-label="Copy {agent.name} sign-in command" title="Copy sign-in command"
-              onclick={() => copyCommand(id)}>
-              {#if copyResult?.id === id && copyResult.success}<Check size={16} />{:else}<Copy size={16} />{/if}
+              onclick={() => copy.copy(agent.command, id)}>
+              {#if copy.key === id && copy.status === 'ok'}<Check size={16} />{:else}<Copy size={16} />{/if}
             </button>
           </div>
           <div class="controls">
@@ -228,7 +214,7 @@
                 <button class="ui-button primary" disabled={checkBusy} onclick={() => account(id, 'login')}>Sign in with {id === 'codex' ? 'ChatGPT' : id === 'claude' ? 'Claude' : 'Google'}</button>
               {/if}
             {/if}
-            <button class="guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>
+            <button class="ui-link guide" aria-label="{agent.name} setup guide" onclick={() => guide(id)}>
               Setup guide <ArrowUpRight size={14} />
             </button>
           </div>
@@ -280,8 +266,7 @@
   .controls { margin-top: var(--space-3); flex-wrap: wrap; }
   .terminal { margin-top: var(--space-4); padding-top: var(--space-4); gap: var(--space-4); border-top: 1px solid var(--edge); }
   .terminal p { flex: 1; }
-  .guide { margin-left: auto; gap: var(--space-1); min-height: 32px; color: var(--accent); font-size: var(--text-sm); }
-  .guide:hover { text-decoration: underline; }
+  .guide { margin-left: auto; gap: var(--space-1); min-height: 32px; font-size: var(--text-sm); }
   .warning { color: var(--warning); }
   p.warning { margin-bottom: var(--space-2); }
   [role="alert"] { margin-top: var(--space-2); color: var(--danger); }

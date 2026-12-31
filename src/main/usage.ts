@@ -1,13 +1,10 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { z } from 'zod'
 import type { AgentId, LimitPool, LimitWindow, Limits } from '../shared/bridge'
 import { runAccountAction } from './accounts'
 import { connect, initialize } from './acp'
 import type { Launch } from './agents'
-
-const exec = promisify(execFile)
+import { execCli, isAgyHelp } from './validation'
 
 // Only numbers, reset times and short names leave the main process. Drop the
 // rest of the reply, including descriptions, links and anything about the account.
@@ -166,19 +163,11 @@ async function readClaude(launch: Launch, cwd: string, signal: AbortSignal): Pro
 }
 
 async function readAntigravity(launch: Launch, cwd: string, signal: AbortSignal): Promise<Limits> {
-  const run = (...args: string[]) => {
-    const result = exec(launch.file, args, {
-      cwd, env: launch.env, signal, windowsHide: true, maxBuffer: 256 * 1024
-    })
-    result.child.stdin?.end()
-    return result
-  }
+  const run = (...args: string[]) => execCli(launch.file, args, { cwd, env: launch.env, signal, maxBuffer: 256 * 1024 })
   // An older CLI could take "usage" for a prompt. Asking for help is always safe.
   const help = await run('usage', '--help').catch(() => undefined)
   signal.throwIfAborted()
-  if (!help || !/^[ \t]*usage:\s+agy(?:\.exe)?\s+usage(?:\s|$)/im.test(help.stdout + '\n' + help.stderr)) {
-    return { state: 'outdated' }
-  }
+  if (!help || !isAgyHelp('usage', help.stdout, help.stderr)) return { state: 'outdated' }
   // Check first, so a background read never opens a sign-in page.
   const account = await runAccountAction('antigravity', 'check', launch, cwd, signal)
   if (account === 'setup') return { state: 'setup' }

@@ -8,6 +8,7 @@
   import LineNote from './LineNote.svelte'
   import { preferences, setPreference } from './preferences.svelte'
   import { startReview, stopReview } from './review'
+  import { useTicker } from './ui.svelte'
   import { agents, duration, errorText, type Thread } from './workspace'
 
   let { thread, reviewers, turn = $bindable(), ontoggle, onreviewed }: {
@@ -135,13 +136,7 @@
     if (ready && await startReview(thread, agent, ready)) onreviewed(agent)
   }
 
-  let now = $state(Date.now())
-  $effect(() => {
-    if (!review?.running) return
-    now = Date.now()
-    const timer = setInterval(() => now = Date.now(), 1000)
-    return () => clearInterval(timer)
-  })
+  const ticker = useTicker(() => !!review?.running)
 </script>
 
 <svelte:window onfocus={() => { if (!working) void load() }} />
@@ -218,7 +213,7 @@
           {#if review.running}
             <LoaderCircle class="spin" size={16} />
             <p>{agents[review.agent].name} is reviewing these changes…</p>
-            <span class="duration">{duration(Math.max(0, now - review.at))}</span>
+            <span class="duration">{duration(Math.max(0, ticker.now - review.at))}</span>
             <button type="button" class="act stop" onclick={() => stopReview(thread)}>Stop</button>
           {:else}
             <AgentIcon agent={review.agent} size={17} />

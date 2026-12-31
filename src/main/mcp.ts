@@ -21,47 +21,61 @@ export interface McpSessionContext {
   readOnly?: boolean
 }
 
-export interface SpawnSubagentToolArgs {
-  agent?: AgentId
-  task: string
-  title?: string
-  mode: SubagentMode
-  isolateWorktree?: boolean
-  seedDirtyChanges?: boolean
-  wait: boolean
-  timeoutSeconds: number
-}
+const handoffModes = ['capsule', 'fork', 'cold-read', 'full'] as const satisfies readonly HandoffMode[]
+const subagentModes = ['read-only', 'edit'] as const satisfies readonly SubagentMode[]
+const targetAgents = [...agentIds, 'claude-terminal'] as const
 
-export interface GetSubagentToolArgs {
-  id: string
-  wait: boolean
-  timeoutSeconds: number
-}
+const subagentId = (description: string) => z.string().trim().min(1).max(300).describe(description)
+const timeoutSeconds = z.number().min(5).max(900).default(300).describe('Maximum seconds to wait when wait=true.')
+const idArgs = (description: string) => z.object({ id: subagentId(description) })
 
-export interface MessageSubagentToolArgs {
-  id: string
-  message: string
-  wait: boolean
-  timeoutSeconds: number
-}
+const spawnArgsSchema = z.object({
+  agent: z.enum(agentIds).optional().describe('Provider to run the subagent on. Defaults to the current session agent.'),
+  task: z.string().trim().min(1).max(50_000).describe('Self-contained instructions and context for the subagent.'),
+  title: z.string().trim().min(1).max(120).optional().describe('Short human-readable label for the subagent card in Nimbus.'),
+  mode: z.enum(subagentModes).default('read-only')
+    .describe('Use "read-only" for research/reviews (auto-refuses edits) or "edit" for code changes (isolates in a Git worktree by default).'),
+  isolateWorktree: z.boolean().optional()
+    .describe('Run the subagent in its own Git worktree. Defaults to true for agent-spawned "edit" subagents in Git repositories with a commit, and false for "read-only".'),
+  seedDirtyChanges: z.boolean().optional()
+    .describe('Copy uncommitted parent changes into the new worktree when isolateWorktree is true. Defaults to true.'),
+  wait: z.boolean().default(true)
+    .describe('Wait for the subagent turn to finish before returning. Set false to spawn asynchronously for parallel work.'),
+  timeoutSeconds
+})
 
-export interface CancelSubagentToolArgs {
-  id: string
-}
+const getArgsSchema = z.object({
+  id: subagentId('Subagent ID returned by nimbus_spawn_subagent or nimbus_list_subagents.'),
+  wait: z.boolean().default(false).describe('If true, wait for an active subagent turn to finish before returning.'),
+  timeoutSeconds
+})
 
-export interface ApplySubagentToolArgs {
-  id: string
-}
+const messageArgsSchema = z.object({
+  id: subagentId('Subagent ID to message.'),
+  message: z.string().trim().min(1).max(50_000).describe('Follow-up instruction or feedback for the subagent.'),
+  wait: z.boolean().default(true).describe('Wait for the subagent turn to complete before returning.'),
+  timeoutSeconds
+})
 
-export interface SuggestHandoffToolArgs {
-  goal: string
-  reason: string
-  targetAgent?: AgentId | 'claude-terminal'
-  mode?: HandoffMode
-  isolateWorktree?: boolean
-  seedDirtyChanges?: boolean
-  brief?: string
-}
+const cancelArgsSchema = idArgs('Subagent ID to cancel.')
+const applyArgsSchema = idArgs('Subagent ID whose worktree changes should be applied.')
+
+const suggestHandoffArgsSchema = z.object({
+  goal: z.string().trim().min(1).max(4_000).describe('Clear next goal for the handed-off session.'),
+  reason: z.string().trim().min(1).max(2_000).describe('Brief rationale explaining why a handoff helps right now.'),
+  targetAgent: z.enum(targetAgents).optional().describe('Recommended target agent.'),
+  mode: z.enum(handoffModes).optional().describe('Recommended handoff mode (capsule, fork, cold-read, or full).'),
+  isolateWorktree: z.boolean().optional().describe('Suggest isolating the handed-off session in a new Git worktree.'),
+  seedDirtyChanges: z.boolean().optional().describe('Suggest copying uncommitted changes into the isolated worktree.'),
+  brief: z.string().trim().max(20_000).optional().describe('Optional drafted handoff brief in Markdown.')
+})
+
+export type SpawnSubagentToolArgs = z.infer<typeof spawnArgsSchema>
+export type GetSubagentToolArgs = z.infer<typeof getArgsSchema>
+export type MessageSubagentToolArgs = z.infer<typeof messageArgsSchema>
+export type CancelSubagentToolArgs = z.infer<typeof cancelArgsSchema>
+export type ApplySubagentToolArgs = z.infer<typeof applyArgsSchema>
+export type SuggestHandoffToolArgs = z.infer<typeof suggestHandoffArgsSchema>
 
 export interface NimbusMcpToolHandlers {
   spawnSubagent(ctx: McpSessionContext, args: SpawnSubagentToolArgs): Promise<unknown>
@@ -73,187 +87,68 @@ export interface NimbusMcpToolHandlers {
   suggestHandoff(ctx: McpSessionContext, args: SuggestHandoffToolArgs): Promise<unknown>
 }
 
-const handoffModes = ['capsule', 'fork', 'cold-read', 'full'] as const
-const subagentModes = ['read-only', 'edit'] as const
+const toInputSchema = (schema: z.ZodType) => {
+  const { $schema: _, ...json } = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>
+  return { ...json, additionalProperties: false }
+}
 
-const spawnArgsSchema = z.object({
-  agent: z.enum(agentIds).optional(),
-  task: z.string().trim().min(1).max(50_000),
-  title: z.string().trim().min(1).max(120).optional(),
-  mode: z.enum(subagentModes).default('read-only'),
-  isolateWorktree: z.boolean().optional(),
-  seedDirtyChanges: z.boolean().optional(),
-  wait: z.boolean().default(true),
-  timeoutSeconds: z.number().min(5).max(900).default(300)
+const defineTool = <S extends z.ZodType>(
+  name: string,
+  description: string,
+  schema: S,
+  call: (handlers: NimbusMcpToolHandlers, ctx: McpSessionContext, args: z.infer<S>) => Promise<unknown>
+) => ({
+  spec: { name, description, inputSchema: toInputSchema(schema) },
+  invoke: (handlers: NimbusMcpToolHandlers, ctx: McpSessionContext, raw: unknown) => call(handlers, ctx, schema.parse(raw))
 })
 
-const getArgsSchema = z.object({
-  id: z.string().trim().min(1).max(300),
-  wait: z.boolean().default(false),
-  timeoutSeconds: z.number().min(5).max(900).default(300)
-})
+const TOOL_TABLE = [
+  defineTool(
+    'nimbus_spawn_subagent',
+    'Spawn a Nimbus-managed subagent (Codex, Claude, or Antigravity) to perform a focused task in this project or an isolated Git worktree. Use wait=false to fan out multiple subagents in parallel and check them later with nimbus_get_subagent or nimbus_list_subagents.',
+    spawnArgsSchema,
+    (h, ctx, args) => h.spawnSubagent(ctx, args)
+  ),
+  defineTool(
+    'nimbus_list_subagents',
+    'List all managed and native subagents associated with the current Nimbus thread, including their status, branch, touched files, and result preview.',
+    z.object({}),
+    (h, ctx) => h.listSubagents(ctx)
+  ),
+  defineTool(
+    'nimbus_get_subagent',
+    'Read full status, result, touched files, and worktree diff summary for a subagent in the current thread. Pass wait=true to block until a running subagent finishes.',
+    getArgsSchema,
+    (h, ctx, args) => h.getSubagent(ctx, args)
+  ),
+  defineTool(
+    'nimbus_message_subagent',
+    'Send a follow-up instruction to an existing managed subagent in this thread (steers mid-turn if supported, otherwise starts a new turn).',
+    messageArgsSchema,
+    (h, ctx, args) => h.messageSubagent(ctx, args)
+  ),
+  defineTool(
+    'nimbus_cancel_subagent',
+    'Cancel an active managed or native subagent in the current thread.',
+    cancelArgsSchema,
+    (h, ctx, args) => h.cancelSubagent(ctx, args)
+  ),
+  defineTool(
+    'nimbus_apply_subagent',
+    'Apply an idle subagent’s isolated Git worktree edits back into the parent project using Nimbus’s atomic 3-way merge. Reports conflicts without modifying files if any overlap.',
+    applyArgsSchema,
+    (h, ctx, args) => h.applySubagent(ctx, args)
+  ),
+  defineTool(
+    'nimbus_suggest_handoff',
+    'Propose handing off the current thread to another agent or fresh session. Surfaces a consent card in Nimbus for the user to review, edit, or dismiss — never executes without user approval.',
+    suggestHandoffArgsSchema,
+    (h, ctx, args) => h.suggestHandoff(ctx, args)
+  )
+]
 
-const messageArgsSchema = z.object({
-  id: z.string().trim().min(1).max(300),
-  message: z.string().trim().min(1).max(50_000),
-  wait: z.boolean().default(true),
-  timeoutSeconds: z.number().min(5).max(900).default(300)
-})
-
-const idArgsSchema = z.object({
-  id: z.string().trim().min(1).max(300)
-})
-
-const suggestHandoffArgsSchema = z.object({
-  goal: z.string().trim().min(1).max(4_000),
-  reason: z.string().trim().min(1).max(2_000),
-  targetAgent: z.union([z.enum(agentIds), z.literal('claude-terminal')]).optional(),
-  mode: z.enum(handoffModes).optional(),
-  isolateWorktree: z.boolean().optional(),
-  seedDirtyChanges: z.boolean().optional(),
-  brief: z.string().trim().max(20_000).optional()
-})
-
-export const NIMBUS_MCP_TOOLS = [
-  {
-    name: 'nimbus_spawn_subagent',
-    description: 'Spawn a Nimbus-managed subagent (Codex, Claude, or Antigravity) to perform a focused task in this project or an isolated Git worktree. Use wait=false to fan out multiple subagents in parallel and check them later with nimbus_get_subagent or nimbus_list_subagents.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        agent: {
-          type: 'string',
-          enum: [...agentIds],
-          description: 'Provider to run the subagent on. Defaults to the current session agent.'
-        },
-        task: {
-          type: 'string',
-          description: 'Self-contained instructions and context for the subagent.'
-        },
-        title: {
-          type: 'string',
-          description: 'Short human-readable label for the subagent card in Nimbus.'
-        },
-        mode: {
-          type: 'string',
-          enum: [...subagentModes],
-          default: 'read-only',
-          description: 'Use "read-only" for research/reviews (auto-refuses edits) or "edit" for code changes (isolates in a Git worktree by default).'
-        },
-        isolateWorktree: {
-          type: 'boolean',
-          description: 'Run the subagent in its own Git worktree. Defaults to true for agent-spawned "edit" subagents in Git repositories with a commit, and false for "read-only".'
-        },
-        seedDirtyChanges: {
-          type: 'boolean',
-          description: 'Copy uncommitted parent changes into the new worktree when isolateWorktree is true. Defaults to true.'
-        },
-        wait: {
-          type: 'boolean',
-          default: true,
-          description: 'Wait for the subagent turn to finish before returning. Set false to spawn asynchronously for parallel work.'
-        },
-        timeoutSeconds: {
-          type: 'number',
-          minimum: 5,
-          maximum: 900,
-          default: 300,
-          description: 'Maximum seconds to wait when wait=true.'
-        }
-      },
-      required: ['task'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_list_subagents',
-    description: 'List all managed and native subagents associated with the current Nimbus thread, including their status, branch, touched files, and result preview.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_get_subagent',
-    description: 'Read full status, result, touched files, and worktree diff summary for a subagent in the current thread. Pass wait=true to block until a running subagent finishes.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'Subagent ID returned by nimbus_spawn_subagent or nimbus_list_subagents.' },
-        wait: { type: 'boolean', default: false, description: 'If true, wait for an active subagent turn to finish before returning.' },
-        timeoutSeconds: { type: 'number', minimum: 5, maximum: 900, default: 300, description: 'Maximum seconds to wait when wait=true.' }
-      },
-      required: ['id'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_message_subagent',
-    description: 'Send a follow-up instruction to an existing managed subagent in this thread (steers mid-turn if supported, otherwise starts a new turn).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'Subagent ID to message.' },
-        message: { type: 'string', description: 'Follow-up instruction or feedback for the subagent.' },
-        wait: { type: 'boolean', default: true, description: 'Wait for the subagent turn to complete before returning.' },
-        timeoutSeconds: { type: 'number', minimum: 5, maximum: 900, default: 300, description: 'Maximum seconds to wait when wait=true.' }
-      },
-      required: ['id', 'message'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_cancel_subagent',
-    description: 'Cancel an active managed or native subagent in the current thread.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'Subagent ID to cancel.' }
-      },
-      required: ['id'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_apply_subagent',
-    description: 'Apply an idle subagent’s isolated Git worktree edits back into the parent project using Nimbus’s atomic 3-way merge. Reports conflicts without modifying files if any overlap.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: 'Subagent ID whose worktree changes should be applied.' }
-      },
-      required: ['id'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'nimbus_suggest_handoff',
-    description: 'Propose handing off the current thread to another agent or fresh session. Surfaces a consent card in Nimbus for the user to review, edit, or dismiss — never executes without user approval.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        goal: { type: 'string', description: 'Clear next goal for the handed-off session.' },
-        reason: { type: 'string', description: 'Brief rationale explaining why a handoff helps right now.' },
-        targetAgent: {
-          type: 'string',
-          enum: [...agentIds, 'claude-terminal'],
-          description: 'Recommended target agent.'
-        },
-        mode: {
-          type: 'string',
-          enum: [...handoffModes],
-          description: 'Recommended handoff mode (capsule, fork, cold-read, or full).'
-        },
-        isolateWorktree: { type: 'boolean', description: 'Suggest isolating the handed-off session in a new Git worktree.' },
-        seedDirtyChanges: { type: 'boolean', description: 'Suggest copying uncommitted changes into the isolated worktree.' },
-        brief: { type: 'string', description: 'Optional drafted handoff brief in Markdown.' }
-      },
-      required: ['goal', 'reason'],
-      additionalProperties: false
-    }
-  }
-] as const
+export const NIMBUS_MCP_TOOLS = TOOL_TABLE.map(entry => entry.spec)
+const TOOL_DISPATCH = new Map(TOOL_TABLE.map(entry => [entry.spec.name, entry.invoke]))
 
 const SERVER_INSTRUCTIONS = [
   'Nimbus exposes orchestration tools for spawning cross-provider subagents and proposing session handoffs.',
@@ -442,23 +337,13 @@ export class NimbusMcpServer {
     return {
       token,
       update: patch => {
-        this.updateSession(token, patch)
+        const entry = this.sessions.get(token)
+        if (entry) entry.ctx = { ...entry.ctx, ...patch }
       },
       dispose: () => {
         this.sessions.delete(token)
       }
     }
-  }
-
-  updateSession(token: string, patch: Partial<McpSessionContext>): boolean {
-    const entry = this.sessions.get(token)
-    if (!entry) return false
-    entry.ctx = { ...entry.ctx, ...patch }
-    return true
-  }
-
-  revokeSession(token: string) {
-    this.sessions.delete(token)
   }
 
   serverConfigFor(token: string, mcpCapabilities?: Partial<SessionMcpCapabilities>): McpServer | undefined {
@@ -525,11 +410,6 @@ export class NimbusMcpServer {
       return
     }
 
-    if (req.method === 'GET') {
-      res.writeHead(405, { Allow: 'POST, DELETE' })
-      res.end()
-      return
-    }
     if (req.method === 'DELETE') {
       res.writeHead(204)
       res.end()
@@ -622,53 +502,26 @@ export class NimbusMcpServer {
   }
 
   private async dispatchToolCall(ctx: McpSessionContext, params: unknown) {
-    if (!this.handlers) {
-      return { content: [{ type: 'text', text: 'Nimbus orchestration handlers are unavailable.' }], isError: true }
-    }
-    if (!params || typeof params !== 'object') {
-      return { content: [{ type: 'text', text: 'Missing tool call parameters.' }], isError: true }
-    }
+    const toolError = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true })
+    if (!this.handlers) return toolError('Nimbus orchestration handlers are unavailable.')
+    if (!params || typeof params !== 'object') return toolError('Missing tool call parameters.')
     const { name, arguments: rawArgs } = params as { name?: unknown; arguments?: unknown }
-    if (typeof name !== 'string') {
-      return { content: [{ type: 'text', text: 'Tool name must be a string.' }], isError: true }
-    }
+    if (typeof name !== 'string') return toolError('Tool name must be a string.')
+    const invoke = TOOL_DISPATCH.get(name)
+    if (!invoke) return toolError(`Unknown tool: ${name}`)
     const argsObj = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
 
     try {
-      let data: unknown
-      switch (name) {
-        case 'nimbus_spawn_subagent':
-          data = await this.handlers.spawnSubagent(ctx, spawnArgsSchema.parse(argsObj))
-          break
-        case 'nimbus_list_subagents':
-          data = await this.handlers.listSubagents(ctx)
-          break
-        case 'nimbus_get_subagent':
-          data = await this.handlers.getSubagent(ctx, getArgsSchema.parse(argsObj))
-          break
-        case 'nimbus_message_subagent':
-          data = await this.handlers.messageSubagent(ctx, messageArgsSchema.parse(argsObj))
-          break
-        case 'nimbus_cancel_subagent':
-          data = await this.handlers.cancelSubagent(ctx, idArgsSchema.parse(argsObj))
-          break
-        case 'nimbus_apply_subagent':
-          data = await this.handlers.applySubagent(ctx, idArgsSchema.parse(argsObj))
-          break
-        case 'nimbus_suggest_handoff':
-          data = await this.handlers.suggestHandoff(ctx, suggestHandoffArgsSchema.parse(argsObj))
-          break
-        default:
-          return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true }
-      }
+      const data = await invoke(this.handlers, ctx, argsObj)
       return {
         content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }]
       }
     } catch (error) {
-      const text = error instanceof z.ZodError
-        ? 'Invalid arguments: ' + formatZodError(error)
-        : error instanceof Error ? error.message : 'Tool call failed.'
-      return { content: [{ type: 'text', text }], isError: true }
+      return toolError(
+        error instanceof z.ZodError
+          ? 'Invalid arguments: ' + formatZodError(error)
+          : error instanceof Error ? error.message : 'Tool call failed.'
+      )
     }
   }
 }

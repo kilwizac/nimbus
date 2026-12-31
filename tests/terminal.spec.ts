@@ -1,64 +1,46 @@
-import { _electron, expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { Nimbus } from '../src/shared/bridge'
+import {
+  installedLauncher as installed, missingLauncher as missing,
+  mockWorkspace, stubOpenDialog, test, trackPageErrors, withApp
+} from './electron'
+import { terminalEnv } from './fixtures'
 
-test('a delayed terminal launch keeps its screen sized and offers recovery on failure', async ({}, info) => {
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')] })
-  try {
-    const page = await app.firstWindow()
-    await app.evaluate(({ BrowserWindow, ipcMain }) => {
-      BrowserWindow.getAllWindows()[0].setContentSize(780, 600)
-      const missing = { source: null, reason: 'missing-cli' }
-      ipcMain.removeHandler('workspace')
-      ipcMain.handle('workspace', () => ({
-        projects: [{ name: 'atlas', path: 'atlas' }], platform: process.platform, claudeTerminal: true, version: '0.1.0', scale: 100,
-        launchers: { codex: missing, claude: { source: 'installed' }, antigravity: missing }
-      }))
-      ipcMain.removeHandler('session:preload')
-      ipcMain.handle('session:preload', () => ({}))
-      ipcMain.removeHandler('terminal:open')
-      ipcMain.handle('terminal:open', () => new Promise((_, reject) => {
-        Object.assign(globalThis, { failLaunch: () => reject(new Error('Claude Code could not start.')) })
-      }))
-    })
-    await page.reload()
-    await page.getByRole('button', { name: 'Open terminal', exact: true }).click()
-    const terminal = page.getByRole('region', { name: 'Claude Code terminal' })
-    await expect(terminal.getByRole('status')).toContainText('Opening Claude Code…')
-    await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused()
-    await expect(terminal.locator('.xterm-screen')).toBeVisible()
-    await app.evaluate(() => (globalThis as unknown as { failLaunch: () => void }).failLaunch())
-    await expect(terminal.getByRole('status')).toContainText('Claude Code could not start.')
-    await terminal.getByRole('button', { name: 'New session' }).press('Enter')
-    await expect(terminal).toBeHidden()
-    await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible()
-  } finally {
-    await app.close()
-  }
+test('a delayed terminal launch keeps its screen sized and offers recovery on failure', async ({ app, page }) => {
+  await mockWorkspace(app, page, {
+    size: [780, 600],
+    claudeTerminal: true,
+    launchers: { codex: missing, claude: installed, antigravity: missing },
+    ipc: { 'session:preload': {} }
+  })
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('terminal:open')
+    ipcMain.handle('terminal:open', () => new Promise((_, reject) => {
+      Object.assign(globalThis, { failLaunch: () => reject(new Error('Claude Code could not start.')) })
+    }))
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Open terminal', exact: true }).click()
+  const terminal = page.getByRole('region', { name: 'Claude Code terminal' })
+  await expect(terminal.getByRole('status')).toContainText('Opening Claude Code…')
+  await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused()
+  await expect(terminal.locator('.xterm-screen')).toBeVisible()
+  await app.evaluate(() => (globalThis as unknown as { failLaunch: () => void }).failLaunch())
+  await expect(terminal.getByRole('status')).toContainText('Claude Code could not start.')
+  await terminal.getByRole('button', { name: 'New session' }).press('Enter')
+  await expect(terminal).toBeHidden()
+  await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible()
 })
 
 test('Claude Code terminal only runs in opened projects, without a trust prompt, and keeps a private, interactive session', async ({}, info) => {
   const project = info.outputPath('terminal project')
   mkdirSync(project, { recursive: true })
   // Exercise a real PTY with the Node REPL, without a Claude account or the user's REPL history.
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(CLAUDE_|ANTHROPIC_|NODE_REPL_|NODE_NO_READLINE|FORCE_COLOR)/i.test(key)) env[key] = value
-  }
-  env.CLAUDE_CODE_EXECUTABLE = process.execPath
-  env.NODE_REPL_HISTORY = ''
-  // A configured but broken Codex stays in the composer, next to the agent under test.
-  env.CODEX_PATH = './codex'
-  const app = await _electron.launch({ args: ['.', '--user-data-dir=' + info.outputPath('profile')], env })
-  try {
-    const page = await app.firstWindow()
-    const errors: string[] = []
-    page.on('pageerror', error => errors.push(error.message))
-    await app.evaluate(({ dialog }, cwd) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [cwd] })
-      dialog.showMessageBox = async () => { throw new Error('Unexpected native dialog') }
-    }, project)
+  await withApp(info, { env: terminalEnv() }, async (app, page) => {
+    const errors = trackPageErrors(page)
+    await stubOpenDialog(app, project, true)
 
     const open = () => page.evaluate(request => {
       const { nimbus } = globalThis as typeof globalThis & { nimbus: Nimbus }
@@ -117,7 +99,5 @@ test('Claude Code terminal only runs in opened projects, without a trust prompt,
     await page.getByRole('button', { name: 'Threads', exact: true }).click()
     await expect(page.getByRole('dialog')).not.toContainText('Claude Code terminal')
     expect(errors).toEqual([])
-  } finally {
-    await app.close()
-  }
+  })
 })

@@ -1,16 +1,11 @@
-import { _electron, expect, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import type { Prompt } from '../src/shared/bridge'
+import { setSize, trackPageErrors, withApp } from './electron'
 
 test('compact sidebar previews, cycles and jumps without disturbing the open thread', async ({}, info) => {
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + info.outputPath('profile')],
-    // Stands in for an installed CLI. No prompt reaches it.
-    env: { ...process.env, CODEX_PATH: process.execPath }
-  })
-  try {
-    const page = await app.firstWindow()
-    const errors: string[] = []
-    page.on('pageerror', error => errors.push(error.message))
+  // Stands in for an installed CLI. No prompt reaches it.
+  await withApp(info, { env: { ...process.env, CODEX_PATH: process.execPath } }, async (app, page) => {
+    const errors = trackPageErrors(page)
     const rail = page.getByRole('navigation', { name: 'Workspace' })
     const message = page.getByRole('textbox', { name: 'Message' })
     const status = rail.getByRole('status')
@@ -114,7 +109,7 @@ test('compact sidebar previews, cycles and jumps without disturbing the open thr
     await expect(page.locator('dialog')).toHaveCount(0)
     await expect(message).toHaveValue('second draft')
 
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(780, 600))
+    await setSize(app, 780, 600)
     for (let i = 4; i <= 11; i++) await start('Thread ' + i)
     await keys.down('Control')
     await keys.press('Tab')
@@ -140,7 +135,5 @@ test('compact sidebar previews, cycles and jumps without disturbing the open thr
     await expect(rail).toBeHidden()
     await expect(page.getByRole('log')).toContainText('Reply to Thread 10')
     expect(errors).toEqual([])
-  } finally {
-    await app.close()
-  }
+  })
 })

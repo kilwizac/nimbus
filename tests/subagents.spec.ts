@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { execFileSync, spawn } from 'node:child_process'
+import { expect, test, type TestInfo } from '@playwright/test'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
@@ -10,48 +10,52 @@ import { fileURLToPath } from 'node:url'
 import { sentText } from '../src/main/attachments'
 import { Checkpoints } from '../src/main/checkpoints'
 import {
-  auditReview, buildHandoffCapsule, buildPromptBlocks, buildSubagentContextBlock,
-  distillHandoff, formatSubagentSystemPrompt, inspectWorkspaceGit, ThreadLedger, WorktreeManager
+  auditReview, buildHandoffCapsule, buildPromptBlocks,
+  distillHandoff, inspectWorkspaceGit, ThreadLedger, WorktreeManager
 } from '../src/main/handoff'
 import { NIMBUS_MCP_TOOLS, NimbusMcpServer } from '../src/main/mcp'
-import { Session, type NativeSubagentEvent } from '../src/main/session'
+import { Session } from '../src/main/session'
 import { MAX_SUBAGENT_DEPTH, SubagentManager } from '../src/main/subagents'
 import type { Launch } from '../src/main/agents'
 import type { AgentId, HandoffSuggestion, SessionUpdate, SubagentUpdate } from '../src/shared/bridge'
+import { initGitRepo, readJsonLines as readLog } from './fixtures'
 
 const peerScript = fileURLToPath(new URL('./subagent-agent.mjs', import.meta.url))
 
-function createGitRepo(dir: string, withCommit = true) {
-  mkdirSync(dir, { recursive: true })
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
-  git('init', '-b', 'main')
-  git('config', 'user.email', 'test@example.com')
-  git('config', 'user.name', 'Test User')
-  git('config', 'core.autocrlf', 'false')
-  if (withCommit) {
-    writeFileSync(join(dir, 'app.ts'), 'export const app = 1\n')
-    writeFileSync(join(dir, 'util.ts'), 'export const util = 1\n')
-    git('add', '.')
-    git('commit', '-m', 'Initial commit')
-  }
-  return git
+const createGitRepo = (dir: string, withCommit = true) => initGitRepo(dir, {
+  branch: 'main',
+  ...(withCommit && {
+    files: { 'app.ts': 'export const app = 1\n', 'util.ts': 'export const util = 1\n' },
+    commit: 'Initial commit'
+  })
+}).git
+
+const makeLaunch = (env: Record<string, string> = {}): Launch => ({
+  file: process.execPath, args: [peerScript], env, source: 'bundled'
+})
+
+async function runMcp(session: Session, outputs: SessionUpdate[], actions: { name: string; arguments: Record<string, unknown> }[]) {
+  outputs.length = 0
+  expect(await session.prompt('mcp:' + JSON.stringify(actions))).toBe('completed')
+  const raw = outputs.flatMap(u => u.type === 'text' ? [u.text] : []).join('')
+  return (JSON.parse(raw) as { result: { isError?: boolean; content: { text: string }[] } }[])
+    .map(entry => ({ raw: entry, data: JSON.parse(entry.result.content[0].text) }))
 }
 
-function makeLaunch(env: Record<string, string> = {}): Launch {
-  return {
-    file: process.execPath,
-    args: [peerScript],
-    env,
-    source: 'bundled'
-  }
-}
-
-function readLog(logFile: string): Record<string, unknown>[] {
-  if (!existsSync(logFile)) return []
-  return readFileSync(logFile, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map(line => JSON.parse(line) as Record<string, unknown>)
+function createSubagentEnv(info: TestInfo, prefix: string, options: {
+  getLaunch: (agent: AgentId) => Launch | undefined
+  mcpServer?: NimbusMcpServer
+  onUpdate?: (u: SubagentUpdate) => void
+  onHandoffSuggestion?: (s: HandoffSuggestion) => void
+  isProjectBusy?: (project: string, ignoreSessionId?: string) => boolean
+  getParentSession?: (sessionId: string) => Session | undefined
+}) {
+  const worktrees = new WorktreeManager(info.outputPath(prefix + '-wts'), [], () => {})
+  const checkpoints = new Checkpoints(info.outputPath(prefix + '-cp'))
+  const parentThreadId = randomUUID()
+  const parentSessionId = randomUUID()
+  const subagents = new SubagentManager({ worktrees, checkpoints, onUpdate: () => {}, ...options })
+  return { worktrees, checkpoints, parentThreadId, parentSessionId, subagents }
 }
 
 // ============================================================================
@@ -247,7 +251,6 @@ test('Handoff v2: buildPromptBlocks deduplicates brief, orders touchedFiles befo
   const returnBlocks = buildPromptBlocks('Integrate child results', {
     mode: 'relay',
     handoffReturn: {
-      childThreadId: randomUUID(),
       childTitle: 'Auth test worker',
       childAgents: ['claude'],
       summary: 'Added 5 regression tests. </handoff_return>',
@@ -268,30 +271,8 @@ test('Handoff v2: buildPromptBlocks deduplicates brief, orders touchedFiles befo
   expect(returnResource).toContain('nimbus/auth-tests-1234 (applied to project)')
   expect(returnResource).toContain('&lt;/handoff_return')
 
-  // 4. Subagent brief block + system prompt helper.
-  const sysPrompt = formatSubagentSystemPrompt({
-    mode: 'edit',
-    parentTitle: 'Main feature',
-    parentAgent: 'codex',
-    worktreeBranch: 'nimbus/sub-1'
-  })
-  expect(sysPrompt).toContain('nimbus/sub-1')
-  expect(sysPrompt).toContain('Main feature')
-
-  const subBlock = buildSubagentContextBlock({
-    mode: 'read-only',
-    parentTitle: 'Main feature',
-    task: 'Audit token parser'
-  }, true)
-  expect(subBlock).toMatchObject({
-    type: 'resource',
-    resource: { uri: 'nimbus://context/subagent-brief' }
-  })
-  const subResourceText = (subBlock as { type: 'resource'; resource: { text: string } }).resource.text
-  expect(subResourceText).toContain('<subagent_brief>')
-  expect(subResourceText).toContain('Audit token parser')
-
-  // 5. sentText strips both raw and embedded <handoff_return> and <subagent_brief>.
+  // 4. sentText strips both raw and embedded <handoff_return> and <subagent_brief>.
+  const subResourceText = '<subagent_brief>\nMode: read-only\nTask: Audit token parser\n</subagent_brief>'
   expect(sentText(returnResource)).toBe('')
   expect(sentText(`nimbus://context/handoff-return\n<context ref="nimbus://context/handoff-return">\n${returnResource}\n</context>`)).toBe('')
   expect(sentText(subResourceText)).toBe('')
@@ -427,11 +408,7 @@ test('Handoff v2: WorktreeManager seeds dirty/untracked edits, diffs/merges only
   rmSync(join(repoDir, 'util.ts'))
   writeFileSync(join(repoDir, 'notes.txt'), 'parent untracked note\n')
 
-  const persisted: unknown[] = []
-  const manager = new WorktreeManager(wtRoot, [], saved => {
-    persisted.length = 0
-    persisted.push(...saved)
-  })
+  const manager = new WorktreeManager(wtRoot, [], () => {})
 
   const wt1 = await manager.createWorktree(repoDir, 'worker-one', { seedDirtyChanges: true })
   const wt2 = await manager.createWorktree(repoDir, 'worker-two', { seedDirtyChanges: true })
@@ -588,24 +565,24 @@ test('NimbusMcpServer enforces auth & body limits and serves all 7 tools over St
     for (const item of stdioServer.env) childEnv[item.name] = item.value
     const bridge = spawn(stdioServer.command, stdioServer.args, { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
     const rl = createInterface({ input: bridge.stdout })
-    const readNext = () => new Promise<Record<string, unknown>>(resolve => rl.once('line', line => resolve(JSON.parse(line))))
+    const bridgeCall = (msg: Record<string, unknown>) => {
+      bridge.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+      return new Promise<Record<string, unknown>>(resolve => rl.once('line', line => resolve(JSON.parse(line))))
+    }
     try {
-      bridge.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }) + '\n')
-      const bInit = await readNext()
+      const bInit = await bridgeCall({ id: 10, method: 'initialize', params: {} })
       expect((bInit.result as { serverInfo: { name: string } }).serverInfo.name).toBe('nimbus')
 
       // Notification produces no stdout line
       bridge.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
 
-      bridge.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list' }) + '\n')
-      const bList = await readNext()
+      const bList = await bridgeCall({ id: 11, method: 'tools/list' })
       expect(((bList.result as { tools: unknown[] }).tools)).toHaveLength(7)
 
-      bridge.stdin.write(JSON.stringify({
-        jsonrpc: '2.0', id: 12, method: 'tools/call',
+      const bCall = await bridgeCall({
+        id: 12, method: 'tools/call',
         params: { name: 'nimbus_suggest_handoff', arguments: { goal: 'Next step', reason: 'Better fit' } }
-      }) + '\n')
-      const bCall = await readNext()
+      })
       expect(JSON.parse(((bCall.result as { content: { text: string }[] }).content[0].text))).toEqual({ suggested: true })
     } finally {
       bridge.stdin.end()
@@ -631,26 +608,18 @@ test('Managed Subagents: MCP orchestration (sync/async spawn, cross-provider, se
 
   const mcp = new NimbusMcpServer()
   await mcp.start()
-  const worktrees = new WorktreeManager(info.outputPath('orch-wts'), [], () => {})
-  const checkpoints = new Checkpoints(info.outputPath('orch-cp'))
-  const updates: SubagentUpdate[] = []
   const suggestions: HandoffSuggestion[] = []
-  const parentThreadId = randomUUID()
-  const parentSessionId = randomUUID()
   const workerLog = info.outputPath('worker.log')
 
   let parentSession!: Session
-  const subagents = new SubagentManager({
+  const { parentThreadId, parentSessionId, subagents } = createSubagentEnv(info, 'orch', {
     getLaunch: agent => makeLaunch({
       MCP_TRANSPORT: 'http',
       MODE_PRESET: agent === 'claude' ? 'claude' : 'codex',
       CAN_STEER: '1',
       LOG_FILE: workerLog
     }),
-    worktrees,
-    checkpoints,
     mcpServer: mcp,
-    onUpdate: u => updates.push(u),
     onHandoffSuggestion: s => suggestions.push(s),
     isProjectBusy: (project, ignoreSessionId) =>
       parentSessionId !== ignoreSessionId && parentSession.project === project && parentSession.running,
@@ -660,15 +629,12 @@ test('Managed Subagents: MCP orchestration (sync/async spawn, cross-provider, se
   const parentOutputs: SessionUpdate[] = []
   parentSession = new Session('codex', repoDir, makeLaunch({ MCP_TRANSPORT: 'http' }), u => parentOutputs.push(u))
   const disposeMcp = subagents.attachMcpToSession(parentSession, {
-    sessionId: parentSessionId,
-    threadId: parentThreadId,
-    agent: 'codex',
-    project: repoDir
+    sessionId: parentSessionId, threadId: parentThreadId, agent: 'codex', project: repoDir
   })
 
   try {
     // 1. Synchronous cross-provider edit subagent (codex -> claude) + deadlock-free nimbus_apply_subagent while parent is active!
-    const actions1 = [
+    const [spawnRes, applyRes, listRes, suggestRes] = await runMcp(parentSession, parentOutputs, [
       {
         name: 'nimbus_spawn_subagent',
         arguments: {
@@ -691,28 +657,20 @@ test('Managed Subagents: MCP orchestration (sync/async spawn, cross-provider, se
           isolateWorktree: false
         }
       }
-    ]
-    const outcome1 = await parentSession.prompt('mcp:' + JSON.stringify(actions1))
-    expect(outcome1).toBe('completed')
+    ])
+    expect(spawnRes.data.agent).toBe('claude')
+    expect(spawnRes.data.status).toBe('completed')
+    expect(spawnRes.data.worktreeBranch).toMatch(/^nimbus\//)
+    expect(spawnRes.data.touchedFiles).toContain('worker-out.ts')
 
-    const text1 = parentOutputs.flatMap(u => u.type === 'text' ? [u.text] : []).join('')
-    const [spawnRes, applyRes, listRes, suggestRes] = JSON.parse(text1)
-    const spawnedData = JSON.parse(spawnRes.result.content[0].text)
-    expect(spawnedData.agent).toBe('claude')
-    expect(spawnedData.status).toBe('completed')
-    expect(spawnedData.worktreeBranch).toMatch(/^nimbus\//)
-    expect(spawnedData.touchedFiles).toContain('worker-out.ts')
-
-    const appliedData = JSON.parse(applyRes.result.content[0].text)
-    expect(appliedData.applied).toBe(true)
+    expect(applyRes.data.applied).toBe(true)
     expect(readFileSync(join(repoDir, 'worker-out.ts'), 'utf8')).toBe('export const createdByClaude = true')
     expect(readFileSync(join(repoDir, 'app.ts'), 'utf8')).toBe('export const app = 10 // parent dirty\n')
 
-    const listedData = JSON.parse(listRes.result.content[0].text)
-    expect(listedData.subagents).toHaveLength(1)
-    expect(listedData.subagents[0].worktreeApplied).toBe(true)
+    expect(listRes.data.subagents).toHaveLength(1)
+    expect(listRes.data.subagents[0].worktreeApplied).toBe(true)
 
-    expect(JSON.parse(suggestRes.result.content[0].text).suggested).toBe(true)
+    expect(suggestRes.data.suggested).toBe(true)
     expect(suggestions).toHaveLength(1)
     expect(suggestions[0]).toMatchObject({
       threadId: parentThreadId,
@@ -723,53 +681,30 @@ test('Managed Subagents: MCP orchestration (sync/async spawn, cross-provider, se
     })
 
     // 2. Async spawn (wait: false) + message (follow-up) + get (wait: true) + cancel slow subagent!
-    parentOutputs.length = 0
-    const actions2 = [
+    const [, getRes, msgRes] = await runMcp(parentSession, parentOutputs, [
       {
         name: 'nimbus_spawn_subagent',
-        arguments: {
-          agent: 'codex',
-          title: 'Async Worker',
-          task: 'echo async-1',
-          mode: 'read-only',
-          wait: false
-        }
+        arguments: { agent: 'codex', title: 'Async Worker', task: 'echo async-1', mode: 'read-only', wait: false }
       },
       { name: 'nimbus_get_subagent', arguments: { id: '$prevId', wait: true } },
       { name: 'nimbus_message_subagent', arguments: { id: '$prevId', message: 'follow-up check', wait: true } }
-    ]
-    expect(await parentSession.prompt('mcp:' + JSON.stringify(actions2))).toBe('completed')
-    const text2 = parentOutputs.flatMap(u => u.type === 'text' ? [u.text] : []).join('')
-    const [, getRes, msgRes] = JSON.parse(text2)
-    expect(JSON.parse(getRes.result.content[0].text).status).toBe('completed')
-    expect(JSON.parse(msgRes.result.content[0].text).result).toContain('Echo(follow-up check)')
+    ])
+    expect(getRes.data.status).toBe('completed')
+    expect(msgRes.data.result).toContain('Echo(follow-up check)')
 
     // 3. Cancel an active slow subagent via MCP nimbus_cancel_subagent
-    parentOutputs.length = 0
-    const actions3 = [
-      {
-        name: 'nimbus_spawn_subagent',
-        arguments: { title: 'Slow Worker', task: 'slow-wait', mode: 'read-only', wait: false }
-      },
+    const [slowSpawn, cancelRes, afterCancel] = await runMcp(parentSession, parentOutputs, [
+      { name: 'nimbus_spawn_subagent', arguments: { title: 'Slow Worker', task: 'slow-wait', mode: 'read-only', wait: false } },
       { name: 'nimbus_cancel_subagent', arguments: { id: '$prevId' } },
       { name: 'nimbus_get_subagent', arguments: { id: '$prevId', wait: true } }
-    ]
-    expect(await parentSession.prompt('mcp:' + JSON.stringify(actions3))).toBe('completed')
-    const text3 = parentOutputs.flatMap(u => u.type === 'text' ? [u.text] : []).join('')
-    const [slowSpawn, cancelRes, afterCancel] = JSON.parse(text3)
-    expect(JSON.parse(cancelRes.result.content[0].text).cancelled).toBe(true)
-    expect(JSON.parse(afterCancel.result.content[0].text).status).toBe('cancelled')
-    expect(slowSpawn.result.isError).toBeUndefined()
+    ])
+    expect(cancelRes.data.cancelled).toBe(true)
+    expect(afterCancel.data.status).toBe('cancelled')
+    expect(slowSpawn.raw.result.isError).toBeUndefined()
 
     // 4. MAX_SUBAGENT_DEPTH guard rejects nesting at depth >= MAX_SUBAGENT_DEPTH
     await expect(subagents.spawn({
-      parentThreadId,
-      parentSessionId,
-      origin: 'agent',
-      agent: 'codex',
-      task: 'too deep',
-      mode: 'read-only',
-      project: repoDir
+      parentThreadId, parentSessionId, origin: 'agent', agent: 'codex', task: 'too deep', mode: 'read-only', project: repoDir
     }, MAX_SUBAGENT_DEPTH)).rejects.toThrow(/Maximum subagent nesting depth/)
   } finally {
     disposeMcp()
@@ -782,49 +717,30 @@ test('Managed Subagents: MCP orchestration (sync/async spawn, cross-provider, se
 test('Managed Subagents: read-only auto-rejects permissions + subagent_brief fallback, edit bubbles ReviewSource + answerReview, and promote transfers live session & worktree', async ({}, info) => {
   const repoDir = info.outputPath('perm-repo')
   createGitRepo(repoDir, true)
-  const worktrees = new WorktreeManager(info.outputPath('perm-wts'), [], () => {})
-  const checkpoints = new Checkpoints(info.outputPath('perm-cp'))
   const updates: SubagentUpdate[] = []
-  const parentThreadId = randomUUID()
-  const parentSessionId = randomUUID()
-
-  const subagents = new SubagentManager({
+  const { worktrees, parentThreadId, parentSessionId, subagents } = createSubagentEnv(info, 'perm', {
     getLaunch: agent => makeLaunch({
       MCP_TRANSPORT: 'none',
       // Disable systemPrompt on antigravity so we also test <subagent_brief> fallback!
       CAN_SYSTEM_PROMPT: agent === 'antigravity' ? '0' : '1',
       MODE_PRESET: agent === 'claude' ? 'claude' : 'codex'
     }),
-    worktrees,
-    checkpoints,
     onUpdate: u => updates.push(u)
   })
 
   try {
     // 1. Read-only subagent auto-rejects permissions without bubbling any review to UI + injects <subagent_brief> fallback.
     const roBriefRun = await subagents.spawn({
-      parentThreadId,
-      parentSessionId,
-      origin: 'user',
-      agent: 'antigravity',
-      title: 'Brief Fallback Check',
-      task: 'inspect-only',
-      mode: 'read-only',
-      project: repoDir
+      parentThreadId, parentSessionId, origin: 'user', agent: 'antigravity',
+      title: 'Brief Fallback Check', task: 'inspect-only', mode: 'read-only', project: repoDir
     })
     const roBriefSettled = await subagents.awaitRun(roBriefRun.id, 10_000)
     expect(roBriefSettled.run.status).toBe('completed')
     expect(roBriefSettled.run.result).toContain('brief-fallback')
 
     const roPermRun = await subagents.spawn({
-      parentThreadId,
-      parentSessionId,
-      origin: 'user',
-      agent: 'codex',
-      title: 'Read-only Guard',
-      task: 'ask-permission:forbidden.ts:bad\n',
-      mode: 'read-only',
-      project: repoDir
+      parentThreadId, parentSessionId, origin: 'user', agent: 'codex',
+      title: 'Read-only Guard', task: 'ask-permission:forbidden.ts:bad\n', mode: 'read-only', project: repoDir
     })
     const roPermSettled = await subagents.awaitRun(roPermRun.id, 10_000)
     expect(roPermSettled.run.status).toBe('completed')
@@ -834,15 +750,9 @@ test('Managed Subagents: read-only auto-rejects permissions + subagent_brief fal
 
     // 2. Edit subagent in worktree bubbles permission with ReviewSource -> answerReview allows -> writes file -> promote() keeps live session & worktree!
     const editRun = await subagents.spawn({
-      parentThreadId,
-      parentSessionId,
-      origin: 'user',
-      agent: 'claude',
-      title: 'Edit Worker',
-      task: 'ask-permission:approved.ts:export const approved = 1\n',
-      mode: 'edit',
-      project: repoDir,
-      isolateWorktree: true
+      parentThreadId, parentSessionId, origin: 'user', agent: 'claude',
+      title: 'Edit Worker', task: 'ask-permission:approved.ts:export const approved = 1\n',
+      mode: 'edit', project: repoDir, isolateWorktree: true
     })
 
     const reviewUpdate = () => updates.find(
@@ -854,10 +764,7 @@ test('Managed Subagents: read-only auto-rejects permissions + subagent_brief fal
     expect(reviewEvent.update.type).toBe('review')
     if (reviewEvent.update.type === 'review') {
       expect(reviewEvent.update.source).toEqual({
-        subagentId: editRun.id,
-        subagentTitle: 'Edit Worker',
-        agent: 'claude',
-        project: editRun.worktree!.path
+        subagentId: editRun.id, subagentTitle: 'Edit Worker', agent: 'claude', project: editRun.worktree!.path
       })
       expect(subagents.get(editRun.id)?.status).toBe('waiting')
       expect(subagents.answerReview(editRun.id, reviewEvent.update.id, { optionId: 'allow' })).toBe(true)
@@ -896,35 +803,20 @@ test('Native ACP RFD Subagents: advertises subagents capability, links session t
   mkdirSync(cwd, { recursive: true })
   const logFile = info.outputPath('native.log')
 
-  const worktrees = new WorktreeManager(info.outputPath('native-wts'), [], () => {})
-  const checkpoints = new Checkpoints(info.outputPath('native-cp'))
-  const subUpdates: SubagentUpdate[] = []
   const parentUpdates: SessionUpdate[] = []
-  const parentThreadId = randomUUID()
-  const parentSessionId = randomUUID()
-
   let parentSession!: Session
-  const subagents = new SubagentManager({
+  const { parentThreadId, parentSessionId, subagents } = createSubagentEnv(info, 'native', {
     getLaunch: () => undefined,
-    worktrees,
-    checkpoints,
-    onUpdate: u => subUpdates.push(u),
     getParentSession: sid => (sid === parentSessionId ? parentSession : undefined)
   })
 
-  const nativeEvents: NativeSubagentEvent[] = []
   parentSession = new Session(
     'claude',
     cwd,
     makeLaunch({ MCP_TRANSPORT: 'none', MODE_PRESET: 'claude', LOG_FILE: logFile }),
     u => parentUpdates.push(u),
     undefined,
-    {
-      onNativeSubagent: event => {
-        nativeEvents.push(event)
-        subagents.handleNativeEvent(parentThreadId, parentSessionId, 'claude', cwd, event)
-      }
-    }
+    { onNativeSubagent: event => subagents.handleNativeEvent(parentThreadId, parentSessionId, 'claude', cwd, event) }
   )
 
   try {
@@ -948,10 +840,7 @@ test('Native ACP RFD Subagents: advertises subagents capability, links session t
     await expect.poll(childReview, { timeout: 5_000 }).toBeTruthy()
     const reviewEv = childReview()!
     expect(reviewEv.source).toEqual({
-      subagentId: 'native-child-1',
-      subagentTitle: 'Native Explorer',
-      agent: 'claude',
-      project: cwd
+      subagentId: 'native-child-1', subagentTitle: 'Native Explorer', agent: 'claude', project: cwd
     })
     // Answer directly via parentSession.answer(requestId, answer)
     parentSession.answer(reviewEv.id, { optionId: 'allow' })
@@ -984,8 +873,9 @@ test('Session.fork supports cursorId and a different worktree cwd', async ({}, i
   const wt = await manager.createWorktree(repoDir, 'fork-target')
   const logFile = info.outputPath('fork.log')
 
-  const source = new Session('claude', repoDir, makeLaunch({ MCP_TRANSPORT: 'none', MODE_PRESET: 'claude', CAN_FORK: '1', LOG_FILE: logFile }), () => {})
-  const forked = new Session('claude', wt.path, makeLaunch({ MCP_TRANSPORT: 'none', MODE_PRESET: 'claude', CAN_FORK: '1', LOG_FILE: logFile }), () => {})
+  const launch = makeLaunch({ MCP_TRANSPORT: 'none', MODE_PRESET: 'claude', CAN_FORK: '1', LOG_FILE: logFile })
+  const source = new Session('claude', repoDir, launch, () => {})
+  const forked = new Session('claude', wt.path, launch, () => {})
   try {
     expect(await source.prompt('turn one')).toBe('completed')
     expect(source.canFork).toBe(true)
@@ -998,10 +888,7 @@ test('Session.fork supports cursorId and a different worktree cwd', async ({}, i
 
     const forkEntry = readLog(logFile).find(e => e.event === 'session/fork')
     expect(forkEntry).toEqual({
-      event: 'session/fork',
-      sourceSessionId: sourceAcpId,
-      cursorId: 'cursor-turn-1',
-      cwd: wt.path
+      event: 'session/fork', sourceSessionId: sourceAcpId, cursorId: 'cursor-turn-1', cwd: wt.path
     })
   } finally {
     source.close()
@@ -1018,60 +905,34 @@ test('Managed Subagents: stdio MCP bridge fallback works end-to-end and steerabl
 
   const mcp = new NimbusMcpServer()
   await mcp.start()
-  const worktrees = new WorktreeManager(info.outputPath('stdio-wts'), [], () => {})
-  const checkpoints = new Checkpoints(info.outputPath('stdio-cp'))
   const subUpdates: SubagentUpdate[] = []
-  const parentThreadId = randomUUID()
-  const parentSessionId = randomUUID()
-
-  const subagents = new SubagentManager({
+  const { parentThreadId, parentSessionId, subagents } = createSubagentEnv(info, 'stdio', {
     getLaunch: () => makeLaunch({ MCP_TRANSPORT: 'none', CAN_STEER: '1', LOG_FILE: workerLog }),
-    worktrees,
-    checkpoints,
     mcpServer: mcp,
     onUpdate: u => subUpdates.push(u)
   })
 
   const parentOutputs: SessionUpdate[] = []
-  const parentSession = new Session(
-    'antigravity',
-    repoDir,
-    makeLaunch({ MCP_TRANSPORT: 'stdio', LOG_FILE: parentLog }),
-    u => parentOutputs.push(u)
-  )
+  const parentSession = new Session('antigravity', repoDir, makeLaunch({ MCP_TRANSPORT: 'stdio', LOG_FILE: parentLog }), u => parentOutputs.push(u))
   const disposeMcp = subagents.attachMcpToSession(parentSession, {
-    sessionId: parentSessionId,
-    threadId: parentThreadId,
-    agent: 'antigravity',
-    project: repoDir
+    sessionId: parentSessionId, threadId: parentThreadId, agent: 'antigravity', project: repoDir
   })
 
   try {
     // 1. Parent with mcpCapabilities.http = false receives stdio McpServer (no `type`) and spawns via nimbus-mcp-bridge.mjs.
-    const actions = [
+    const [spawnRes] = await runMcp(parentSession, parentOutputs, [
       { name: 'nimbus_spawn_subagent', arguments: { title: 'Stdio Child', task: 'via-stdio-bridge', mode: 'read-only', wait: true } }
-    ]
-    expect(await parentSession.prompt('mcp:' + JSON.stringify(actions))).toBe('completed')
+    ])
 
     const newEntry = readLog(parentLog).find(e => e.event === 'session/new')
     expect(newEntry?.mcpServers).toEqual([{ name: 'nimbus', hasType: false }])
-
-    const rawText = parentOutputs.flatMap(u => u.type === 'text' ? [u.text] : []).join('')
-    const [spawnRes] = JSON.parse(rawText)
-    const spawned = JSON.parse(spawnRes.result.content[0].text)
-    expect(spawned.status).toBe('completed')
-    expect(spawned.result).toContain('Echo(via-stdio-bridge)')
+    expect(spawnRes.data.status).toBe('completed')
+    expect(spawnRes.data.result).toContain('Echo(via-stdio-bridge)')
 
     // 2. Steerable running managed subagent accepts mid-turn message() via _session/steering.
     const slowRun = await subagents.spawn({
-      parentThreadId,
-      parentSessionId,
-      origin: 'user',
-      agent: 'codex',
-      title: 'Steerable Worker',
-      task: 'slow-wait',
-      mode: 'read-only',
-      project: repoDir
+      parentThreadId, parentSessionId, origin: 'user', agent: 'codex',
+      title: 'Steerable Worker', task: 'slow-wait', mode: 'read-only', project: repoDir
     })
     await expect.poll(() => subUpdates.some(u => u.type === 'session' && u.id === slowRun.id && u.update.type === 'tool')).toBe(true)
     await subagents.message({ id: slowRun.id, text: 'pivot to quick check' })

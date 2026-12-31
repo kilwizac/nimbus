@@ -1,52 +1,17 @@
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { GitFile, GitFileState, GitStatus, PullDefaults, UnsavedWork } from '../shared/bridge'
-import { findExecutable } from './agents'
 import { truncateText } from './handoff'
-import { inherited } from './snapshots'
+import { git, type CommandResult } from './process'
 
 // Hooks can run a whole test suite before a commit or a push.
 const hookTimeout = 15 * 60_000
-const maxOutput = 64 * 1024 * 1024
 // Enough of each file to describe it, so one long file doesn't crowd out the rest.
 const maxFileDiff = 8_000
 const maxDiff = 100_000
 const maxNewFiles = 40
 
-export interface CommandOptions { input?: string; timeout?: number; env?: Record<string, string> }
-export interface CommandResult { code: number; stdout: string; stderr: string }
-
-export function run(file: string, args: string[], cwd: string, { input, timeout = 30_000, env }: CommandOptions = {}) {
-  return new Promise<CommandResult>((done, fail) => {
-    const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !inherited.test(name)))
-    const child = spawn(file, args, { cwd, env: { ...base, ...env }, windowsHide: true, stdio: 'pipe', timeout })
-    const chunks: Buffer[] = []
-    const errors: Buffer[] = []
-    let size = 0
-    const collect = (list: Buffer[]) => (chunk: Buffer) => {
-      size += chunk.length
-      if (size > maxOutput) child.kill()
-      else list.push(chunk)
-    }
-    child.stdout.on('data', collect(chunks))
-    child.stderr.on('data', collect(errors))
-    // It can stop reading before it has everything.
-    child.stdin.on('error', () => {})
-    child.on('error', fail)
-    child.on('close', code => done({
-      code: code ?? 255, stdout: Buffer.concat(chunks).toString('utf8'), stderr: Buffer.concat(errors).toString('utf8')
-    }))
-    child.stdin.end(input)
-  })
-}
-
 const quiet = { GIT_OPTIONAL_LOCKS: '0' }
-
-export function git(cwd: string, args: string[], { env, ...options }: CommandOptions = {}) {
-  // Never wait for a password nobody can see being asked for.
-  return run(findExecutable('git') ?? 'git', ['-c', 'core.quotePath=false', ...args], cwd, { ...options, env: { GIT_TERMINAL_PROMPT: '0', ...env } })
-}
 
 export const plain = (text: string) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r/g, '')
 

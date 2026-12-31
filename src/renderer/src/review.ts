@@ -22,7 +22,7 @@ export async function startReview(thread: Thread, agent: AgentId, changes: Chang
 
 export function stopReview(thread: Thread) {
   if (!thread.codeReview?.running) return
-  void window.nimbus.cancelReview(thread.codeReview.id).catch(() => {})
+  void window.nimbus.cancelAsk(thread.codeReview.id).catch(() => {})
   thread.codeReview = undefined
 }
 

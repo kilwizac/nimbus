@@ -112,7 +112,7 @@
 
 <div class="filters" bind:clientHeight={filterHeight}>
   <div class="bar">
-    <input type="search" aria-label="Search past sessions" placeholder="Search past sessions…" bind:this={search} bind:value={query}
+    <input type="search" class="ui-field" aria-label="Search past sessions" placeholder="Search past sessions…" bind:this={search} bind:value={query}
       aria-controls="past-results" aria-activedescendant={highlighted >= 0 ? 'past-' + highlighted : undefined}
       oninput={reset} onkeydown={navigate} onfocus={() => focused = true} onblur={() => focused = false} />
     <button class="icon" aria-label="Refresh" title="Refresh" disabled={!!loading.length || !!opening} onclick={load}><RotateCw size={16} /></button>
@@ -164,8 +164,7 @@
 <style>
   .filters { position: sticky; top: -19px; z-index: 1; margin: -10px; padding: 10px; background: var(--panel); }
   .bar, .scope, label, .hint { display: flex; align-items: center; gap: var(--space-2); }
-  .bar input { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-md); padding: 9px var(--space-3); }
-  input::placeholder { color: var(--muted); }
+  .bar input { flex: 1; min-width: 0; width: auto; padding: 9px var(--space-3); }
   .scope { flex-wrap: wrap; margin-top: var(--space-3); color: var(--muted); font-size: var(--text-sm); min-height: 24px; }
   .hint { margin-left: auto; gap: 5px; }
   .hint kbd:last-child { margin-left: var(--space-2); }

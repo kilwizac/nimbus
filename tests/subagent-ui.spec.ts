@@ -1,105 +1,45 @@
-import { _electron, expect, test, type ElectronApplication, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { expect, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type {
   HandoffCapsule, HandoffDistillRequest, HandoffDistillResult, HandoffPrepareRequest,
   Prompt, PromptOutcome, SessionUpdate, WorktreeOptions
 } from '../src/shared/bridge'
+import { mockWorkspace, openProject, test } from './electron'
+import { createAgyFixture, initGitRepo, readJsonLines as readLog } from './fixtures'
 
 test.describe.configure({ timeout: 90_000 })
 
 const peerPath = resolve('tests/subagent-agent.mjs')
 const fakeAgyUrl = pathToFileURL(resolve('tests/fake-agy.mjs')).href
-const gitFolder = process.platform === 'win32'
-  ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../cmd')
-  : dirname(execFileSync('which', ['git'], { encoding: 'utf8' }).trim())
-
-function createGitRepo(dir: string) {
-  mkdirSync(dir, { recursive: true })
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
-  git('init', '-b', 'main')
-  git('config', 'user.email', 'test@example.com')
-  git('config', 'user.name', 'Test User')
-  git('config', 'core.autocrlf', 'false')
-  writeFileSync(join(dir, 'app.ts'), 'export const app = 1\n')
-  git('add', '.')
-  git('commit', '-m', 'Initial commit')
-  return git
-}
-
-function readLog(logFile: string): Record<string, unknown>[] {
-  if (!existsSync(logFile)) return []
-  return readFileSync(logFile, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map(line => JSON.parse(line) as Record<string, unknown>)
-}
 
 function setupRealAgyFixture(info: TestInfo, extraEnv: Record<string, string> = {}) {
   const repoDir = info.outputPath('repo')
-  const binDir = info.outputPath('bin')
-  const profileDir = info.outputPath('profile')
   const logFile = info.outputPath('agent.log')
-  createGitRepo(repoDir)
-  mkdirSync(binDir, { recursive: true })
-  mkdirSync(profileDir, { recursive: true })
-
-  // Native Node binary named agy / agy.exe (Windows requires a real .exe; POSIX uses a symlink).
-  const executable = join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy')
-  if (process.platform === 'win32') copyFileSync(process.execPath, executable)
-  else symlinkSync(process.execPath, executable)
-  // Fallback "acp" in profileDir so early boot CLI validation succeeds even before NODE_OPTIONS is injected.
-  writeFileSync(join(profileDir, 'acp'), `if (process.argv.includes('--help')) { console.log('Usage: agy acp'); process.exit(0) }\n`)
-
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !/^(PATH|CODEX_PATH|CLAUDE_CODE_EXECUTABLE|NODE_OPTIONS)$/i.test(key)) env[key] = value
-  }
-  env.PATH = binDir + delimiter + gitFolder
-  // Prevent any host Codex/Claude installs from interfering with deterministic Antigravity real-stack E2E tests.
-  env.CODEX_PATH = './missing-codex'
-  env.CLAUDE_CODE_EXECUTABLE = './missing-claude'
-  env.NIMBUS_TEST_PEER = peerPath
-  env.LOG_FILE = logFile
-  env.MCP_TRANSPORT = 'http'
-  env.MODE_PRESET = 'claude'
-  env.CAN_STEER = '1'
-
-  let app: ElectronApplication | undefined
-  return {
-    repoDir, binDir, profileDir, logFile, env: { ...env, ...extraEnv },
-    async launch() {
-      app = await _electron.launch({
-        args: ['.', '--user-data-dir=' + profileDir],
-        env: { ...env, ...extraEnv }
-      })
-      // Playwright strips NODE_OPTIONS on Electron launch; inject our agy preload hook before opening the window.
-      await app.evaluate((_electron, hookUrl) => {
-        process.env.NODE_OPTIONS = '--import=' + hookUrl
-      }, fakeAgyUrl)
-      const page = await app.firstWindow()
-      return { app, page }
-    },
-    async close() {
-      await app?.close()
-      app = undefined
-      // Windows keeps the copied agy.exe locked briefly until child ACP processes finish exiting.
-      await expect.poll(() => {
-        try { unlinkSync(executable); return true } catch { return !existsSync(executable) }
-      }).toBe(true)
+  initGitRepo(repoDir, { branch: 'main', files: { 'app.ts': 'export const app = 1\n' }, commit: 'Initial commit' })
+  const fixture = createAgyFixture(info, {
+    withGit: true,
+    nodeOptions: '--import=' + fakeAgyUrl,
+    env: {
+      // Prevent any host Codex/Claude installs from interfering with deterministic Antigravity real-stack E2E tests.
+      CODEX_PATH: './missing-codex',
+      CLAUDE_CODE_EXECUTABLE: './missing-claude',
+      NIMBUS_TEST_PEER: peerPath,
+      LOG_FILE: logFile,
+      MCP_TRANSPORT: 'http',
+      MODE_PRESET: 'claude',
+      CAN_STEER: '1',
+      ...extraEnv
     }
-  }
+  })
+  // Fallback "acp" in profileDir so early boot CLI validation succeeds even before NODE_OPTIONS is injected.
+  writeFileSync(join(fixture.profile, 'acp'), `if (process.argv.includes('--help')) { console.log('Usage: agy acp'); process.exit(0) }\n`)
+  return { repoDir, logFile, launch: fixture.launch, close: fixture.end }
 }
 
-async function openProjectInApp(app: ElectronApplication, page: Awaited<ReturnType<ElectronApplication['firstWindow']>>, repoDir: string) {
-  await app.evaluate(({ dialog }, folder) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-  }, repoDir)
-  await expect(page.getByRole('combobox', { name: 'Project' })).toBeVisible()
-  await page.keyboard.press('Control+o')
-  await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(repoDir)
+async function openProjectInApp(app: ElectronApplication, page: Page, repoDir: string) {
+  await openProject(app, page, repoDir)
   // Select Antigravity and wait for CLI check + preload to settle so composer is ready.
   const agyButton = page.getByRole('button', { name: 'Antigravity', exact: true })
   if (await agyButton.isVisible()) await agyButton.click()
@@ -111,65 +51,52 @@ async function openProjectInApp(app: ElectronApplication, page: Awaited<ReturnTy
 //    + Multi-agent Fan-out + LineageBar navigation
 // ============================================================================
 
-test('Handoff v2 UI: Branch from here, Distill + editable brief, Recent messages, dirty worktree seeding, multi-agent fan-out, and clickable LineageBar', async ({}, info) => {
-  const profileDir = info.outputPath('profile')
+test('Handoff v2 UI: Branch from here, Distill + editable brief, Recent messages, dirty worktree seeding, multi-agent fan-out, and clickable LineageBar', async ({ app, page }, info) => {
   const projectDir = info.outputPath('project')
-  mkdirSync(profileDir, { recursive: true })
   mkdirSync(projectDir, { recursive: true })
-
-  const app = await _electron.launch({
-    args: ['.', '--user-data-dir=' + profileDir]
+  const installed = { source: 'installed' as const, validation: { version: '1.0.0', minimum: '1.0.0' } }
+  const settings = {
+    model: { current: 'default', options: [{ value: 'default', name: 'Default Model' }, { value: 'fast', name: 'Fast Model' }] },
+    mode: { current: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'read-only', name: 'Read-only' }] }
+  }
+  await mockWorkspace(app, page, {
+    size: [1320, 860],
+    projects: [{ name: 'nimbus-demo', path: projectDir }],
+    claudeTerminal: true,
+    launchers: { codex: installed, claude: installed, antigravity: installed },
+    checkingClis: false,
+    quietSession: true,
+    ipc: {
+      'history:load': { threads: [], resumable: [], unreadable: 0 },
+      'history:save': undefined,
+      'history:draft': undefined,
+      'session:preload': settings,
+      'session:configure': settings,
+      'session:park': true,
+      'git:status': { state: 'none' },
+      'pull:status': { state: 'none' }
+    }
   })
-  try {
-    const page = await app.firstWindow()
-    await app.evaluate(({ BrowserWindow, ipcMain }, cwd) => {
-      BrowserWindow.getAllWindows()[0]?.setContentSize(1320, 860)
-      const state = {
-        prompts: [] as Prompt[],
-        distills: [] as HandoffDistillRequest[],
-        worktrees: [] as { project: string; label: string; options?: WorktreeOptions }[],
-        prepareRequests: [] as HandoffPrepareRequest[]
-      }
-      Object.assign(globalThis, { __handoffV2: state })
+  await app.evaluate(({ ipcMain }, cwd) => {
+    const state = {
+      prompts: [] as Prompt[],
+      distills: [] as HandoffDistillRequest[],
+      worktrees: [] as { project: string; label: string; options?: WorktreeOptions }[],
+      prepareRequests: [] as HandoffPrepareRequest[]
+    }
+    Object.assign(globalThis, { __handoffV2: state })
 
-      const handle = (ch: string, fn: (...args: any[]) => any) => {
-        ipcMain.removeHandler(ch)
-        ipcMain.handle(ch, fn)
-      }
-      const installed = { source: 'installed' as const, validation: { version: '1.0.0', minimum: '1.0.0' } }
+    const handle = (ch: string, fn: Parameters<typeof ipcMain.handle>[1]) => {
+      ipcMain.removeHandler(ch)
+      ipcMain.handle(ch, fn)
+    }
 
-      handle('workspace', () => ({
-        platform: process.platform,
-        projects: [{ name: 'nimbus-demo', path: cwd }],
-        claudeTerminal: true,
-        scale: 100,
-        launchers: { codex: installed, claude: installed, antigravity: installed },
-        checkingClis: false
-      }))
-      handle('history:load', () => ({ threads: [], resumable: [], unreadable: 0 }))
-      handle('history:save', () => {})
-      handle('history:draft', () => {})
-      handle('session:preload', () => ({
-        model: { current: 'default', options: [{ value: 'default', name: 'Default Model' }, { value: 'fast', name: 'Fast Model' }] },
-        mode: { current: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'read-only', name: 'Read-only' }] }
-      }))
-      handle('session:configure', () => ({
-        model: { current: 'default', options: [{ value: 'default', name: 'Default Model' }, { value: 'fast', name: 'Fast Model' }] },
-        mode: { current: 'ask', options: [{ value: 'ask', name: 'Ask' }, { value: 'read-only', name: 'Read-only' }] }
-      }))
-      handle('session:close', () => {})
-      handle('session:park', () => true)
-      handle('session:notify', () => {})
-      handle('session:dismiss-notification', () => {})
-      handle('git:status', () => ({ state: 'none' }))
-      handle('pull:status', () => ({ state: 'none' }))
-
-      handle('session:prompt', (event, req: Prompt): PromptOutcome => {
-        state.prompts.push(req)
-        const emit = (u: SessionUpdate) => event.sender.send('session:update', req.id, u)
-        emit({ type: 'text', text: `${req.agent.toUpperCase()} reply to: ${req.text}` })
-        return 'completed'
-      })
+    handle('session:prompt', (event, req: Prompt): PromptOutcome => {
+      state.prompts.push(req)
+      const emit = (u: SessionUpdate) => event.sender.send('session:update', req.id, u)
+      emit({ type: 'text', text: `${req.agent.toUpperCase()} reply to: ${req.text}` })
+      return 'completed'
+    })
 
       handle('handoff:prepare', (_event, req: HandoffPrepareRequest): HandoffCapsule => {
         state.prepareRequests.push(req)
@@ -231,87 +158,84 @@ test('Handoff v2 UI: Branch from here, Distill + editable brief, Recent messages
       })
     }, projectDir)
 
-    await page.reload()
-    const composer = page.getByRole('textbox', { name: 'Message' })
-    await expect(composer).toBeVisible()
+  await page.reload()
+  const composer = page.getByRole('textbox', { name: 'Message' })
+  await expect(composer).toBeVisible()
 
-    // Send first prompt in parent thread (Codex)
-    await composer.fill('Build auth module')
-    await composer.press('Enter')
-    await expect(page.getByRole('log')).toContainText('CODEX reply to: Build auth module')
+  // Send first prompt in parent thread (Codex)
+  await composer.fill('Build auth module')
+  await composer.press('Enter')
+  await expect(page.getByRole('log')).toContainText('CODEX reply to: Build auth module')
 
-    // Hover Codex's reply and click "Branch from here" -> opens HandoffDialog with Branch-from-here banner!
-    await page.getByText('CODEX reply to: Build auth module').hover()
-    await page.getByRole('button', { name: 'Branch from here' }).first().click()
-    const dialog = page.getByRole('dialog', { name: 'Hand off' })
-    await expect(dialog).toBeVisible()
-    await expect(dialog).toContainText('Branching from earlier message')
-    await expect(dialog).toContainText('CODEX reply to: Build auth module')
+  // Hover Codex's reply and click "Branch from here" -> opens HandoffDialog with Branch-from-here banner!
+  await page.getByText('CODEX reply to: Build auth module').hover()
+  await page.getByRole('button', { name: 'Branch from here' }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Hand off' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Branching from earlier message')
+  await expect(dialog).toContainText('CODEX reply to: Build auth module')
 
-    // Expand Brief preview and click Distill
-    await dialog.getByRole('button', { name: 'Brief preview' }).click()
-    const briefBox = dialog.getByRole('textbox', { name: 'Brief preview' })
-    await expect(briefBox).toBeVisible()
-    await expect(briefBox).toHaveValue(/Implement secure auth middleware/)
+  // Expand Brief preview and click Distill
+  await dialog.getByRole('button', { name: 'Brief preview' }).click()
+  const briefBox = dialog.getByRole('textbox', { name: 'Brief preview' })
+  await expect(briefBox).toBeVisible()
+  await expect(briefBox).toHaveValue(/Implement secure auth middleware/)
 
-    await dialog.getByRole('button', { name: /Distill with/ }).click()
-    await expect(dialog.getByText('Distilled', { exact: true })).toBeVisible()
-    await expect(briefBox).toHaveValue(/## Distilled Brief/)
-    await expect(dialog.getByRole('textbox', { name: 'Next goal' })).toHaveValue('Distilled: harden auth middleware and write tests')
+  await dialog.getByRole('button', { name: /Distill with/ }).click()
+  await expect(dialog.getByText('Distilled', { exact: true })).toBeVisible()
+  await expect(briefBox).toHaveValue(/## Distilled Brief/)
+  await expect(dialog.getByRole('textbox', { name: 'Next goal' })).toHaveValue('Distilled: harden auth middleware and write tests')
 
-    // Edit brief manually -> Edited badge + Reset button appear
-    await briefBox.fill('## Custom User Brief\nFocus strictly on unit tests.')
-    await expect(dialog.getByText('Edited', { exact: true })).toBeVisible()
-    await expect(dialog.getByRole('button', { name: 'Reset' })).toBeVisible()
+  // Edit brief manually -> Edited badge + Reset button appear
+  await briefBox.fill('## Custom User Brief\nFocus strictly on unit tests.')
+  await expect(dialog.getByText('Edited', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Reset' })).toBeVisible()
 
-    // Open Options -> check Recent messages mode exists, enable worktree + dirty seeding
-    await dialog.locator('details summary').click()
-    await expect(dialog.getByRole('radio', { name: /Recent messages/ })).toBeVisible()
-    await dialog.getByLabel('Isolate in Git worktree').check()
-    const seedCheck = dialog.getByLabel('Copy uncommitted changes into worktree')
-    await expect(seedCheck).toBeVisible()
-    await expect(seedCheck).toBeChecked()
+  // Open Options -> check Recent messages mode exists, enable worktree + dirty seeding
+  await dialog.locator('details summary').click()
+  await expect(dialog.getByRole('radio', { name: /Recent messages/ })).toBeVisible()
+  await dialog.getByLabel('Isolate in Git worktree').check()
+  const seedCheck = dialog.getByLabel('Copy uncommitted changes into worktree')
+  await expect(seedCheck).toBeVisible()
+  await expect(seedCheck).toBeChecked()
 
-    // Enable Multiple agents fan-out -> select Claude Agent + Antigravity -> Hand off to 2 agents
-    await dialog.getByLabel('Multiple agents').check()
-    const targetsGroup = dialog.getByRole('group', { name: 'Target agents' })
-    const claudeBox = targetsGroup.getByLabel(/Claude Agent/)
-    const agyBox = targetsGroup.getByLabel(/Antigravity/)
-    if (!(await claudeBox.isChecked())) await claudeBox.check()
-    if (!(await agyBox.isChecked())) await agyBox.check()
+  // Enable Multiple agents fan-out -> select Claude Agent + Antigravity -> Hand off to 2 agents
+  await dialog.getByLabel('Multiple agents').check()
+  const targetsGroup = dialog.getByRole('group', { name: 'Target agents' })
+  const claudeBox = targetsGroup.getByLabel(/Claude Agent/)
+  const agyBox = targetsGroup.getByLabel(/Antigravity/)
+  if (!(await claudeBox.isChecked())) await claudeBox.check()
+  if (!(await agyBox.isChecked())) await agyBox.check()
 
-    await dialog.getByRole('button', { name: 'Hand off to 2 agents' }).click()
-    await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: 'Hand off to 2 agents' }).click()
+  await expect(dialog).toBeHidden()
 
-    // Verify both child threads ran with seeded worktrees and custom brief!
-    const recorded = await app.evaluate(() => (globalThis as any).__handoffV2)
-    expect(recorded.distills).toHaveLength(1)
-    expect(recorded.worktrees).toHaveLength(2)
-    expect(recorded.worktrees[0].options?.seedDirtyChanges).toBe(true)
-    expect(recorded.worktrees[1].options?.seedDirtyChanges).toBe(true)
+  // Verify both child threads ran with seeded worktrees and custom brief!
+  const recorded = await app.evaluate(() => (globalThis as any).__handoffV2)
+  expect(recorded.distills).toHaveLength(1)
+  expect(recorded.worktrees).toHaveLength(2)
+  expect(recorded.worktrees[0].options?.seedDirtyChanges).toBe(true)
+  expect(recorded.worktrees[1].options?.seedDirtyChanges).toBe(true)
 
-    const fanoutPrompts = recorded.prompts.slice(1) as Prompt[]
-    expect(fanoutPrompts).toHaveLength(2)
-    expect(fanoutPrompts.map(p => p.agent).sort()).toEqual(['antigravity', 'claude'])
-    for (const p of fanoutPrompts) {
-      expect(p.context?.brief).toBe('## Custom User Brief\nFocus strictly on unit tests.')
-    }
-
-    // Verify LineageBar parent breadcrumb navigation -> jump back to parent -> verify both children chips!
-    const lineage = page.getByRole('region', { name: 'Thread lineage' })
-    await expect(lineage).toBeVisible()
-    await lineage.getByRole('button', { name: /From.*Build auth module/ }).click()
-
-    await expect(page.getByRole('log')).toContainText('CODEX reply to: Build auth module')
-    const childrenGroup = lineage.getByRole('group', { name: 'Branched threads' })
-    await expect(childrenGroup.getByRole('button')).toHaveCount(2)
-
-    // Jump into one of the children from parent's LineageBar!
-    await childrenGroup.getByRole('button').first().click()
-    await expect(lineage.getByRole('button', { name: /From.*Build auth module/ })).toBeVisible()
-  } finally {
-    await app.close()
+  const fanoutPrompts = recorded.prompts.slice(1) as Prompt[]
+  expect(fanoutPrompts).toHaveLength(2)
+  expect(fanoutPrompts.map(p => p.agent).sort()).toEqual(['antigravity', 'claude'])
+  for (const p of fanoutPrompts) {
+    expect(p.context?.brief).toBe('## Custom User Brief\nFocus strictly on unit tests.')
   }
+
+  // Verify LineageBar parent breadcrumb navigation -> jump back to parent -> verify both children chips!
+  const lineage = page.getByRole('region', { name: 'Thread lineage' })
+  await expect(lineage).toBeVisible()
+  await lineage.getByRole('button', { name: /From.*Build auth module/ }).click()
+
+  await expect(page.getByRole('log')).toContainText('CODEX reply to: Build auth module')
+  const childrenGroup = lineage.getByRole('group', { name: 'Branched threads' })
+  await expect(childrenGroup.getByRole('button')).toHaveCount(2)
+
+  // Jump into one of the children from parent's LineageBar!
+  await childrenGroup.getByRole('button').first().click()
+  await expect(lineage.getByRole('button', { name: /From.*Build auth module/ })).toBeVisible()
 })
 
 // ============================================================================

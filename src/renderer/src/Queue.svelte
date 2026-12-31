@@ -52,18 +52,16 @@
 </div>
 
 {#if preview}
-  <div role="presentation" onkeydown={event => event.stopPropagation()}>
-    <Dialog title="Queued message" onclose={() => opened = undefined} --dialog-width="640px">
-      {#if preview.attachments?.length}
-        <ul aria-label="Attachments">
-          {#each preview.attachments as file (file.id)}
-            <li><Paperclip size={15} />{file.name}</li>
-          {/each}
-        </ul>
-      {/if}
-      {#if preview.text}<p>{preview.text}</p>{/if}
-    </Dialog>
-  </div>
+  <Dialog title="Queued message" onclose={() => opened = undefined} --dialog-width="640px">
+    {#if preview.attachments?.length}
+      <ul aria-label="Attachments">
+        {#each preview.attachments as file (file.id)}
+          <li><Paperclip size={15} />{file.name}</li>
+        {/each}
+      </ul>
+    {/if}
+    {#if preview.text}<p>{preview.text}</p>{/if}
+  </Dialog>
 {/if}
 
 <style>

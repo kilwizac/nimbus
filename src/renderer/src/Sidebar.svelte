@@ -180,62 +180,27 @@
     margin-top: 10px;
   }
   .history { height: 51px; position: relative; }
-  .history::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    width: 34px;
-    height: 1px;
-    background: var(--edge);
-  }
+  .history::before, .divided::before { content: ''; position: absolute; top: 0; width: 34px; height: 1px; background: var(--edge); }
   .list { width: 100%; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
-  .slot, .mark { display: flex; align-items: center; justify-content: center; }
+  .slot, .mark, .co-agent, .wt-badge, .sub-badge { display: flex; align-items: center; justify-content: center; }
   .slot { height: 52px; }
   /* Pinned threads come first. */
   .divided { position: relative; height: 61px; padding-top: 9px; }
-  .divided::before { content: ''; position: absolute; top: 4px; width: 34px; height: 1px; background: var(--edge); }
+  .divided::before { top: 4px; }
   .mark { position: relative; width: 40px; height: 40px; flex: none; }
   .mark.ended { opacity: .55; }
-  .co-agent {
-    position: absolute;
-    top: -1px;
-    right: -1px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--canvas);
-    border: 1px solid var(--edge);
-  }
-  .wt-badge {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 14px;
-    height: 14px;
-    border-radius: 4px;
-    background: var(--panel);
-    border: 1px solid var(--edge);
-    color: var(--accent);
-  }
+  .co-agent, .wt-badge, .sub-badge { position: absolute; border: 1px solid var(--edge); }
+  .co-agent { top: -1px; right: -1px; width: 18px; height: 18px; border-radius: 50%; background: var(--canvas); }
+  .wt-badge { bottom: 0; left: 0; width: 14px; height: 14px; border-radius: 4px; background: var(--panel); color: var(--accent); }
   .sub-badge {
-    position: absolute;
     top: -1px;
     left: -1px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     min-width: 14px;
     height: 14px;
     padding: 0 3px;
     border-radius: 999px;
     background: var(--canvas);
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--edge));
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--edge));
     color: var(--accent);
     font-size: 9px;
     font-weight: 650;

@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { agentIds, type HomeDraft, type WorktreeInfo } from '../shared/bridge'
 import { attachmentsSchema } from './attachments'
@@ -11,8 +11,7 @@ const savedSession = z.object({
   project: z.string(),
   sessionId: z.string().optional(),
   choices: z.partialRecord(z.enum(['model', 'thought_level', 'mode']), z.string()),
-  modeBeforeReadOnly: z.object({ from: z.string(), to: z.string() }).optional(),
-  role: z.enum(['driver', 'cold-read', 'subagent']).optional()
+  modeBeforeReadOnly: z.object({ from: z.string(), to: z.string() }).optional()
 })
 export type SavedSession = z.infer<typeof savedSession>
 
@@ -48,22 +47,33 @@ type State = z.infer<typeof stateFile>
 // Conversations can hold source code and credentials. Only this user account may read them.
 const privately = { encoding: 'utf8', mode: 0o600 } as const
 
+export function readJson<T extends z.ZodType>(path: string, schema: T, fallback: z.infer<T>): z.infer<T> {
+  try {
+    return schema.parse(JSON.parse(readFileSync(path, 'utf8')))
+  } catch {
+    return fallback
+  }
+}
+
+export function writeJson(path: string, value: unknown) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  writeFileSync(path + '.tmp', JSON.stringify(value), privately)
+  renameSync(path + '.tmp', path)
+}
+
 export class History {
   private readonly threads: string
   private readonly stateFile: string
-  private state: State = { projects: [], worktrees: [] }
+  private state: State
   // The newest write for each thread. An older one that finishes late must not replace it.
   private latest = new Map<string, number>()
   private writes = 0
 
-  constructor(private readonly dir: string) {
+  constructor(dir: string) {
     this.threads = join(dir, 'threads')
     this.stateFile = join(dir, 'state.json')
-    try {
-      this.state = stateFile.parse(JSON.parse(readFileSync(this.stateFile, 'utf8')))
-    } catch {
-      // Missing on first launch. An unreadable file shouldn't stop the app from opening.
-    }
+    // Missing on first launch. An unreadable file shouldn't stop the app from opening.
+    this.state = readJson(this.stateFile, stateFile, { projects: [], worktrees: [] })
   }
 
   get projects() {
@@ -80,9 +90,7 @@ export class History {
 
   private update(change: Partial<State>) {
     const state = { ...this.state, ...change }
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-    writeFileSync(this.stateFile + '.tmp', JSON.stringify(state), privately)
-    renameSync(this.stateFile + '.tmp', this.stateFile)
+    writeJson(this.stateFile, state)
     this.state = state
   }
 

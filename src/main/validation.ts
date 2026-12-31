@@ -7,10 +7,30 @@ import type { Launch } from './agents'
 const exec = promisify(execFile)
 const requirePackage = createRequire(import.meta.url)
 
+export function claudeCliCommand(launch: Launch) {
+  const cli = launch.env.CLAUDE_CODE_EXECUTABLE
+  return { file: cli ?? launch.file, args: cli ? [] : [...launch.args, '--cli'] }
+}
+
+export function execCli(
+  file: string, args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; maxBuffer?: number; timeout?: number }
+) {
+  const task = exec(file, args, { windowsHide: true, ...options })
+  task.child.stdin?.end()
+  return task
+}
+
+export function isAgyHelp(command: 'acp' | 'usage', stdout: string, stderr: string) {
+  return new RegExp(`^[ \\t]*usage:\\s+agy(?:\\.exe)?\\s+${command}(?:\\s|$)`, 'im').test(stdout + '\n' + stderr)
+}
+
 function versionCommand(agent: 'codex' | 'claude', launch: Launch) {
-  const installed = agent === 'codex' ? launch.env.CODEX_PATH : launch.env.CLAUDE_CODE_EXECUTABLE
-  if (installed) return { file: installed, args: ['--version'] }
-  if (agent === 'claude') return { file: launch.file, args: [...launch.args, '--cli', '--version'] }
+  if (agent === 'claude') {
+    const { file, args } = claudeCliCommand(launch)
+    return { file, args: [...args, '--version'] }
+  }
+  if (launch.env.CODEX_PATH) return { file: launch.env.CODEX_PATH, args: ['--version'] }
   // codex-acp intercepts --version. Resolve its own CLI dependency as the adapter does.
   const cli = createRequire(launch.args[0]).resolve('@openai/codex/bin/codex.js')
   return { file: launch.file, args: [cli, '--version'] }
@@ -37,7 +57,7 @@ export async function validateCli(
   agent: AgentId, launch: Launch, cwd: string, signal: AbortSignal
 ): Promise<CliValidation> {
   const options = {
-    cwd, env: launch.env, windowsHide: true, maxBuffer: 32 * 1024,
+    cwd, env: launch.env, maxBuffer: 32 * 1024,
     signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
   }
   try {
@@ -45,23 +65,16 @@ export async function validateCli(
     if (agent === 'antigravity') {
       // agy prints help to stderr on some platforms. A successful exit alone
       // could also be the top-level help from a CLI without the acp command.
-      const task = exec(launch.file, ['acp', '--help'], options)
-      task.child.stdin?.end()
-      const { stdout, stderr } = await task
-      return /^[ \t]*usage:\s+agy(?:\.exe)?\s+acp(?:\s|$)/im.test(stdout + '\n' + stderr)
-        ? {} : { issue: 'no-acp' }
+      const { stdout, stderr } = await execCli(launch.file, ['acp', '--help'], options)
+      return isAgyHelp('acp', stdout, stderr) ? {} : { issue: 'no-acp' }
     }
     const { file, args } = versionCommand(agent, launch)
-    const versionTask = exec(file, args, options)
-    versionTask.child.stdin?.end()
-    const { stdout } = await versionTask
+    const { stdout } = await execCli(file, args, options)
     const result = checkVersion(agent, stdout)
     // The external Node runtime must also be able to load the chat adapter.
     // Bundled Claude already ran through it via --cli.
     if (result.issue || (agent === 'claude' && launch.source === 'bundled')) return result
-    const adapterTask = exec(launch.file, [...launch.args, '--version'], options)
-    adapterTask.child.stdin?.end()
-    const adapter = await adapterTask.catch(() => undefined)
+    const adapter = await execCli(launch.file, [...launch.args, '--version'], options).catch(() => undefined)
     options.signal.throwIfAborted()
     return adapter?.stdout.trim() ? result : { ...result, issue: 'adapter-failed' }
   } catch (error) {

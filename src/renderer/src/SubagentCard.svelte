@@ -7,6 +7,7 @@
   import AgentIcon from './AgentIcon.svelte'
   import Markdown from './Markdown.svelte'
   import ToolDetails from './ToolDetails.svelte'
+  import { createCopyState, useTicker } from './ui.svelte'
   import {
     agents, duration, isSubagentActive, isToolRunning, plainOutput, subagentStep, type Message, type SubagentView
   } from './workspace'
@@ -19,8 +20,7 @@
     onapplyworktree,
     ondiscardworktree,
     onopenasthread,
-    onselectthread,
-    ontoggle
+    onselectthread
   }: {
     subagent: SubagentView
     fallbackTool?: Tool
@@ -30,12 +30,12 @@
     ondiscardworktree?: (id: string) => void
     onopenasthread?: (id: string) => void
     onselectthread?: (threadId: string) => void
-    ontoggle?: (expanded: boolean) => void
   } = $props()
 
   let active = $derived(isSubagentActive(subagent))
   let running = $derived(subagent.status === 'starting' || subagent.status === 'running')
   let canStop = $derived(active && subagent.canCancel !== false && !!onstop)
+  let canManageWorktree = $derived(!!subagent.worktree && !subagent.worktreeApplied && !active && !subagent.promotedThreadId)
   let step = $derived(subagentStep(subagent))
   let title = $derived(subagent.title?.trim() || subagent.task.trim() || 'Subagent')
   let showTask = $derived(!!subagent.task.trim() && subagent.task.trim() !== title)
@@ -54,15 +54,8 @@
   let canMessage = $derived(subagent.origin !== 'native' && !subagent.promotedThreadId && !!onmessage)
   let canSendFollowUp = $derived(canMessage && (!running || !!subagent.steerable))
 
-  let now = $state(Date.now())
-  $effect(() => {
-    if (!active) return
-    now = Date.now()
-    const timer = setInterval(() => now = Date.now(), 1000)
-    return () => clearInterval(timer)
-  })
-
-  let elapsed = $derived(duration(Math.max(0, (active ? now : (subagent.finishedAt ?? now)) - subagent.startedAt)))
+  const ticker = useTicker(() => active)
+  let elapsed = $derived(duration(Math.max(0, (active ? ticker.now : (subagent.finishedAt ?? ticker.now)) - subagent.startedAt)))
 
   // Quiet 1–2 line live tail while collapsed and running.
   let tail = $derived.by(() => {
@@ -89,50 +82,17 @@
   )
 
   let followUp = $state('')
-  let copyStatus = $state<'ok' | 'failed'>()
-  let copiedFile = $state<{ path: string; failed?: boolean }>()
-
-  $effect(() => {
-    if (!copyStatus) return
-    const timer = setTimeout(() => copyStatus = undefined, 2000)
-    return () => clearTimeout(timer)
-  })
-
-  $effect(() => {
-    if (!copiedFile) return
-    const timer = setTimeout(() => copiedFile = undefined, 2000)
-    return () => clearTimeout(timer)
-  })
+  const summaryCopy = createCopyState(2000)
+  const fileCopy = createCopyState<string>(2000)
 
   function toggleCard(event: MouseEvent) {
     event.preventDefault()
-    const next = !subagent.expanded
-    subagent.expanded = next
-    ontoggle?.(next)
+    subagent.expanded = !subagent.expanded
   }
 
   function toggleMessage(event: MouseEvent, message: Message) {
     event.preventDefault()
     message.expanded = !message.expanded
-  }
-
-  async function copySummary() {
-    if (!summaryText) return
-    try {
-      await window.nimbus.copyText(summaryText)
-      copyStatus = 'ok'
-    } catch {
-      copyStatus = 'failed'
-    }
-  }
-
-  async function copyFile(path: string) {
-    try {
-      await window.nimbus.copyText(path)
-      copiedFile = { path }
-    } catch {
-      copiedFile = { path, failed: true }
-    }
   }
 
   function submitFollowUp(event: SubmitEvent) {
@@ -143,6 +103,18 @@
     onmessage?.(subagent.id, text)
   }
 </script>
+
+{#snippet toolRow(tool: Tool, message: Message)}
+  {#if tool.status === 'failed'}<CircleAlert size={14} />
+  {:else if tool.status === 'completed'}<Check size={14} />
+  {:else}<Terminal size={14} />{/if}
+  <span class="truncate">{message.text}</span>
+  {#if tool.status && tool.status !== 'completed'}
+    <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
+      {(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}
+    </small>
+  {/if}
+{/snippet}
 
 <div class={['subagent-card', subagent.status, { 'has-stop': canStop }]} role="region" aria-label={'Subagent: ' + title}>
   <details open={subagent.expanded}>
@@ -224,11 +196,11 @@
             {#if subagent.touchedFiles?.length}
               <div class="files" role="group" aria-label="Touched files">
                 {#each subagent.touchedFiles as file (file)}
-                  <button type="button" class="file-chip" title={'Copy path: ' + file} onclick={() => copyFile(file)}>
+                  <button type="button" class="file-chip" title={'Copy path: ' + file} onclick={() => fileCopy.copy(file, file)}>
                     <FileCode size={12} />
                     <code class="truncate">{file}</code>
-                    {#if copiedFile?.path === file}
-                      <span class={{ failed: copiedFile.failed }}>{copiedFile.failed ? 'Failed' : 'Copied'}</span>
+                    {#if fileCopy.key === file && (fileCopy.status === 'ok' || fileCopy.status === 'failed')}
+                      <span class={{ failed: fileCopy.status === 'failed' }}>{fileCopy.status === 'failed' ? 'Failed' : 'Copied'}</span>
                     {/if}
                   </button>
                 {/each}
@@ -238,7 +210,7 @@
         {/if}
 
         {#if subagent.error}
-          <p class="error" role="alert"><CircleAlert size={14} /><span>{subagent.error}</span></p>
+          <p class="ui-alert" role="alert"><CircleAlert size={14} /><span>{subagent.error}</span></p>
         {/if}
 
         <div class="transcript" role="log" aria-label="Subagent activity">
@@ -262,15 +234,7 @@
                 <details class="nested" open={message.expanded}>
                   <summary onclick={event => toggleMessage(event, message)}>
                     <span class={['step-row', { failure: tool.status === 'failed' }]}>
-                      {#if tool.status === 'failed'}<CircleAlert size={14} />
-                      {:else if tool.status === 'completed'}<Check size={14} />
-                      {:else}<Terminal size={14} />{/if}
-                      <span class="truncate">{message.text}</span>
-                      {#if tool.status && tool.status !== 'completed'}
-                        <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
-                          {(tool.status === 'pending' && message.output ? 'in_progress' : tool.status).replaceAll('_', ' ')}
-                        </small>
-                      {/if}
+                      {@render toolRow(tool, message)}
                     </span>
                     <ChevronDown size={14} />
                   </summary>
@@ -282,15 +246,7 @@
                 </details>
               {:else}
                 <div class={['step-row', { failure: tool.status === 'failed' }]}>
-                  {#if tool.status === 'failed'}<CircleAlert size={14} />
-                  {:else if tool.status === 'completed'}<Check size={14} />
-                  {:else}<Terminal size={14} />{/if}
-                  <span class="truncate">{message.text}</span>
-                  {#if tool.status && tool.status !== 'completed'}
-                    <small class="ui-badge" data-tone={tool.status === 'failed' ? 'danger' : isToolRunning(tool) ? 'accent' : undefined}>
-                      {tool.status.replaceAll('_', ' ')}
-                    </small>
-                  {/if}
+                  {@render toolRow(tool, message)}
                 </div>
               {/if}
             {:else if message.plan}
@@ -362,14 +318,14 @@
           </form>
         {/if}
 
-        {#if canStop || (subagent.worktree && !subagent.worktreeApplied && !active && !subagent.promotedThreadId && (onapplyworktree || ondiscardworktree)) || (subagent.promotedThreadId && onselectthread) || (subagent.origin !== 'native' && onopenasthread) || summaryText}
+        {#if canStop || (canManageWorktree && (onapplyworktree || ondiscardworktree)) || (subagent.promotedThreadId && onselectthread) || (subagent.origin !== 'native' && onopenasthread) || summaryText}
           <div class="footer">
             {#if canStop}
               <button type="button" class="ui-button danger" onclick={() => onstop?.(subagent.id)}>
                 <Square size={12} fill="currentColor" />Stop
               </button>
             {/if}
-            {#if subagent.worktree && !subagent.worktreeApplied && !active && !subagent.promotedThreadId}
+            {#if canManageWorktree}
               {#if onapplyworktree}
                 <button type="button" class="ui-button accent" onclick={() => onapplyworktree(subagent.id)}>
                   Apply to project
@@ -393,9 +349,9 @@
               </button>
             {/if}
             {#if summaryText}
-              <button type="button" class="ui-button copy-btn" onclick={copySummary}>
+              <button type="button" class="ui-button copy-btn" onclick={() => summaryCopy.copy(summaryText)}>
                 <Copy size={13} />
-                {#if copyStatus === 'ok'}Copied{:else if copyStatus === 'failed'}Copy failed{:else}Copy summary{/if}
+                {#if summaryCopy.status === 'ok'}Copied{:else if summaryCopy.status === 'failed'}Copy failed{:else}Copy summary{/if}
               </button>
             {/if}
           </div>
@@ -535,18 +491,7 @@
   .file-chip code { color: var(--text); }
   .file-chip span { color: var(--success); font-weight: 500; }
   .file-chip span.failed { color: var(--danger); }
-
-  .error {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-md);
-    font-size: var(--text-sm);
-    color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 8%, transparent);
-    overflow-wrap: anywhere;
-  }
+  .body > .ui-alert { align-items: baseline; font-size: var(--text-sm); }
 
   .transcript {
     max-height: 45dvh;
@@ -629,7 +574,6 @@
     font-size: var(--text-sm);
     color: var(--text);
   }
-  .followup input::placeholder { color: var(--muted); }
   .followup .send { color: var(--accent); }
   .followup .send:disabled { opacity: .4; }
 
@@ -643,8 +587,7 @@
     user-select: none;
   }
   .footer .accent { color: var(--accent); }
-  .footer .discard:hover:enabled, .footer .danger { color: var(--danger); }
-  .footer .danger:hover:enabled { background: var(--diff-remove); }
+  .footer .discard:hover:enabled { color: var(--danger); }
   .copy-btn { margin-left: auto; }
 
   @container (max-width: 560px) {

@@ -60,9 +60,7 @@
     margin: 8px 0 0;
     padding: var(--space-4);
     -webkit-app-region: no-drag;
-    transition: opacity var(--fast) var(--ease-out);
   }
-  @starting-style { .confirm:popover-open { opacity: 0; } }
   strong { font-weight: 600; }
   p { margin-top: var(--space-2); color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
   .actions { display: flex; justify-content: end; gap: var(--space-2); margin-top: var(--space-4); }

@@ -41,8 +41,6 @@
   let allThreads = $state(false)
   let open = $derived(pull?.threads.filter(thread => !thread.resolved) ?? [])
   let resolved = $derived(pull?.threads.filter(thread => thread.resolved) ?? [])
-  // What the person wrote isn't something to act on.
-  let feedback = $derived(pull?.comments.filter(comment => comment.text) ?? [])
   let path = $derived(repository.path)
   let onBase = $derived(!!status.branch && status.branch === status.base)
   let drafting = $derived(repository.drafting?.kind === 'pull')
@@ -150,6 +148,11 @@
   </button>
 {/snippet}
 
+{#snippet reviewThread(thread: ReviewThread)}
+  <ReviewThreadView {thread} busy={!!working} onreply={text => change('reply', () => api.replyToThread(path, thread.id, text))}
+    onresolve={() => change('resolve', () => api.resolveThread(path, thread.id, !thread.resolved))} onsend={() => sendFeedback([thread], [])} />
+{/snippet}
+
 {#if status.remote}
   <section aria-label="Pull request">
     {#if !repository.pull}
@@ -227,7 +230,7 @@
             <span class={check.state} title={check.state}>
               {#if check.state === 'passed'}<CircleCheck size={16} />{:else if check.state === 'failed'}<CircleX size={16} />{:else if check.state === 'running'}<Clock3 size={16} />{:else}<CircleMinus size={16} />{/if}
             </span>
-            <span class="name truncate" title={[check.name, check.detail].filter(Boolean).join(' · ')}>{check.name}<span class="spoken"> {check.state}</span></span>
+            <span class="name truncate" title={[check.name, check.detail].filter(Boolean).join(' · ')}>{check.name}<span class="sr-only"> {check.state}</span></span>
             {#if check.state === 'failed'}<button class="ui-button" disabled={!!working} aria-label={'Send ' + check.name + ' to agent'} onclick={() => sendChecks([check])}>{working === 'checks' ? 'Reading…' : 'Send to agent'}</button>{/if}
             {#if check.url?.startsWith('https://')}{@render page(check.url, 'Open ' + check.name)}{/if}
           </li>
@@ -248,17 +251,15 @@
       {/if}
       {#each open as thread, index (thread.id)}
         <div hidden={!allThreads && index >= threadLimit}>
-          <ReviewThreadView {thread} busy={!!working} onreply={text => change('reply', () => api.replyToThread(path, thread.id, text))}
-            onresolve={() => change('resolve', () => api.resolveThread(path, thread.id, true))} onsend={() => sendFeedback([thread], [])} />
+          {@render reviewThread(thread)}
         </div>
       {/each}
-      {#each pull.comments.filter(item => item.verdict || feedback.includes(item)) as item (item.id)}{@render comment(item)}{/each}
+      {#each pull.comments.filter(item => item.verdict || item.text) as item (item.id)}{@render comment(item)}{/each}
       {#if resolved.length}
         <details>
           <summary><CircleCheck size={15} />{resolved.length} resolved</summary>
           {#each resolved as thread (thread.id)}
-            <ReviewThreadView {thread} busy={!!working} onreply={text => change('reply', () => api.replyToThread(path, thread.id, text))}
-              onresolve={() => change('resolve', () => api.resolveThread(path, thread.id, false))} onsend={() => sendFeedback([thread], [])} />
+            {@render reviewThread(thread)}
           {/each}
         </details>
       {/if}
@@ -328,7 +329,6 @@
   .failed { color: var(--danger); }
   .running, .changes, .warning { color: var(--warning); }
   .skipped, .none { color: var(--muted); }
-  .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   h3 .icon, h3 .end { margin-left: auto; }
   .title { font-size: var(--text-body); font-weight: 550; user-select: text; }
   .title + button { margin-top: var(--space-2); }

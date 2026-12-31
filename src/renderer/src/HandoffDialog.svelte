@@ -1,6 +1,17 @@
 <script lang="ts" module>
   import type { AgentId, HandoffMode, Setting, SubagentMode } from '../../shared/bridge'
 
+  export interface HandoffPreset {
+    intent?: 'thread' | 'subagent'
+    goal?: string
+    brief?: string
+    target?: AgentId | 'claude-terminal'
+    mode?: HandoffMode
+    isolateWorktree?: boolean
+    seedDirtyChanges?: boolean
+    suggestionId?: string
+  }
+
   export interface HandoffConfirmOptions {
     target: AgentId | 'claude-terminal'
     mode: HandoffMode
@@ -21,9 +32,8 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from 'svelte'
   import {
-    Check, ChevronDown, ChevronRight, CircleAlert, Copy, GitBranch, LoaderCircle, Sparkles, Terminal
+    Check, ChevronDown, ChevronRight, CircleAlert, Copy, GitBranch, LoaderCircle, Terminal
   } from '@lucide/svelte'
   import {
     agentIds,
@@ -35,8 +45,9 @@
     type Settings,
     type Workspace
   } from '../../shared/bridge'
-  import { agents, contextModes, errorText, formatCapsuleMarkdown, type Thread } from './workspace'
+  import { agents, contextModes, formatCapsuleMarkdown, handoffModeLabel, type Thread } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
+  import DistillControls from './DistillControls.svelte'
 
   let {
     workspace,
@@ -46,14 +57,7 @@
     error = '',
     recommendedAgent,
     canArchiveSource = false,
-    defaultTarget,
-    initialIntent,
-    initialGoal,
-    initialBrief,
-    initialTarget,
-    initialMode,
-    initialIsolateWorktree,
-    initialSeedDirtyChanges,
+    preset,
     ondistill,
     oncanceldistill,
     onloadtargetsettings,
@@ -67,14 +71,7 @@
     error?: string
     recommendedAgent?: AgentId
     canArchiveSource?: boolean
-    defaultTarget?: AgentId | 'claude-terminal'
-    initialIntent?: 'thread' | 'subagent'
-    initialGoal?: string
-    initialBrief?: string
-    initialTarget?: AgentId | 'claude-terminal'
-    initialMode?: HandoffMode
-    initialIsolateWorktree?: boolean
-    initialSeedDirtyChanges?: boolean
+    preset?: HandoffPreset
     ondistill?: (goal: string, agent: AgentId) => Promise<HandoffDistillResult>
     oncanceldistill?: () => void
     onloadtargetsettings?: (agent: AgentId) => Promise<Settings | undefined>
@@ -101,7 +98,7 @@
   let availableAgents = $derived(agentIds.filter(a => chatAvailable(workspace.launchers[a])))
 
   function pickDefaultTarget(forIntent: 'thread' | 'subagent' = 'thread'): AgentId | 'claude-terminal' {
-    const preferred = initialTarget ?? defaultTarget
+    const preferred = preset?.target
     if (preferred) {
       if (preferred === 'claude-terminal') {
         if (forIntent === 'thread' && workspace.claudeTerminal) return preferred
@@ -159,9 +156,7 @@
   let briefMode = $state<'generated' | 'distilled' | 'edited'>('generated')
   let briefText = $state('')
   let distilling = $state(false)
-  let distillingAgent = $state<AgentId>()
-  let distillError = $state('')
-  let distillToken = 0
+  let distillControls = $state<DistillControls>()
 
   let settingsCache = $state<Partial<Record<AgentId, Settings | null>>>({})
   let loadingSettingsFor = $state<AgentId>()
@@ -174,7 +169,7 @@
   $effect(() => {
     if (!capsule || capsule === seeded) return
     seeded = capsule
-    const nextIntent: 'thread' | 'subagent' = initialIntent ?? 'thread'
+    const nextIntent: 'thread' | 'subagent' = preset?.intent ?? 'thread'
     intent = nextIntent
     const nextTarget = pickDefaultTarget(nextIntent)
     target = nextTarget
@@ -182,14 +177,14 @@
       ? [nextTarget]
       : availableAgents.slice(0, 1)
     multiSelect = false
-    goal = initialGoal !== undefined ? initialGoal : capsule.objective
+    goal = preset?.goal !== undefined ? preset.goal : capsule.objective
     decisionsList = capsule.decisions
     negativeSpaceList = capsule.negativeSpace
     selectedDecisions = capsule.decisions.map(d => d.id)
     selectedNegativeSpace = capsule.negativeSpace.map(n => n.id)
     includeGit = capsule.git.isRepo
     const nextHasHead = capsule.git.hasHead !== false
-    let nextMode: HandoffMode = initialMode ?? 'capsule'
+    let nextMode: HandoffMode = preset?.mode ?? 'capsule'
     if (nextMode === 'fork' && (nextIntent === 'subagent' || !isAgentForkable(capsule, nextTarget))) {
       nextMode = 'capsule'
     }
@@ -197,13 +192,13 @@
     subagentMode = 'read-only'
     isolateWorktree =
       nextTarget !== 'claude-terminal' && capsule.git.isRepo && nextHasHead
-        ? (initialIsolateWorktree ?? false)
+        ? (preset?.isolateWorktree ?? false)
         : false
-    worktreeTouched = initialIsolateWorktree !== undefined
-    seedDirtyChanges = initialSeedDirtyChanges ?? true
+    worktreeTouched = preset?.isolateWorktree !== undefined
+    seedDirtyChanges = preset?.seedDirtyChanges ?? true
     archiveSource = false
-    if (initialBrief?.trim()) {
-      briefText = initialBrief
+    if (preset?.brief?.trim()) {
+      briefText = preset.brief
       briefMode = 'edited'
       briefExpanded = true
     } else {
@@ -211,9 +206,7 @@
       briefMode = 'generated'
       briefExpanded = false
     }
-    distillError = ''
-    distilling = false
-    distillingAgent = undefined
+    distillControls?.reset()
   })
 
   let currentTarget = $derived<AgentId | 'claude-terminal'>(target ?? pickDefaultTarget(intent))
@@ -261,23 +254,13 @@
           : availableAgents[0]
   )
 
-  let effectiveCapsule = $derived.by<HandoffCapsule | undefined>(() => {
-    if (!capsule) return undefined
-    return {
-      ...capsule,
-      objective: goal.trim() || capsule.objective,
-      decisions: decisionsList,
-      negativeSpace: negativeSpaceList
-    }
-  })
-
   let generatedBrief = $derived.by(() => {
-    if (!effectiveCapsule) return ''
+    if (!capsule) return ''
     return formatCapsuleMarkdown(
-      effectiveCapsule,
+      { ...capsule, objective: goal.trim() || capsule.objective, decisions: decisionsList, negativeSpace: negativeSpaceList },
       showDecisions ? selectedDecisions : [],
       selectedNegativeSpace,
-      !!effectiveCapsule.git.isRepo && includeGit,
+      capsule.git.isRepo && includeGit,
       { includeReplies: effectiveMode !== 'cold-read' }
     )
   })
@@ -318,13 +301,13 @@
     if (!capsule) return ''
     const parts: string[] = []
     if (!isTerminalTarget && effectiveMode === 'fork') {
-      parts.push('Full history')
+      parts.push(handoffModeLabel('fork'))
     } else {
       const modeLabel = isTerminalTarget || effectiveMode === 'capsule'
-        ? contextModes.relay.label
-        : effectiveMode === 'full'
-          ? contextModes.full.label
-          : `${contextModes['cold-read'].label} (read-only)`
+        ? handoffModeLabel('capsule')
+        : effectiveMode === 'cold-read'
+          ? `${handoffModeLabel('cold-read')} (read-only)`
+          : handoffModeLabel(effectiveMode)
       parts.push(modeLabel)
       const files = capsule.git.changedFiles.length
       if (capsule.git.isRepo && includeGit) parts.push(files + (files === 1 ? ' changed file' : ' changed files'))
@@ -343,9 +326,7 @@
       isolateWorktree = false
       worktreeTouched = false
     } else {
-      if (mode === 'fork' && !isAgentForkable(capsule, next)) {
-        mode = 'capsule'
-      }
+      if (mode === 'fork' && !isAgentForkable(capsule, next)) mode = 'capsule'
       if (!selectedTargets.includes(next)) selectedTargets = [next]
     }
   }
@@ -354,17 +335,11 @@
     if (intent === next) return
     intent = next
     if (next === 'subagent') {
-      if (currentTarget === 'claude-terminal') {
-        target = pickDefaultTarget('subagent')
-      }
+      if (currentTarget === 'claude-terminal') target = pickDefaultTarget('subagent')
       if (mode === 'fork') mode = 'capsule'
-      if (subagentMode === 'edit' && canCreateWorktree && !worktreeTouched) {
-        isolateWorktree = true
-      }
-    } else {
-      if (!worktreeTouched && subagentMode === 'edit' && isolateWorktree) {
-        isolateWorktree = initialIsolateWorktree ?? false
-      }
+      if (subagentMode === 'edit' && canCreateWorktree && !worktreeTouched) isolateWorktree = true
+    } else if (!worktreeTouched && subagentMode === 'edit' && isolateWorktree) {
+      isolateWorktree = preset?.isolateWorktree ?? false
     }
   }
 
@@ -374,8 +349,8 @@
     if (next === 'edit') {
       if (mode === 'cold-read') mode = 'capsule'
       if (canCreateWorktree && !worktreeTouched) isolateWorktree = true
-    } else {
-      if (!worktreeTouched) isolateWorktree = initialIsolateWorktree ?? false
+    } else if (!worktreeTouched) {
+      isolateWorktree = preset?.isolateWorktree ?? false
     }
   }
 
@@ -394,15 +369,7 @@
     }
   }
 
-  function toggleTarget(agent: AgentId, checked: boolean) {
-    if (checked) {
-      selectedTargets = selectedTargets.includes(agent) ? selectedTargets : [...selectedTargets, agent]
-    } else {
-      selectedTargets = selectedTargets.filter(a => a !== agent)
-    }
-  }
-
-  function toggleItem(list: string[], id: string, checked: boolean) {
+  function toggleItem<T>(list: T[], id: T, checked: boolean): T[] {
     if (checked) return list.includes(id) ? list : [...list, id]
     return list.filter(item => item !== id)
   }
@@ -424,55 +391,26 @@
     briefMode = 'generated'
   }
 
-  function cancelDistill() {
-    if (!distilling) return
-    distillToken++
-    distilling = false
-    distillingAgent = undefined
-    oncanceldistill?.()
-  }
-
-  async function runDistill() {
-    if (!ondistill || !distillAgent || distilling) return
-    const agent = distillAgent
-    const token = ++distillToken
-    distilling = true
-    distillingAgent = agent
-    distillError = ''
-    try {
-      const result = await ondistill(goal.trim() || capsule?.objective || '', agent)
-      if (token !== distillToken) return
-      if (result.objective.trim()) goal = result.objective.trim()
-      if (result.decisions.length) {
-        decisionsList = result.decisions.map((summary, i) => ({ id: `distilled-d-${i}`, summary }))
-        selectedDecisions = decisionsList.map(d => d.id)
-      }
-      if (result.negativeSpace.length) {
-        negativeSpaceList = result.negativeSpace.map((summary, i) => ({
-          id: `distilled-n-${i}`,
-          kind: inferNegKind(summary),
-          summary
-        }))
-        selectedNegativeSpace = negativeSpaceList.map(n => n.id)
-      }
-      if (result.brief.trim()) {
-        briefText = result.brief
-        briefMode = 'distilled'
-        briefExpanded = true
-      }
-    } catch (e) {
-      if (token === distillToken) distillError = errorText(e)
-    } finally {
-      if (token === distillToken) {
-        distilling = false
-        distillingAgent = undefined
-      }
+  function applyDistill(result: HandoffDistillResult) {
+    if (result.objective.trim()) goal = result.objective.trim()
+    if (result.decisions.length) {
+      decisionsList = result.decisions.map((summary, i) => ({ id: `distilled-d-${i}`, summary }))
+      selectedDecisions = decisionsList.map(d => d.id)
+    }
+    if (result.negativeSpace.length) {
+      negativeSpaceList = result.negativeSpace.map((summary, i) => ({
+        id: `distilled-n-${i}`,
+        kind: inferNegKind(summary),
+        summary
+      }))
+      selectedNegativeSpace = negativeSpaceList.map(n => n.id)
+    }
+    if (result.brief.trim()) {
+      briefText = result.brief
+      briefMode = 'distilled'
+      briefExpanded = true
     }
   }
-
-  onDestroy(() => {
-    if (distilling) oncanceldistill?.()
-  })
 
   function submit(sendNow: boolean) {
     if (!canSubmit) return
@@ -526,8 +464,8 @@
       <span>Gathering context…</span>
     </div>
   {:else if error}
-    <p class="error" role="alert"><CircleAlert size={15} /><span>{error}</span></p>
-    <div class="actions">
+    <p class="ui-alert" role="alert"><CircleAlert size={15} /><span>{error}</span></p>
+    <div class="ui-dialog-actions">
       <button type="button" class="ui-button" onclick={oncancel}>Close</button>
     </div>
   {:else if capsule}
@@ -550,65 +488,41 @@
           <small>{selectedTargets.length} selected</small>
         {/if}
       </span>
-      {#if multiSelect}
-        <div class="targets" role="group" aria-label="Target agents">
-          {#each agentIds as agent (agent)}
-            {const avail = $derived(chatAvailable(workspace.launchers[agent]))}
-            {const room = $derived(avail && agent === recommendedAgent)}
-            {const checked = $derived(selectedTargets.includes(agent))}
-            <label class={['target', { picked: checked && avail }]}
-              title={!avail ? `${agents[agent].name} isn’t available` : room ? `${agents[agent].name} has room` : agents[agent].name}>
-              <input type="checkbox" {checked} disabled={!avail}
-                onchange={e => toggleTarget(agent, e.currentTarget.checked)} />
-              <AgentIcon {agent} />
-              <span>{agents[agent].name}</span>
-              {#if checked && avail}
-                <Check size={13} class="picked" />
-              {/if}
-              {#if room}
-                <small class="room">Has room</small>
-              {:else if !avail}
-                <small class="muted">Unavailable</small>
-              {/if}
-            </label>
-          {/each}
-          {#if intent === 'thread' && workspace.claudeTerminal}
-            <label class="target" title="Claude Code terminal can only be targeted on its own">
-              <input type="checkbox" checked={false} disabled />
-              <Terminal size={16} />
-              <span>Claude Code terminal</span>
-              <small class="muted">Single only</small>
-            </label>
-          {/if}
-        </div>
-      {:else}
-        <div class="targets" role="radiogroup" aria-label="Target agent">
-          {#each agentIds as agent (agent)}
-            {const avail = $derived(chatAvailable(workspace.launchers[agent]))}
-            {const room = $derived(avail && agent === recommendedAgent)}
-            <label class="target"
-              title={!avail ? `${agents[agent].name} isn’t available` : room ? `${agents[agent].name} has room` : agents[agent].name}>
-              <input type="radio" name="handoff-target" checked={currentTarget === agent} disabled={!avail}
-                onchange={() => selectTarget(agent)} />
-              <AgentIcon {agent} />
-              <span>{agents[agent].name}</span>
-              {#if room}
-                <small class="room">Has room</small>
-              {:else if !avail}
-                <small class="muted">Unavailable</small>
-              {/if}
-            </label>
-          {/each}
-          {#if intent === 'thread' && workspace.claudeTerminal}
-            <label class="target">
-              <input type="radio" name="handoff-target" checked={isTerminalTarget}
-                onchange={() => selectTarget('claude-terminal')} />
-              <Terminal size={16} />
-              <span>Claude Code terminal</span>
-            </label>
-          {/if}
-        </div>
-      {/if}
+      <div class="targets" role={multiSelect ? 'group' : 'radiogroup'} aria-label={multiSelect ? 'Target agents' : 'Target agent'}>
+        {#each agentIds as agent (agent)}
+          {const avail = $derived(chatAvailable(workspace.launchers[agent]))}
+          {const room = $derived(avail && agent === recommendedAgent)}
+          {const checked = $derived(multiSelect ? selectedTargets.includes(agent) : currentTarget === agent)}
+          <label class={['target', { picked: multiSelect && checked && avail }]}
+            title={!avail ? `${agents[agent].name} isn’t available` : room ? `${agents[agent].name} has room` : agents[agent].name}>
+            <input type={multiSelect ? 'checkbox' : 'radio'} name={multiSelect ? undefined : 'handoff-target'}
+              {checked} disabled={!avail}
+              onchange={e => multiSelect
+                ? selectedTargets = toggleItem(selectedTargets, agent, e.currentTarget.checked)
+                : selectTarget(agent)} />
+            <AgentIcon {agent} />
+            <span>{agents[agent].name}</span>
+            {#if multiSelect && checked && avail}
+              <Check size={13} class="picked" />
+            {/if}
+            {#if room}
+              <small class="room">Has room</small>
+            {:else if !avail}
+              <small class="muted">Unavailable</small>
+            {/if}
+          </label>
+        {/each}
+        {#if intent === 'thread' && workspace.claudeTerminal}
+          <label class="target" title={multiSelect ? 'Claude Code terminal can only be targeted on its own' : undefined}>
+            <input type={multiSelect ? 'checkbox' : 'radio'} name={multiSelect ? undefined : 'handoff-target'}
+              checked={!multiSelect && isTerminalTarget} disabled={multiSelect}
+              onchange={() => selectTarget('claude-terminal')} />
+            <Terminal size={16} />
+            <span>Claude Code terminal</span>
+            {#if multiSelect}<small class="muted">Single only</small>{/if}
+          </label>
+        {/if}
+      </div>
       {#if isTerminalTarget}
         <p class="muted">Paste the copied brief into Claude Code yourself. Nothing is sent automatically.</p>
       {:else if thread.terminal}
@@ -618,7 +532,7 @@
 
     <section>
       <label class="label" for="handoff-goal">Next goal</label>
-      <textarea id="handoff-goal" rows="2"
+      <textarea id="handoff-goal" class="ui-field" rows="2"
         placeholder={intent === 'subagent' ? 'What should the subagent do?' : 'What should the next agent do?'}
         bind:value={goal}></textarea>
     </section>
@@ -658,7 +572,7 @@
             {#if capsule.git.isRepo}
               <div class="git-box">
                 <div class="git-row">
-                  <label class="check inline">
+                  <label class="ui-check inline">
                     <input type="checkbox" bind:checked={includeGit} />
                     <span>Include Git</span>
                     <span class="branch">
@@ -689,7 +603,7 @@
               <div class="group">
                 <span class="label">Plan <small>{selectedDecisions.length} of {decisionsList.length} included</small></span>
                 {#each decisionsList as decision (decision.id)}
-                  <label class="check">
+                  <label class="ui-check">
                     <input type="checkbox" checked={selectedDecisions.includes(decision.id)}
                       onchange={e => selectedDecisions = toggleItem(selectedDecisions, decision.id, e.currentTarget.checked)} />
                     <span>{decision.summary}</span>
@@ -702,7 +616,7 @@
               <div class="group">
                 <span class="label">What went wrong <small>{selectedNegativeSpace.length} of {negativeSpaceList.length} included</small></span>
                 {#each negativeSpaceList as item (item.id)}
-                  <label class="check">
+                  <label class="ui-check">
                     <input type="checkbox" checked={selectedNegativeSpace.includes(item.id)}
                       onchange={e => selectedNegativeSpace = toggleItem(selectedNegativeSpace, item.id, e.currentTarget.checked)} />
                     <span class="ui-badge" data-tone={item.kind === 'error' || item.kind === 'rejected-review' ? 'danger' : 'warning'}>{negLabels[item.kind]}</span>
@@ -730,7 +644,7 @@
                   {const selectId = `${uid}-setting-${key}`}
                   <div class="select-field">
                     <label for={selectId}>{settingLabels[key]}</label>
-                    <div class="select-wrap">
+                    <div class="ui-select">
                       <select id={selectId}
                         disabled={lockedMode}
                         aria-describedby={lockedMode ? `${uid}-readonly-note` : undefined}
@@ -762,7 +676,7 @@
             {#if canIsolate}
               <div class="worktree-group">
                 <div class="worktree-row">
-                  <label class="check">
+                  <label class="ui-check">
                     <input type="checkbox"
                       checked={hasGitHead && isolateWorktree}
                       disabled={!hasGitHead}
@@ -775,7 +689,7 @@
                   {/if}
                 </div>
                 {#if canCreateWorktree && isolateWorktree && hasDirtyFiles}
-                  <label class="check nested">
+                  <label class="ui-check nested">
                     <input type="checkbox" bind:checked={seedDirtyChanges} />
                     <span>Copy uncommitted changes into worktree</span>
                   </label>
@@ -783,7 +697,7 @@
               </div>
             {/if}
             {#if showArchive}
-              <label class="check">
+              <label class="ui-check">
                 <input type="checkbox" bind:checked={archiveSource} />
                 <span>Archive source thread</span>
               </label>
@@ -795,11 +709,11 @@
 
     <div class="delivery">
       <div class="delivery-row">
-        <div class="segmented" role="group" aria-label="Handoff destination">
+        <div class="ui-segmented" role="group" aria-label="Handoff destination">
           <button type="button" aria-pressed={intent === 'thread'} onclick={() => setIntent('thread')}>New thread</button>
           <button type="button" aria-pressed={intent === 'subagent'} onclick={() => setIntent('subagent')}>Subagent</button>
         </div>
-        <label class="check inline multi-toggle"
+        <label class="ui-check inline multi-toggle"
           title={availableAgents.length < 2 ? 'Requires at least two available agents' : 'Run across multiple agents in parallel'}>
           <input type="checkbox" checked={multiSelect} disabled={availableAgents.length < 2}
             onchange={e => setMultiSelect(e.currentTarget.checked)} />
@@ -809,7 +723,7 @@
 
       {#if intent === 'subagent'}
         <div class="subagent-row">
-          <div class="segmented compact" role="group" aria-label="Subagent permissions">
+          <div class="ui-segmented compact" role="group" aria-label="Subagent permissions">
             <button type="button" aria-pressed={subagentMode === 'read-only'} onclick={() => setSubagentMode('read-only')}>Read-only</button>
             <button type="button" aria-pressed={subagentMode === 'edit'} onclick={() => setSubagentMode('edit')}>Can edit</button>
           </div>
@@ -828,49 +742,40 @@
 
     {#if isTerminalTarget || effectiveMode !== 'fork'}
       <div class="brief-section">
-        <div class="brief-bar">
-          <button type="button" class="toggle-stat" aria-expanded={briefExpanded}
-            onclick={() => briefExpanded = !briefExpanded}>
-            {#if briefExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-            <span>Brief preview</span>
-          </button>
-          {#if briefMode === 'distilled'}
-            <span class="ui-badge" data-tone="accent">Distilled</span>
-          {:else if briefMode === 'edited'}
-            <span class="ui-badge">Edited</span>
-          {/if}
-          {#if briefMode !== 'generated'}
-            <button type="button" class="link-btn" onclick={resetBrief}>Reset</button>
-          {/if}
-          {#if ondistill && distillAgent}
-            <div class="distill-controls">
-              {#if distilling}
-                <span class="distill-status" role="status">
-                  <LoaderCircle size={14} class="spin" />
-                  <span>Distilling{distillingAgent ? ` with ${agents[distillingAgent].name}` : ''}…</span>
-                </span>
-                <button type="button" class="ui-button compact" onclick={cancelDistill}>Cancel</button>
-              {:else}
-                <button type="button" class="ui-button compact" onclick={runDistill}>
-                  <Sparkles size={14} />Distill with {agents[distillAgent].name}
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </div>
-        {#if distillError}
-          <p class="error compact" role="alert"><CircleAlert size={14} /><span>{distillError}</span></p>
-        {/if}
+        <DistillControls
+          bind:this={distillControls}
+          bind:busy={distilling}
+          canReset={briefMode !== 'generated'}
+          onreset={resetBrief}
+          label={distillAgent ? `Distill with ${agents[distillAgent].name}` : 'Distill'}
+          busyLabel={distillAgent ? `Distilling with ${agents[distillAgent].name}…` : 'Distilling…'}
+          ondistill={ondistill && distillAgent ? () => ondistill(goal.trim() || capsule.objective, distillAgent!) : undefined}
+          onapply={applyDistill}
+          oncancel={oncanceldistill}
+        >
+          {#snippet lead()}
+            <button type="button" class="toggle-stat" aria-expanded={briefExpanded}
+              onclick={() => briefExpanded = !briefExpanded}>
+              {#if briefExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+              <span>Brief preview</span>
+            </button>
+            {#if briefMode === 'distilled'}
+              <span class="ui-badge" data-tone="accent">Distilled</span>
+            {:else if briefMode === 'edited'}
+              <span class="ui-badge">Edited</span>
+            {/if}
+          {/snippet}
+        </DistillControls>
         {#if briefExpanded}
-          <label class="visually-hidden" for={`${uid}-brief`}>Brief preview</label>
-          <textarea id={`${uid}-brief`} class="brief" rows="7"
+          <label class="sr-only" for={`${uid}-brief`}>Brief preview</label>
+          <textarea id={`${uid}-brief`} class="ui-field brief" rows="7"
             value={displayedBrief}
             oninput={e => { briefText = e.currentTarget.value; briefMode = 'edited' }}></textarea>
         {/if}
       </div>
     {/if}
 
-    <div class="actions">
+    <div class="ui-dialog-actions">
       {#if intent === 'subagent'}
         <button type="button" class="ui-button" onclick={oncancel}>Cancel</button>
         <button type="button" class="ui-button primary" disabled={!canSubmit} onclick={() => submit(true)}>
@@ -923,36 +828,10 @@
     min-width: 0;
   }
   .branch-banner > :global(svg) { color: var(--accent); }
-  .branch-text {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-2);
-    min-width: 0;
-    flex: 1;
-  }
-  .branch-text strong {
-    color: var(--text);
-    font-weight: 550;
-    white-space: nowrap;
-  }
-  .excerpt {
-    min-width: 0;
-    color: var(--muted);
-  }
-  .loading, .error {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .loading { justify-content: center; }
-  .error {
-    padding: var(--space-3);
-    border-radius: var(--radius-md);
-    color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 8%, transparent);
-    user-select: text;
-  }
-  .error.compact { padding: var(--space-2) var(--space-3); }
+  .branch-text { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; flex: 1; }
+  .branch-text strong { color: var(--text); font-weight: 550; white-space: nowrap; }
+  .excerpt { min-width: 0; color: var(--muted); }
+  .loading { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
   .label, summary {
     display: flex;
     align-items: center;
@@ -993,14 +872,7 @@
   .target.picked:has(small) { grid-template-columns: auto auto auto; }
   .target small { grid-column: 1 / -1; text-align: center; line-height: 1.2; }
   .target :global(.picked) { color: var(--accent); }
-  .target input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    opacity: 0;
-  }
+  .target input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
   .target:has(:disabled) { color: var(--muted); background: none; cursor: default; }
   .target:hover:has(:enabled), .mode:hover { background: var(--hover); }
   .target:has(:checked:enabled), .mode:has(:checked) { background: var(--raised); color: var(--text); }
@@ -1009,30 +881,14 @@
   .mode { flex: 1 1 156px; flex-direction: column; gap: var(--space-1); }
   .mode strong { display: flex; align-items: center; gap: var(--space-2); font-weight: 580; }
   .mode b { font-weight: 520; }
-  textarea {
-    width: 100%;
-    resize: vertical;
-    min-height: 58px;
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    border: 1px solid var(--edge);
-    font-size: var(--text-body);
-  }
-  textarea::placeholder { color: var(--muted); }
-  textarea.brief {
-    min-height: 120px;
-    max-height: 36dvh;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
+  textarea { resize: vertical; min-height: 58px; font-size: var(--text-body); }
+  textarea.brief { min-height: 120px; max-height: 36dvh; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; }
   .context, .options, .target-settings {
     gap: var(--space-3);
     border-top: 1px solid var(--line);
     padding-top: var(--space-3);
   }
-  .git-row, .branch, .options, .worktree-row, .delivery-row, .subagent-row, .brief-bar, .distill-controls, .distill-status {
+  .git-row, .branch, .options, .worktree-row, .delivery-row, .subagent-row {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -1042,13 +898,6 @@
   .branch { min-width: 0; max-width: 100%; font-family: var(--font-mono); color: var(--muted); }
   .toggle-stat { gap: var(--space-1); flex: none; padding: var(--space-1); color: var(--accent); border-radius: var(--radius-sm); }
   .toggle-stat:hover { color: var(--text); background: var(--hover); }
-  .link-btn {
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
-    font-size: var(--text-sm);
-    color: var(--muted);
-  }
-  .link-btn:hover { color: var(--text); background: var(--hover); }
   .diff-stat {
     margin: 0;
     padding: var(--space-2) var(--space-3);
@@ -1059,98 +908,22 @@
     overflow: auto;
     user-select: text;
   }
-  .check {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    cursor: pointer;
-  }
-  .check:has(:disabled) { color: var(--muted); cursor: default; }
-  .check.inline { align-items: center; flex-wrap: wrap; }
-  .check.nested { margin-left: var(--space-5); }
-  .check .ui-badge { flex: none; }
-  input { margin: 0; flex: none; }
-  input:enabled { cursor: pointer; }
-  .check:not(.inline) input { margin-top: 3px; }
+  .ui-check .ui-badge { flex: none; }
+  .mode input { margin: 0; flex: none; cursor: pointer; }
   .options { flex-wrap: wrap; align-items: flex-start; column-gap: var(--space-5); }
-  .worktree-row { flex-wrap: wrap; }
-  .select-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: var(--space-2);
-  }
+  .worktree-row, .delivery-row, .subagent-row { flex-wrap: wrap; }
+  .delivery-row { justify-content: space-between; }
+  .select-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-2); }
   .select-field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
   .select-field label { font-size: var(--text-sm); color: var(--muted); }
-  .select-wrap { position: relative; display: flex; align-items: center; }
-  .select-wrap > :global(svg) { position: absolute; right: 9px; color: var(--muted); pointer-events: none; }
-  .select-wrap select {
-    appearance: none;
-    width: 100%;
-    min-width: 0;
-    padding: 6px 26px 6px 10px;
-    background: var(--selected);
-    border: 1px solid var(--edge);
-    border-radius: var(--radius-md);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    transition: border-color var(--fast);
-  }
-  .select-wrap select:hover:enabled { border-color: var(--edge-strong); }
-  .select-wrap select:disabled { opacity: .65; }
-  .delivery { gap: var(--space-2); }
-  .delivery-row { justify-content: space-between; flex-wrap: wrap; }
-  .subagent-row { flex-wrap: wrap; }
-  .segmented {
-    display: flex;
-    gap: 2px;
-    width: max-content;
-    padding: 2px;
-    background: var(--canvas);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-  }
-  .segmented button {
-    height: 28px;
-    padding: 0 var(--space-3);
-    font-size: var(--text-sm);
-    font-weight: 530;
-    border-radius: var(--radius-sm);
-    color: var(--muted);
-  }
-  .segmented.compact button { height: 26px; padding: 0 10px; }
-  .segmented button:hover { color: var(--text); }
-  .segmented [aria-pressed="true"] { color: var(--text); background: var(--selected); }
+  .select-field select { font-size: var(--text-sm); }
   .multi-toggle { flex: none; color: var(--muted); }
   .multi-toggle:has(:checked) { color: var(--text); }
-  .brief-bar { flex-wrap: wrap; }
-  .distill-controls { margin-left: auto; }
-  .distill-status { color: var(--muted); font-size: var(--text-sm); }
-  .ui-button.compact { min-height: 28px; padding: 2px 10px; }
-  .visually-hidden {
-    position: absolute;
-    clip-path: inset(50%);
-    overflow: hidden;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    border: 0;
-    white-space: nowrap;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--line);
-  }
-  .actions button { min-height: 36px; }
   .group { gap: var(--space-1); }
   @media (max-height: 820px) {
     .handoff:has(details[open]), .choices, .context, .handoff { gap: var(--space-2); }
     section:not(.context), .git-box { gap: var(--space-1); }
-    .choices, .context, .options, .target-settings, .actions { padding-top: var(--space-2); }
+    .choices, .context, .options, .target-settings, .ui-dialog-actions { padding-top: var(--space-2); }
     .mode, .target { padding-block: 6px; }
     .handoff:has(.target small) textarea:not(.brief) { min-height: 50px; padding-block: var(--space-1); }
     .mode { gap: 2px; }
