@@ -27,8 +27,13 @@
     watching = true
     if (turn === 0 && stored.has(id)) {
       // Just loaded. Watch for changes without reading every message of every thread at startup.
-      const { messages, ...rest } = thread
-      JSON.stringify([messages.length, rest])
+      const { messages, subagents, handoffSuggestions: _suggestions, ...rest } = thread
+      JSON.stringify([
+        messages.length,
+        subagents?.length ?? 0,
+        subagents?.map(s => [s.id, s.status, s.messages.length, s.worktree?.path, s.worktreeApplied, s.promotedThreadId, s.result]),
+        rest
+      ])
       return
     }
     const next = savedThread(thread)

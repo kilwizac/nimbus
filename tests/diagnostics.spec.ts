@@ -24,7 +24,7 @@ test('only chat connections advertise notices, plans, form elicitation and comma
     try {
       const info = chat ? await initializeChat(connection) : await initialize(connection)
       expect(info._meta).toEqual(chat ? {
-        session: { notices: {}, cursors: {} }, plan: {}, elicitation: { form: {} }, _meta: { terminal_output_delta: true }
+        session: { notices: {}, cursors: {} }, plan: {}, subagents: {}, elicitation: { form: {} }, _meta: { terminal_output_delta: true }
       } : {})
     } finally {
       connection.close()

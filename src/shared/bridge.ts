@@ -116,10 +116,11 @@ export interface TerminalSize {
 }
 
 export type ContextMode = 'relay' | 'cold-read' | 'full'
-export type HandoffMode = 'capsule' | 'fork' | 'cold-read'
+export type HandoffMode = 'capsule' | 'fork' | 'cold-read' | 'full'
 
 export interface GitSnapshot {
   isRepo: boolean
+  hasHead?: boolean
   branch?: string
   changedFiles: string[]
   diffStat: string
@@ -137,6 +138,22 @@ export interface HandoffDecision {
   summary: string
 }
 
+export interface HandoffReply {
+  id: string
+  agent: AgentId
+  text: string
+}
+
+export interface HandoffCheckpointSummary {
+  files: number
+  added: number
+  removed: number
+  changedFiles: string[]
+  diffStat: string
+  diffExcerpt: string
+  undoneFiles?: string[]
+}
+
 export interface HandoffCapsule {
   sourceThreadId: string
   sourceTitle: string
@@ -149,17 +166,31 @@ export interface HandoffCapsule {
   negativeSpace: NegativeSpaceItem[]
   touchedFiles: string[]
   canNativeFork: boolean
+  canNativeForkByAgent?: Partial<Record<AgentId, boolean>>
+  recentReplies?: HandoffReply[]
+  recentTurns?: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+  checkpoint?: HandoffCheckpointSummary
   fromMessageId?: string
+  fromMessageLabel?: string
+  fromCursor?: Cursor
 }
 
 export interface HandoffPrepareRequest {
   threadId: string
   project: string
   sourceSessionIds: string[]
+  activeSessionId?: string
   sourceTitle: string
   sourceAgents: AgentId[]
   targetAgent?: AgentId
   fromMessageId?: string
+  fromCursor?: Cursor
+  rejectedReviews?: {
+    id: string
+    agent: AgentId
+    summary: string
+    turnIndex?: number
+  }[]
   fallbackMessages?: {
     id: string
     type: 'user' | 'text' | 'error' | 'status' | 'tool' | 'plan'
@@ -167,17 +198,55 @@ export interface HandoffPrepareRequest {
     text: string
     toolStatus?: string
     locations?: string[]
+    turnIndex?: number
   }[]
+}
+
+export interface HandoffDistillRequest {
+  id: string
+  threadId: string
+  project: string
+  agent: AgentId
+  sourceTitle: string
+  goal?: string
+  capsule: HandoffCapsule
+  transcript: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
+}
+
+export interface HandoffDistillResult {
+  agent: AgentId
+  objective: string
+  brief: string
+  decisions: string[]
+  negativeSpace: string[]
+  openQuestions?: string[]
+}
+
+export interface HandoffReturnPayload {
+  childThreadId: string
+  childTitle: string
+  childAgents: AgentId[]
+  summary: string
+  outcome?: PromptOutcome
+  worktreeBranch?: string
+  appliedToProject?: boolean
+  touchedFiles: string[]
+  git?: GitSnapshot
 }
 
 export interface PromptContextPayload {
   mode: ContextMode
+  brief?: string
   summary?: string
   git?: GitSnapshot
   decisions?: string[]
   negativeSpace?: string[]
+  touchedFiles?: string[]
+  undoneFiles?: string[]
+  recentReplies?: { agent: AgentId; text: string }[]
   transcript?: { role: 'user' | 'assistant'; agent?: AgentId; text: string }[]
   attachedThreads?: { title: string; agents: AgentId[]; summary: string; touchedFiles: string[] }[]
+  handoffReturn?: HandoffReturnPayload
   readOnly?: boolean
 }
 
@@ -235,6 +304,7 @@ export interface ForkSessionRequest {
   agent: AgentId
   project: string
   threadId?: string
+  cursor?: Cursor
 }
 
 // A position in an agent's own history. It stays valid after the session that announced it ends.
@@ -256,6 +326,7 @@ export interface ForkSessionResult {
 }
 
 export interface ReviewAuditRequest {
+  id?: string
   sessionId: string
   requestId: string
   reviewerAgent: AgentId
@@ -275,6 +346,8 @@ export interface WorktreeInfo {
   parentProject: string
   // The commit it started from, and the files as they were last applied to the project.
   base?: string
+  baseTree?: string
+  seeded?: boolean
   applied?: string
 }
 
@@ -568,6 +641,90 @@ export interface WorktreeOptions {
   branch?: string
   // Starts from the newest commit on the default branch instead of the one that's checked out.
   latest?: boolean
+  // Copies uncommitted and untracked changes from the parent project into the new worktree.
+  seedDirtyChanges?: boolean
+}
+
+export type SubagentOrigin = 'agent' | 'user' | 'native'
+export type SubagentMode = 'read-only' | 'edit'
+export type SubagentStatus = 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled'
+
+export interface SubagentRun {
+  id: string
+  parentThreadId: string
+  parentSessionId: string
+  parentToolCallId?: string
+  nativeSessionId?: string
+  canCancel?: boolean
+  origin: SubagentOrigin
+  agent: AgentId
+  title: string
+  task: string
+  mode: SubagentMode
+  status: SubagentStatus
+  project: string
+  worktree?: WorktreeInfo
+  worktreeApplied?: boolean
+  promotedThreadId?: string
+  startedAt: number
+  finishedAt?: number
+  usage?: Usage
+  outcome?: PromptOutcome
+  result?: string
+  error?: string
+  currentStep?: string
+  touchedFiles?: string[]
+  changes?: { files: number; added: number; removed: number }
+}
+
+export interface SubagentSpawnRequest {
+  id?: string
+  parentThreadId: string
+  parentSessionId: string
+  origin: 'agent' | 'user'
+  agent: AgentId
+  title?: string
+  task: string
+  mode: SubagentMode
+  project: string
+  isolateWorktree?: boolean
+  seedDirtyChanges?: boolean
+  context?: PromptContextPayload
+  choices?: Partial<Record<Setting, string>>
+}
+
+export interface SubagentMessageRequest {
+  id: string
+  text: string
+  attachments?: Attachment[]
+}
+
+export type SubagentUpdate =
+  | { type: 'created'; run: SubagentRun }
+  | { type: 'patch'; id: string; parentThreadId: string; patch: Partial<Omit<SubagentRun, 'id' | 'parentThreadId'>> }
+  | { type: 'session'; id: string; parentThreadId: string; update: SessionUpdate }
+  | { type: 'removed'; id: string; parentThreadId: string }
+
+export interface ReviewSource {
+  subagentId?: string
+  subagentTitle?: string
+  agent?: AgentId
+  project?: string
+}
+
+export interface HandoffSuggestion {
+  id: string
+  threadId: string
+  sessionId: string
+  fromAgent: AgentId
+  targetAgent?: AgentId | 'claude-terminal'
+  mode?: HandoffMode
+  goal: string
+  reason: string
+  isolateWorktree?: boolean
+  seedDirtyChanges?: boolean
+  brief?: string
+  createdAt: number
 }
 
 export interface Command {
@@ -593,7 +750,7 @@ export type SessionUpdate =
   // Where the conversation can branch: right after this message or tool call.
   | { type: 'cursor'; cursor: Cursor; messageId?: string; toolCallId?: string }
   | { type: 'closed' }
-  | { type: 'review'; id: string; review: Review; refreshed?: boolean }
+  | { type: 'review'; id: string; review: Review; refreshed?: boolean; source?: ReviewSource }
   | { type: 'dismiss'; id: string }
   | { type: 'text' | 'thought'; text: string; messageId?: string }
   | { type: 'tool'; tool: Tool }
@@ -703,10 +860,21 @@ export interface Nimbus {
   parkSession(id: string): Promise<boolean>
   closeSession(id: string): Promise<void>
   prepareHandoff(request: HandoffPrepareRequest): Promise<HandoffCapsule>
+  distillHandoff(request: HandoffDistillRequest): Promise<HandoffDistillResult>
+  cancelDistill(id: string): Promise<void>
+  onHandoffSuggestion(callback: (suggestion: HandoffSuggestion) => void): () => void
   forkSession(request: ForkSessionRequest): Promise<ForkSessionResult>
   rewindSession(request: RewindRequest): Promise<ForkSessionResult>
   renameSession(id: string, title: string): Promise<void>
   auditReview(request: ReviewAuditRequest): Promise<ReviewAuditResult>
+  cancelAudit(id: string): Promise<void>
+  spawnSubagent(request: SubagentSpawnRequest): Promise<SubagentRun>
+  messageSubagent(request: SubagentMessageRequest): Promise<PromptOutcome | void>
+  cancelSubagent(id: string): Promise<void>
+  closeSubagent(id: string): Promise<void>
+  listSubagents(parentThreadId: string): Promise<SubagentRun[]>
+  promoteSubagent(id: string, newThreadId: string): Promise<{ settings?: Settings }>
+  onSubagentUpdate(callback: (update: SubagentUpdate) => void): () => void
   copyText(text: string): Promise<void>
   createWorktree(project: string, label: string, options?: WorktreeOptions): Promise<WorktreeInfo>
   diffWorktree(worktreePath: string): Promise<WorktreeDiffResult>

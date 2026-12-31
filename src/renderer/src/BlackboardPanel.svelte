@@ -1,22 +1,40 @@
 <script lang="ts">
-  import { Check, Copy, FileCode, LoaderCircle, X } from '@lucide/svelte'
-  import type { AgentId } from '../../shared/bridge'
-  import { agents, contextModes, threadParticipants, type Thread } from './workspace'
+  import { ArrowUpRight, Check, Copy, CornerUpLeft, FileCode, GitBranch, LoaderCircle, Terminal, X } from '@lucide/svelte'
+  import type { AgentId, SubagentStatus } from '../../shared/bridge'
+  import {
+    activeSubagents, agents, collectTouchedFiles, contextModes, isSubagentActive,
+    threadParticipants, threadState, threadStatusLabel, type Thread
+  } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
 
   let {
     thread,
     onswitch,
-    onopen
+    onopen,
+    parent,
+    children = [],
+    onselectthread,
+    onreturn,
+    onstopsubagent,
+    onopensubagentthread
   }: {
     thread: Thread
     onswitch: (agent: AgentId) => void
     onopen?: (open: boolean) => void
+    parent?: Thread
+    children?: Thread[]
+    onselectthread?: (threadId: string) => void
+    onreturn?: () => void
+    onstopsubagent?: (id: string) => void
+    onopensubagentthread?: (id: string) => void
   } = $props()
 
   let panel = $state<HTMLDivElement>()
   let feedback = $state.raw<{ path: string; result?: 'Copied' | 'Copy failed' }>()
   let participants = $derived(threadParticipants(thread))
+  let subagents = $derived(thread.subagents ?? [])
+  let activeSubCount = $derived(activeSubagents(thread).length)
+  let hasRelated = $derived(!!parent || !!thread.handoff || children.length > 0)
 
   let participantRows = $derived(participants.map(agent => {
     const s = thread.sessions?.[agent]
@@ -30,16 +48,7 @@
     return { agent, isCurrent, role, status, busy, usage }
   }))
 
-  let touchedFiles = $derived.by(() => {
-    const seen = new Set<string>()
-    for (const m of thread.messages) {
-      if (m.type !== 'tool' || !m.tool?.locations) continue
-      for (const loc of m.tool.locations) {
-        if (loc.path) seen.add(loc.path)
-      }
-    }
-    return [...seen]
-  })
+  let touchedFiles = $derived(collectTouchedFiles(thread))
 
   let plans = $derived(thread.messages.filter(m => m.type === 'plan' && m.plan))
 
@@ -56,6 +65,15 @@
         })
       }
     }
+    for (const sub of subagents) {
+      if (sub.status === 'failed') {
+        items.push({
+          id: 'sub-' + sub.id,
+          kind: 'Failed',
+          text: sub.error ? `${sub.title || sub.task}: ${sub.error}` : `Subagent failed: ${sub.title || sub.task}`
+        })
+      }
+    }
     if (!items.length && (thread.outcome === 'incomplete' || thread.outcome === 'failed')) {
       items.push({
         id: 'outcome',
@@ -65,6 +83,17 @@
     }
     return items
   })
+
+  function subagentStatusLabel(status: SubagentStatus): string {
+    switch (status) {
+      case 'starting': return 'Starting'
+      case 'running': return 'Running'
+      case 'waiting': return 'Needs input'
+      case 'completed': return 'Completed'
+      case 'failed': return 'Failed'
+      case 'cancelled': return 'Stopped'
+    }
+  }
 
   function toggled(event: ToggleEvent) {
     feedback = undefined
@@ -91,6 +120,21 @@
   function switchTo(agent: AgentId) {
     panel?.hidePopover()
     onswitch(agent)
+  }
+
+  function selectThread(threadId: string) {
+    panel?.hidePopover()
+    onselectthread?.(threadId)
+  }
+
+  function returnToParent() {
+    panel?.hidePopover()
+    onreturn?.()
+  }
+
+  function openSubagentThread(id: string) {
+    panel?.hidePopover()
+    onopensubagentthread?.(id)
   }
 </script>
 
@@ -137,6 +181,139 @@
       {/each}
     </div>
   </section>
+
+  {#if subagents.length}
+    <section aria-label="Subagents">
+      <h3>Subagents <small>{activeSubCount > 0 ? `${activeSubCount} active / ` : ''}{subagents.length}</small></h3>
+      <div class="stack">
+        {#each subagents as sub (sub.id)}
+          {const active = $derived(isSubagentActive(sub))}
+          <div class="subagent-row">
+            <AgentIcon agent={sub.agent} size={17} />
+            <div class="meta">
+              <div class="line">
+                <strong class="truncate" title={sub.title || sub.task}>{sub.title || sub.task}</strong>
+                {#if sub.mode === 'read-only'}<span class="ui-badge">Read-only</span>{/if}
+                {#if sub.origin === 'native'}<span class="ui-badge">Native</span>{/if}
+              </div>
+              <small class="stats">
+                <span class={['status', {
+                  running: sub.status === 'starting' || sub.status === 'running',
+                  waiting: sub.status === 'waiting',
+                  ready: sub.status === 'completed',
+                  problem: sub.status === 'failed'
+                }]}>
+                  {#if sub.status === 'starting' || sub.status === 'running'}<LoaderCircle size={12} class="spin" />{/if}
+                  {subagentStatusLabel(sub.status)}
+                </span>
+                <span> · {agents[sub.agent].name}</span>
+                {#if sub.worktree}
+                  <span class="wt-inline" title={sub.worktree.branch + '\n' + sub.worktree.path}>
+                    · <GitBranch size={11} /><code>{sub.worktree.branch}</code>
+                  </span>
+                {/if}
+                {#if sub.usage?.cost}
+                  <span> · {sub.usage.cost.amount.toLocaleString(undefined, { maximumSignificantDigits: 4 })} {sub.usage.cost.currency}</span>
+                {/if}
+                {#if sub.usage && sub.usage.size > 0}
+                  <span> · {Math.round((sub.usage.used / sub.usage.size) * 100)}% context</span>
+                {/if}
+              </small>
+            </div>
+            <div class="row-actions">
+              {#if active && sub.canCancel !== false && onstopsubagent}
+                <button type="button" class="ui-button" onclick={() => onstopsubagent(sub.id)}>Stop</button>
+              {/if}
+              {#if sub.promotedThreadId && onselectthread}
+                <button type="button" class="ui-button" onclick={() => selectThread(sub.promotedThreadId!)}>
+                  Open thread<ArrowUpRight size={13} />
+                </button>
+              {:else if sub.origin !== 'native' && onopensubagentthread}
+                <button type="button" class="ui-button" disabled={active}
+                  title={active ? 'Wait for this subagent to finish' : 'Open as its own thread'}
+                  onclick={() => openSubagentThread(sub.id)}>
+                  Open as thread
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if hasRelated}
+    <section aria-label="Related threads">
+      <h3>Related threads</h3>
+      <div class="stack">
+        {#if parent}
+          {const parentState = $derived(threadState(parent))}
+          {const parentStatus = $derived(threadStatusLabel(parent))}
+          <div class="related-item">
+            <button type="button" class="thread-link" disabled={!onselectthread}
+              onclick={() => selectThread(parent.id)}>
+              <span class={['state-dot', parentState]} aria-hidden="true"></span>
+              {#if parent.terminal}<Terminal size={15} />{:else}<AgentIcon agent={parent.agent} size={15} />{/if}
+              <span class="meta">
+                <span class="line">
+                  <strong class="truncate">{parent.title}</strong>
+                  <span class="ui-badge">Parent</span>
+                  {#if parent.archived}<span class="ui-badge">Archived</span>{/if}
+                </span>
+                {#if parentStatus}
+                  <small>{parentStatus}</small>
+                {/if}
+              </span>
+            </button>
+            {#if onreturn}
+              <div class="return-row">
+                {#if thread.handoff?.returnedAt}
+                  <span class="ui-badge" data-tone="success"><Check size={13} />Returned</span>
+                  <button type="button" class="ui-button" onclick={returnToParent}>Return again…</button>
+                {:else}
+                  <button type="button" class="ui-button return-action" onclick={returnToParent}>
+                    <CornerUpLeft size={14} />Return to parent…
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {:else if thread.handoff}
+          <div class="related-deleted">
+            <span class="ui-badge">Parent</span>
+            <span class="truncate">“{thread.handoff.parentTitle}” (deleted)</span>
+          </div>
+        {/if}
+
+        {#if children.length}
+          <ul class="related-list">
+            {#each children as child (child.id)}
+              {const childState = $derived(threadState(child))}
+              {const childStatus = $derived(threadStatusLabel(child))}
+              <li>
+                <button type="button" class="thread-link" disabled={!onselectthread}
+                  onclick={() => selectThread(child.id)}>
+                  <span class={['state-dot', childState]} aria-hidden="true"></span>
+                  {#if child.terminal}<Terminal size={15} />{:else}<AgentIcon agent={child.agent} size={15} />{/if}
+                  <span class="meta">
+                    <span class="line">
+                      <strong class="truncate">{child.title}</strong>
+                      {#if child.handoff?.returnedAt}<span class="ui-badge" data-tone="success">Returned</span>{/if}
+                    </span>
+                    <small class="stats">
+                      <span>{child.terminal ? 'Claude Code terminal' : agents[child.agent].name}</span>
+                      {#if childStatus}<span> · {childStatus}</span>{/if}
+                      {#if child.worktree}<span> · {child.worktree.branch}</span>{/if}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   {#if touchedFiles.length}
     <section aria-label="Files">
@@ -214,7 +391,7 @@
   @media (max-height: 720px) {
     .blackboard { inset: 96px 18px auto auto; max-height: calc(100dvh - 112px); }
   }
-  header, h3, .participant, .line, .stats, .status, .files li, .files button {
+  header, h3, .participant, .subagent-row, .line, .stats, .status, .files li, .files button, .row-actions, .return-row, .related-deleted, .wt-inline {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -224,19 +401,59 @@
   section { padding: var(--space-3) 0; border-top: 1px solid var(--edge); }
   h3 { margin: 0 0 var(--space-2); font-size: var(--text-body); font-weight: 580; }
   small { font-size: var(--text-sm); font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .participant {
+  .stack { display: grid; gap: var(--space-2); }
+  .participant, .subagent-row {
     padding: var(--space-2);
     gap: var(--space-3);
     border-radius: var(--radius-md);
   }
+  .subagent-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  .subagent-row > :global(span) { margin-top: 2px; }
   .participant.current { background: var(--selected); }
   .meta { flex: 1; min-width: 0; }
   .line, .stats { flex-wrap: wrap; }
   .line strong { font-size: var(--text-body); font-weight: 580; }
-  .stats, .status { gap: var(--space-1); }
+  .stats, .status, .wt-inline { gap: var(--space-1); }
   .stats { margin-top: 2px; }
+  .wt-inline code { flex: none; font-size: 12px; color: var(--text); }
   .status.running, .active-tag { color: var(--accent); }
+  .status.waiting { color: var(--warning); }
+  .status.ready { color: var(--success); }
+  .status.problem { color: var(--danger); }
   .active-tag { font-weight: 550; padding-inline: var(--space-2); }
+  .row-actions { flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+  .row-actions .ui-button { min-height: 28px; padding: 2px 8px; }
+  .related-item { display: grid; gap: var(--space-1); }
+  .related-list { gap: var(--space-1); }
+  .thread-link {
+    width: 100%;
+    padding: 6px var(--space-2);
+    gap: var(--space-2);
+    border-radius: var(--radius-md);
+    text-align: left;
+    color: var(--text);
+  }
+  .thread-link:hover:enabled, .thread-link:focus-visible { background: var(--hover); }
+  .thread-link:disabled { cursor: default; }
+  .related-deleted { padding: 4px var(--space-2); color: var(--muted); }
+  .return-row { padding: 0 var(--space-2); justify-content: flex-end; }
+  .return-action { color: var(--accent); }
+  .state-dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--edge-strong);
+  }
+  .state-dot.working { background: var(--accent); }
+  .state-dot.waiting { background: var(--warning); }
+  .state-dot.ready { background: var(--success); }
+  .state-dot.problem { background: var(--danger); }
   ul, .plans { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
   .files, .files li { gap: 0; }
   .files button {

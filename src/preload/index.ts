@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentId, AgentSetupUpdate, Limits, Nimbus, SessionUpdate, UpdateStatus } from '../shared/bridge'
+import type { AgentId, AgentSetupUpdate, HandoffSuggestion, Limits, Nimbus, SessionUpdate, SubagentUpdate, UpdateStatus } from '../shared/bridge'
 
 const nimbus: Nimbus = {
   workspace: () => ipcRenderer.invoke('workspace'),
@@ -71,10 +71,29 @@ const nimbus: Nimbus = {
   parkSession: (id) => ipcRenderer.invoke('session:park', id),
   closeSession: (id) => ipcRenderer.invoke('session:close', id),
   prepareHandoff: (request) => ipcRenderer.invoke('handoff:prepare', request),
+  distillHandoff: (request) => ipcRenderer.invoke('handoff:distill', request),
+  cancelDistill: (id) => ipcRenderer.invoke('handoff:cancel-distill', id),
+  onHandoffSuggestion(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, suggestion: HandoffSuggestion) => callback(suggestion)
+    ipcRenderer.on('handoff:suggestion', listener)
+    return () => ipcRenderer.removeListener('handoff:suggestion', listener)
+  },
   forkSession: (request) => ipcRenderer.invoke('session:fork', request),
   rewindSession: request => ipcRenderer.invoke('session:rewind', request),
   renameSession: (id, title) => ipcRenderer.invoke('session:rename', id, title),
   auditReview: (request) => ipcRenderer.invoke('handoff:audit', request),
+  cancelAudit: (id) => ipcRenderer.invoke('handoff:cancel-audit', id),
+  spawnSubagent: (request) => ipcRenderer.invoke('subagent:spawn', request),
+  messageSubagent: (request) => ipcRenderer.invoke('subagent:message', request),
+  cancelSubagent: (id) => ipcRenderer.invoke('subagent:cancel', id),
+  closeSubagent: (id) => ipcRenderer.invoke('subagent:close', id),
+  listSubagents: (parentThreadId) => ipcRenderer.invoke('subagent:list', parentThreadId),
+  promoteSubagent: (id, newThreadId) => ipcRenderer.invoke('subagent:promote', { id, newThreadId }),
+  onSubagentUpdate(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, update: SubagentUpdate) => callback(update)
+    ipcRenderer.on('subagent:update', listener)
+    return () => ipcRenderer.removeListener('subagent:update', listener)
+  },
   copyText: (text) => ipcRenderer.invoke('app:copy', text),
   createWorktree: (project, label, options) => ipcRenderer.invoke('worktree:create', project, label, options),
   diffWorktree: (worktreePath) => ipcRenderer.invoke('worktree:diff', worktreePath),

@@ -7,9 +7,10 @@ import { basename, join, relative, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import {
   agentIds, agents, links, mergeMethods, scales, trackers,
-  type AgentId, type AgentSetup, type CleanUpResult, type Connections, type ForkSessionResult, type ImportedSession, type Limits, type PastSession,
-  type PastSessions, type SavedHistory, type SavedThread, type SessionKey, type SessionUpdate, type Project,
-  type Tool, type Tracker, type UnsavedWork, type Workspace
+  type AgentId, type AgentSetup, type CleanUpResult, type Connections, type ForkSessionResult,
+  type HandoffCheckpointSummary, type HandoffDistillRequest, type ImportedSession, type Limits,
+  type PastSession, type PastSessions, type SavedHistory, type SavedThread, type SessionKey,
+  type SessionUpdate, type Project, type SubagentRun, type Tool, type Tracker, type UnsavedWork, type Workspace
 } from '../shared/bridge'
 import { getAgentSetup, getLaunch } from './agents'
 import { runAccountAction } from './accounts'
@@ -21,13 +22,15 @@ import {
   commentOnPull, createPull, deleteMergedBranch, findLeftovers, githubAccount, listIssues, markReady, mergePull, readCheck, readIssue, readPull,
   replyToThread, resolveThread
 } from './github'
-import { auditReview, buildHandoffCapsule, ThreadLedger, WorktreeManager } from './handoff'
+import { auditReview, buildHandoffCapsule, distillHandoff, ThreadLedger, WorktreeManager } from './handoff'
 import { History, homeDraft, type SavedSession } from './history'
+import { NimbusMcpServer } from './mcp'
 import { listPastSessions } from './past'
 import * as repository from './repository'
 import { reviewChanges } from './review'
 import { applyScale, getScale, rememberBounds, savedBounds, saveScale, scaledWindow } from './scale'
 import { Session } from './session'
+import { SubagentManager, type SessionMcpHandle } from './subagents'
 import { ClaudeTerminal, terminalRequest, terminalSize } from './terminal'
 import { Trackers } from './trackers'
 import { checkForUpdate, getUpdate, installUpdate, startUpdates } from './updates'
@@ -51,19 +54,43 @@ const alertSchema = z.object({
   title: z.string().max(100),
   body: z.string().max(200)
 })
+const cursorSchema = z.object({
+  session: z.string().max(300),
+  id: z.string().max(1_000)
+})
 const gitSnapshotSchema = z.object({
   isRepo: z.boolean(),
+  hasHead: z.boolean().optional(),
   branch: z.string().max(300).optional(),
   changedFiles: z.array(z.string().max(1_000)).max(200),
   diffStat: z.string().max(10_000),
   diffExcerpt: z.string().max(50_000)
 })
+const promptOutcomeSchema = z.enum(['completed', 'stopped', 'incomplete', 'failed', 'unsent'])
+const handoffReturnSchema = z.object({
+  childThreadId: z.uuid(),
+  childTitle: z.string().max(300),
+  childAgents: z.array(z.enum(agentIds)).max(10),
+  summary: z.string().max(30_000),
+  outcome: promptOutcomeSchema.optional(),
+  worktreeBranch: z.string().max(300).optional(),
+  appliedToProject: z.boolean().optional(),
+  touchedFiles: z.array(z.string().max(1_000)).max(200),
+  git: gitSnapshotSchema.optional()
+})
 const contextSchema = z.object({
   mode: z.enum(['relay', 'cold-read', 'full']),
+  brief: z.string().max(30_000).optional(),
   summary: z.string().max(20_000).optional(),
   git: gitSnapshotSchema.optional(),
   decisions: z.array(z.string().max(1_000)).max(50).optional(),
   negativeSpace: z.array(z.string().max(1_000)).max(50).optional(),
+  touchedFiles: z.array(z.string().max(1_000)).max(200).optional(),
+  undoneFiles: z.array(z.string().max(1_000)).max(200).optional(),
+  recentReplies: z.array(z.object({
+    agent: z.enum(agentIds),
+    text: z.string().max(10_000)
+  })).max(10).optional(),
   transcript: z.array(z.object({
     role: z.enum(['user', 'assistant']),
     agent: z.enum(agentIds).optional(),
@@ -75,6 +102,7 @@ const contextSchema = z.object({
     summary: z.string().max(10_000),
     touchedFiles: z.array(z.string().max(1_000)).max(100)
   })).max(20).optional(),
+  handoffReturn: handoffReturnSchema.optional(),
   readOnly: z.boolean().optional()
 })
 const messageSchema = z.object({
@@ -93,36 +121,77 @@ const handoffPrepareSchema = z.object({
   threadId: z.uuid(),
   project: z.string(),
   sourceSessionIds: z.array(z.uuid()).max(50),
+  activeSessionId: z.uuid().optional(),
   sourceTitle: z.string().max(300),
   sourceAgents: z.array(z.enum(agentIds)).max(10),
   targetAgent: z.enum(agentIds).optional(),
   fromMessageId: z.string().max(200).optional(),
+  fromCursor: cursorSchema.optional(),
+  rejectedReviews: z.array(z.object({
+    id: z.string().max(200),
+    agent: z.enum(agentIds),
+    summary: z.string().max(1_000),
+    turnIndex: z.int().nonnegative().optional()
+  })).max(50).optional(),
   fallbackMessages: z.array(z.object({
     id: z.string().max(200),
     type: z.enum(['user', 'text', 'error', 'status', 'tool', 'plan']),
     agent: z.enum(agentIds).optional(),
     text: z.string().max(20_000),
     toolStatus: z.string().max(100).optional(),
-    locations: z.array(z.string().max(1_000)).max(100).optional()
+    locations: z.array(z.string().max(1_000)).max(100).optional(),
+    turnIndex: z.int().nonnegative().optional()
   })).max(300).optional()
+})
+const handoffDistillSchema = z.object({
+  id: z.uuid(),
+  threadId: z.uuid(),
+  project: z.string(),
+  agent: z.enum(agentIds),
+  sourceTitle: z.string().max(300),
+  goal: z.string().max(10_000).optional(),
+  capsule: z.looseObject({
+    sourceThreadId: z.string().max(200),
+    sourceTitle: z.string().max(300),
+    sourceAgents: z.array(z.enum(agentIds)).max(10),
+    project: z.string(),
+    turnCount: z.int().nonnegative(),
+    objective: z.string().max(2_000),
+    git: gitSnapshotSchema,
+    decisions: z.array(z.object({ id: z.string().max(200), summary: z.string().max(1_000) })).max(50),
+    negativeSpace: z.array(z.object({
+      id: z.string().max(200),
+      kind: z.enum(['rejected-review', 'failed-tool', 'error', 'stopped']),
+      summary: z.string().max(1_000)
+    })).max(50),
+    touchedFiles: z.array(z.string().max(1_000)).max(200),
+    canNativeFork: z.boolean()
+  }),
+  transcript: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    agent: z.enum(agentIds).optional(),
+    text: z.string().max(20_000)
+  })).max(100)
 })
 const forkSessionSchema = z.object({
   sourceSessionId: z.uuid(),
   newSessionId: z.uuid(),
   agent: z.enum(agentIds),
   project: z.string(),
-  threadId: z.uuid().optional()
+  threadId: z.uuid().optional(),
+  cursor: cursorSchema.optional()
 })
 const rewindSchema = sessionSchema.extend({
   newSessionId: z.uuid(),
-  cursor: z.object({ session: z.string().max(300), id: z.string().max(1_000) }).optional()
+  cursor: cursorSchema.optional()
 })
 const savedThreadSchema = z.object({
   id: z.uuid(),
-  sessionIds: z.array(z.uuid()).max(50),
+  sessionIds: z.array(z.uuid()).max(200),
   data: z.string()
 })
 const auditReviewSchema = z.object({
+  id: z.uuid().optional(),
   sessionId: z.uuid(),
   requestId: z.uuid(),
   reviewerAgent: z.enum(agentIds),
@@ -131,6 +200,27 @@ const auditReviewSchema = z.object({
     toolCallId: z.string().max(300)
   }).passthrough()
 })
+const subagentSpawnSchema = z.object({
+  id: z.uuid().optional(),
+  parentThreadId: z.uuid(),
+  parentSessionId: z.uuid(),
+  origin: z.enum(['agent', 'user']),
+  agent: z.enum(agentIds),
+  title: z.string().trim().max(200).optional(),
+  task: z.string().trim().min(1).max(100_000),
+  mode: z.enum(['read-only', 'edit']),
+  project: z.string(),
+  isolateWorktree: z.boolean().optional(),
+  seedDirtyChanges: z.boolean().optional(),
+  context: contextSchema.optional(),
+  choices: z.partialRecord(z.enum(['model', 'thought_level', 'mode']), z.string().max(200)).optional()
+})
+const subagentMessageSchema = messageSchema.refine(hasContent)
+const subagentPromoteSchema = z.object({
+  id: z.uuid(),
+  newThreadId: z.uuid()
+})
+const subagentIdSchema = z.string().min(1).max(300)
 
 const versions = { from: z.string().regex(/^[0-9a-f]{40,64}$/), to: z.string().regex(/^[0-9a-f]{40,64}$/) }
 const changesSchema = z.object({ threadId: z.uuid(), project: z.string() })
@@ -168,6 +258,7 @@ const resolutionSchema = z.object({
 
 function setupBridge(window: BrowserWindow) {
   const sessions = new Map<string, Session>()
+  const sessionMcpHandles = new Map<string, SessionMcpHandle>()
   const terminals = new Map<string, ClaudeTerminal>()
   const projects = new Map<string, Project>()
   const sessionThreads = new Map<string, string>()
@@ -177,7 +268,10 @@ function setupBridge(window: BrowserWindow) {
   const worktrees = new WorktreeManager(join(app.getPath('userData'), 'worktrees'), history.worktrees,
     saved => history.saveWorktrees(saved))
   const checkpoints = new Checkpoints(join(app.getPath('userData'), 'checkpoints'))
-  // Reviews and drafts, which each run an agent of their own.
+  const mcpServer = new NimbusMcpServer()
+  const ensureMcp = () => mcpServer.running ? Promise.resolve() : mcpServer.start().then(() => undefined, () => undefined)
+  void ensureMcp()
+  // Reviews, audits, distillations, and drafts, which each run an agent of their own.
   const asking = new Map<string, { project: string; controller: AbortController }>()
   const connections = new Trackers(join(app.getPath('userData'), 'connections.json'), {
     encrypt(text) {
@@ -198,6 +292,29 @@ function setupBridge(window: BrowserWindow) {
   // Holding each notification keeps its click handler alive.
   const alerts = new Map<string, Notification>()
   let cliCheck: { controller: AbortController; promise: Promise<AgentSetup>; background: boolean } | undefined
+
+  const subagents = new SubagentManager({
+    getLaunch,
+    worktrees,
+    checkpoints,
+    mcpServer,
+    onUpdate: update => {
+      if (!window.isDestroyed()) window.webContents.send('subagent:update', update)
+    },
+    onHandoffSuggestion: suggestion => {
+      if (!window.isDestroyed()) window.webContents.send('handoff:suggestion', suggestion)
+    },
+    onLimitsTouch: agent => void updateLimits(agent, 30_000),
+    isProjectBusy: (project, ignoreSessionId) =>
+      [...sessions.entries()].some(([sid, session]) => sid !== ignoreSessionId && session.project === project && session.running),
+    getParentSession: sessionId => sessions.get(sessionId)
+  })
+
+  function disposeSessionMcp(id: string) {
+    sessionMcpHandles.get(id)?.dispose()
+    sessionMcpHandles.delete(id)
+  }
+
   // Opening a folder trusts it, until it's removed in Settings. Only folders opened here (or
   // Nimbus-created worktrees) can run agents.
   function addProject(path: string) {
@@ -227,7 +344,8 @@ function setupBridge(window: BrowserWindow) {
 
   // Changing files under a running agent would confuse it, and make the change part of its turn.
   function requireIdle(project: string) {
-    if ([...sessions.values()].some(session => session.project === project && session.running)) {
+    const sessionBusy = [...sessions.values()].some(session => session.project === project && session.running)
+    if (sessionBusy || subagents.hasActiveForProject(project)) {
       throw new Error('An agent is working in this folder. Wait for it to finish, or stop it first.')
     }
   }
@@ -242,8 +360,10 @@ function setupBridge(window: BrowserWindow) {
       if (session.project !== path) continue
       savedSessions.set(id, session.saved)
       sessions.delete(id)
+      disposeSessionMcp(id)
       session.close()
     }
+    subagents.detachWorktree(path)
     await worktrees.discardWorktree(path)
     for (const [id, { agent, choices, project }] of savedSessions) {
       if (project === path) savedSessions.set(id, { agent, choices, project: parentProject })
@@ -314,6 +434,7 @@ function setupBridge(window: BrowserWindow) {
 
   handle('workspace', async (): Promise<Workspace> => {
     await environment
+    void ensureMcp()
     const initial = await getAgentSetup()
     void runCliCheck(true).catch(() => {})
     return {
@@ -428,7 +549,7 @@ function setupBridge(window: BrowserWindow) {
   // Returns the sessions that can't be resumed if the folder is opened again.
   handle('project:forget', (value: unknown) => {
     const path = z.string().parse(value)
-    if ([...sessions.values()].some(session => session.project === path && session.running)) {
+    if ([...sessions.values()].some(session => session.project === path && session.running) || subagents.hasActiveForProject(path, undefined, true)) {
       throw new Error('An agent is still working in this folder. Stop it first.')
     }
     history.forgetProject(path)
@@ -440,7 +561,12 @@ function setupBridge(window: BrowserWindow) {
       savedSessions.set(id, saved)
       if (!saved.sessionId) lost.push(id)
       sessions.delete(id)
+      disposeSessionMcp(id)
       session.close()
+    }
+    for (const [id, saved] of subagents.closeForProject(path)) {
+      savedSessions.set(id, saved)
+      if (!saved.sessionId) lost.push(id)
     }
     return lost
   })
@@ -470,33 +596,130 @@ function setupBridge(window: BrowserWindow) {
   handle('project:link', (project: unknown, link: unknown) =>
     readLink(projectPath(project), z.string().trim().max(2_000).parse(link), (url, init) => net.fetch(url, init)))
 
-  function createSession(id: string, agent: AgentId, project: string, saved?: SavedSession) {
+  function bindSessionSink(id: string, agent: AgentId, session: Session) {
+    session.setSink((update: SessionUpdate) => {
+      if (sessions.get(id) !== session) return
+      ledger.recordUpdate(id, agent, update)
+      if (!window.isDestroyed()) window.webContents.send('session:update', id, update)
+    })
+  }
+
+  function wireSession(id: string, session: Session, threadId: string, readOnly?: boolean) {
+    session.configureOptions({
+      onNativeSubagent: event => subagents.handleNativeEvent(threadId, id, session.agent, session.project, event)
+    })
+    const existing = sessionMcpHandles.get(id)
+    if (existing) {
+      existing.update({
+        threadId,
+        agent: session.agent,
+        project: session.project,
+        depth: 0,
+        ...(readOnly !== undefined && { readOnly })
+      })
+      return
+    }
+    sessionMcpHandles.set(id, subagents.attachMcpToSession(session, {
+      sessionId: id,
+      threadId,
+      agent: session.agent,
+      project: session.project,
+      depth: 0,
+      readOnly: !!readOnly
+    }))
+  }
+
+  function createSession(
+    id: string,
+    agent: AgentId,
+    project: string,
+    saved?: SavedSession,
+    threadId = sessionThreads.get(id) ?? id,
+    readOnly?: boolean
+  ) {
     const launch = getLaunch(agent)
     if (!launch) throw new Error('Agent unavailable. Check Settings → Agents for setup instructions.')
+    sessionThreads.set(id, threadId)
     const session: Session = new Session(agent, project, launch, (update: SessionUpdate) => {
       if (sessions.get(id) !== session) return
       ledger.recordUpdate(id, agent, update)
       if (!window.isDestroyed()) window.webContents.send('session:update', id, update)
     }, saved)
+    wireSession(id, session, threadId, readOnly)
     return session
   }
 
   function getSession({ id, agent, project, threadId, readOnly }: SessionKey) {
     projectPath(project)
     if (terminals.has(id)) throw new Error('Session mismatch.')
-    if (threadId) {
-      sessionThreads.set(id, threadId)
-      knownThreads.add(threadId)
-    }
+    const previousThread = sessionThreads.get(id)
+    const effectiveThread = threadId ?? previousThread ?? id
+    sessionThreads.set(id, effectiveThread)
+    if (threadId) knownThreads.add(threadId)
     let session = sessions.get(id)
     if (!session) {
       const saved = savedSessions.get(id)
-      session = createSession(id, agent, project, saved?.agent === agent && saved.project === project ? saved : undefined)
+      session = createSession(
+        id,
+        agent,
+        project,
+        saved?.agent === agent && saved.project === project ? saved : undefined,
+        effectiveThread,
+        readOnly
+      )
       sessions.set(id, session)
+    } else if (threadId && previousThread !== threadId) {
+      wireSession(id, session, effectiveThread, readOnly)
     }
     if (session.project !== project || session.agent !== agent) throw new Error('Session mismatch.')
-    if (readOnly !== undefined) session.configureOptions({ readOnly })
+    if (readOnly !== undefined) {
+      session.configureOptions({ readOnly })
+      sessionMcpHandles.get(id)?.update({ readOnly })
+    }
     return session
+  }
+
+  async function buildCheckpointSummary(threadId: string, project: string): Promise<HandoffCheckpointSummary | undefined> {
+    const base = worktrees.has(project) ? await worktrees.baseOf(worktrees.get(project)).catch(() => undefined) : undefined
+    const result = await checkpoints.changes({ threadId, project }, base).catch(() => ({ state: 'none' as const }))
+    if (result.state !== 'ready') return undefined
+    const note = checkpoints.note(threadId)
+    const undoneFiles = note
+      ? note.split('\n')
+        .filter(line => line.startsWith('- ') && !line.startsWith('- and '))
+        .map(line => line.slice(2).trim())
+        .filter(Boolean)
+      : []
+    if (!result.files.length && !result.turns.length && !undoneFiles.length) return undefined
+    let added = 0
+    let removed = 0
+    const changedFiles: string[] = []
+    const statLines: string[] = []
+    const excerptParts: string[] = []
+    let excerptLen = 0
+    for (const file of result.files) {
+      added += file.added
+      removed += file.removed
+      changedFiles.push(file.path)
+      statLines.push(`${file.path} (${file.status}, +${file.added} -${file.removed})`)
+      if (excerptLen < 12_000 && file.hunks.length) {
+        const header = `--- ${file.oldPath ?? file.path}\n+++ ${file.path}\n`
+        const body = file.hunks.map(h => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@${h.heading ? ' ' + h.heading : ''}\n${h.lines.join('\n')}`).join('\n')
+        const chunk = header + body + '\n'
+        const remaining = 12_000 - excerptLen
+        excerptParts.push(chunk.length <= remaining ? chunk : chunk.slice(0, Math.max(0, remaining - 14)) + '\n… (truncated)')
+        excerptLen += chunk.length
+      }
+    }
+    return {
+      files: result.files.length,
+      added,
+      removed,
+      changedFiles: changedFiles.slice(0, 100),
+      diffStat: statLines.join('\n').slice(0, 4_000),
+      diffExcerpt: excerptParts.join('\n').slice(0, 12_000),
+      ...(undoneFiles.length && { undoneFiles })
+    }
   }
 
   const configuration = sessionSchema.extend({
@@ -505,6 +728,7 @@ function setupBridge(window: BrowserWindow) {
   handle('session:preload', async (value: unknown) => {
     const request = sessionSchema.parse(value)
     try {
+      await ensureMcp()
       return await getSession(request).preload()
     } catch {
       return null
@@ -512,12 +736,16 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('session:configure', async (value: unknown) => {
     const request = configuration.parse(value)
+    await ensureMcp()
     return getSession(request).configure(request.change)
   })
   handle('session:prompt', async (value: unknown) => {
     const request = promptSchema.parse(value)
-    const session = getSession(request)
-    session.configureOptions({ readOnly: !!request.readOnly })
+    await ensureMcp()
+    const isReadOnly = !!(request.readOnly || request.context?.readOnly)
+    const session = getSession({ ...request, readOnly: isReadOnly })
+    session.configureOptions({ readOnly: isReadOnly })
+    sessionMcpHandles.get(request.id)?.update({ readOnly: isReadOnly })
     ledger.recordPrompt(request.id, request.agent, request.text)
     useProject(request.project)
     const threadId = request.threadId ?? request.id
@@ -557,6 +785,10 @@ function setupBridge(window: BrowserWindow) {
     const sessionId = z.uuid().parse(id)
     const reqId = z.uuid().parse(requestId)
     const parsedAnswer = answer.parse(value)
+    if (subagents.answerReview(sessionId, reqId, parsedAnswer)) {
+      ledger.recordReviewAnswer(sessionId, reqId, parsedAnswer)
+      return
+    }
     const session = sessions.get(sessionId)
     if (!session) throw new Error('Session unavailable.')
     session.answer(reqId, parsedAnswer)
@@ -566,13 +798,27 @@ function setupBridge(window: BrowserWindow) {
     const request = handoffPrepareSchema.parse(value)
     projectPath(request.project)
     knownThreads.add(request.threadId)
-    const canNativeFork = request.sourceSessionIds.some(sessionId => {
+    const canNativeForkByAgent: Partial<Record<AgentId, boolean>> = {}
+    for (const sessionId of request.sourceSessionIds) {
       const session = sessions.get(sessionId)
-      if (!session || !session.canFork || !session.acpSessionId) return false
-      return !request.targetAgent || session.agent === request.targetAgent
-    })
-    return buildHandoffCapsule(ledger, request, canNativeFork)
+      if (session && session.canFork && session.acpSessionId) {
+        canNativeForkByAgent[session.agent] = true
+      }
+    }
+    const canNativeFork = request.targetAgent
+      ? !!canNativeForkByAgent[request.targetAgent]
+      : Object.values(canNativeForkByAgent).some(Boolean)
+    const checkpoint = await buildCheckpointSummary(request.threadId, request.project)
+    return buildHandoffCapsule(ledger, request, canNativeFork, { canNativeForkByAgent, checkpoint })
   })
+  handle('handoff:distill', async (value: unknown) => {
+    const request = handoffDistillSchema.parse(value)
+    projectPath(request.project)
+    return ask(request.id, request.project, signal =>
+      distillHandoff(request as HandoffDistillRequest, getLaunch, signal)
+    ).finally(() => void updateLimits(request.agent, 30_000))
+  })
+  handle('handoff:cancel-distill', stopAsking)
   handle('session:fork', async (value: unknown) => {
     const request = forkSessionSchema.parse(value)
     projectPath(request.project)
@@ -581,26 +827,30 @@ function setupBridge(window: BrowserWindow) {
     if (sessions.has(request.newSessionId) || terminals.has(request.newSessionId)) {
       return { forked: false, reason: 'Target session already exists.' }
     }
-    if (source.project !== request.project || source.agent !== request.agent) {
-      return { forked: false, reason: 'Native fork requires the same project and agent.' }
+    const sameOrChildWorktree = source.project === request.project
+      || (worktrees.has(request.project) && worktrees.get(request.project).parentProject === source.project)
+    if (!sameOrChildWorktree || source.agent !== request.agent) {
+      return { forked: false, reason: 'Native fork requires the same project (or a worktree of it) and agent.' }
     }
-    const launch = getLaunch(request.agent)
-    if (!launch) return { forked: false, reason: 'Agent unavailable.' }
+    if (request.cursor && (!source.acpSessionId || request.cursor.session !== source.acpSessionId)) {
+      return { forked: false, reason: 'Fork cursor does not belong to the source session.' }
+    }
+    if (!getLaunch(request.agent)) return { forked: false, reason: 'Agent unavailable.' }
+    await ensureMcp()
+    const effectiveThread = request.threadId ?? request.newSessionId
     if (request.threadId) {
       sessionThreads.set(request.newSessionId, request.threadId)
       knownThreads.add(request.threadId)
     }
-    const target = new Session(request.agent, request.project, launch, update => {
-      if (sessions.get(request.newSessionId) === target) ledger.recordUpdate(request.newSessionId, request.agent, update)
-      if (!window.isDestroyed() && sessions.get(request.newSessionId) === target) {
-        window.webContents.send('session:update', request.newSessionId, update)
-      }
-    })
+    const target = createSession(request.newSessionId, request.agent, request.project, undefined, effectiveThread)
     sessions.set(request.newSessionId, target)
-    const result = await target.forkFrom(source)
+    const result = request.cursor
+      ? await target.fork(request.cursor.session, request.cursor.id)
+      : await target.forkFrom(source)
     if (!result.forked) {
       sessions.delete(request.newSessionId)
       sessionThreads.delete(request.newSessionId)
+      disposeSessionMcp(request.newSessionId)
       ledger.clearSession(request.newSessionId)
       target.close()
     }
@@ -611,6 +861,7 @@ function setupBridge(window: BrowserWindow) {
     const { id, newSessionId, agent, project, threadId, cursor } = request
     projectPath(project)
     if (sessions.has(newSessionId) || terminals.has(newSessionId)) throw new Error('Session already exists.')
+    await ensureMcp()
     const saved = sessions.get(id)?.saved ?? savedSessions.get(id)
     // The same settings, but not the same conversation.
     const settings: SavedSession = { agent, project, choices: saved?.choices ?? {} }
@@ -619,7 +870,7 @@ function setupBridge(window: BrowserWindow) {
       knownThreads.add(threadId)
     }
     const add = () => {
-      const session = createSession(newSessionId, agent, project, settings)
+      const session = createSession(newSessionId, agent, project, settings, threadId ?? newSessionId, !!request.readOnly)
       if (request.readOnly) session.configureOptions({ readOnly: true })
       sessions.set(newSessionId, session)
       return session
@@ -631,6 +882,7 @@ function setupBridge(window: BrowserWindow) {
     if (sessions.get(newSessionId) !== session) return { forked: false, reason: 'Session closed.' }
     if (!result.forked) {
       sessions.delete(newSessionId)
+      disposeSessionMcp(newSessionId)
       session.close()
       add()
     }
@@ -644,26 +896,105 @@ function setupBridge(window: BrowserWindow) {
     projectPath(request.project)
     const launch = getLaunch(request.reviewerAgent)
     if (!launch) return { agent: request.reviewerAgent, verdict: 'caution', summary: 'Reviewer agent is unavailable.' }
-    return auditReview(launch, request.reviewerAgent, request.project, request.tool as unknown as Tool)
+    return ask(request.id ?? randomUUID(), request.project, signal =>
+      auditReview(launch, request.reviewerAgent, request.project, request.tool as unknown as Tool, signal)
+    )
+  })
+  handle('handoff:cancel-audit', stopAsking)
+  handle('subagent:spawn', async (value: unknown) => {
+    const request = subagentSpawnSchema.parse(value)
+    projectPath(request.project)
+    await ensureMcp()
+    knownThreads.add(request.parentThreadId)
+    return subagents.spawn(request)
+  })
+  handle('subagent:message', async (value: unknown) => {
+    const request = subagentMessageSchema.parse(value)
+    await ensureMcp()
+    return subagents.message(request)
+  })
+  handle('subagent:cancel', async (id: unknown) => {
+    await subagents.cancel(subagentIdSchema.parse(id))
+  })
+  handle('subagent:close', async (id: unknown) => {
+    await subagents.close(subagentIdSchema.parse(id))
+  })
+  handle('subagent:list', (parentThreadId: unknown) => subagents.list(z.uuid().parse(parentThreadId)))
+  handle('subagent:promote', async (value: unknown) => {
+    const { id, newThreadId } = subagentPromoteSchema.parse(value)
+    await ensureMcp()
+    const promoted = subagents.promote(id, newThreadId)
+    sessions.set(promoted.run.id, promoted.session)
+    sessionThreads.set(promoted.run.id, newThreadId)
+    knownThreads.add(newThreadId)
+    bindSessionSink(promoted.run.id, promoted.run.agent, promoted.session)
+    promoted.session.configureOptions({ permissionPolicy: 'ask', reviewSource: undefined })
+    // Adopt the live session's existing MCP handle so wireSession updates its context in place.
+    if (promoted.mcpHandle) sessionMcpHandles.set(promoted.run.id, promoted.mcpHandle)
+    wireSession(promoted.run.id, promoted.session, newThreadId, false)
+    return { settings: promoted.settings }
   })
   handle('app:copy', (value: unknown) => clipboard.writeText(z.string().max(20_000_000).parse(value)))
 
   function sessionsOf(thread: SavedThread) {
     const saved: Record<string, SavedSession> = {}
     for (const id of thread.sessionIds) {
-      const session = sessions.get(id)?.saved ?? savedSessions.get(id)
+      const session = sessions.get(id)?.saved ?? subagents.getSession(id)?.saved ?? savedSessions.get(id)
       if (session) saved[id] = session
     }
     return saved
   }
   handle('history:load', (): SavedHistory => {
     const { saved, unreadable, ids } = history.load()
-    checkpoints.prune(new Set(ids))
+    const keepCheckpoints = new Set<string>(ids)
     savedSessions.clear()
     for (const file of saved) {
       knownThreads.add(file.thread.id)
-      for (const [id, session] of Object.entries(file.sessions)) savedSessions.set(id, session)
+      for (const [id, session] of Object.entries(file.sessions)) {
+        savedSessions.set(id, session)
+        sessionThreads.set(id, file.thread.id)
+        keepCheckpoints.add(id)
+      }
+      const persistedSubagents = (file.thread as { subagents?: unknown }).subagents
+      if (Array.isArray(persistedSubagents)) {
+        for (const item of persistedSubagents) {
+          if (item && typeof item === 'object' && 'id' in item && typeof item.id === 'string') {
+            keepCheckpoints.add(item.id)
+            const run = item as Partial<SubagentRun>
+            const savedSub = file.sessions[item.id]
+            if (
+              savedSub
+              && run.origin && run.origin !== 'native'
+              && !run.promotedThreadId
+              && typeof run.title === 'string'
+              && typeof run.task === 'string'
+              && (run.mode === 'read-only' || run.mode === 'edit')
+              && (projects.has(savedSub.project) || worktrees.has(savedSub.project))
+            ) {
+              subagents.registerPersisted({
+                id: item.id,
+                parentThreadId: file.thread.id,
+                parentSessionId: typeof run.parentSessionId === 'string' ? run.parentSessionId : file.thread.id,
+                origin: run.origin,
+                agent: savedSub.agent,
+                title: run.title,
+                task: run.task,
+                mode: run.mode,
+                status: run.status ?? 'cancelled',
+                project: savedSub.project,
+                ...(run.worktree && worktrees.has(run.worktree.path) ? { worktree: worktrees.get(run.worktree.path) } : {}),
+                ...(run.worktreeApplied !== undefined && { worktreeApplied: run.worktreeApplied }),
+                startedAt: typeof run.startedAt === 'number' ? run.startedAt : Date.now(),
+                ...(typeof run.finishedAt === 'number' && { finishedAt: run.finishedAt }),
+                ...(typeof run.result === 'string' && { result: run.result }),
+                ...(Array.isArray(run.touchedFiles) && { touchedFiles: run.touchedFiles.filter((p): p is string => typeof p === 'string') })
+              }, savedSub)
+            }
+          }
+        }
+      }
     }
+    checkpoints.prune(keepCheckpoints)
     return {
       threads: saved.map(file => file.thread), unreadable, draft: history.draft,
       resumable: [...savedSessions].filter(([, session]) => session.sessionId).map(([id]) => id)
@@ -675,8 +1006,14 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('history:delete', async (value: unknown) => {
     const id = z.uuid().parse(value)
+    const childCheckpointIds = new Set<string>(subagents.getManagedSessionIds(id))
+    for (const [sid, tid] of sessionThreads) {
+      if (tid === id && sid !== id) childCheckpointIds.add(sid)
+    }
+    await subagents.closeForParent(id)
     history.delete(id)
     await checkpoints.delete(id)
+    await Promise.allSettled([...childCheckpointIds].map(cid => checkpoints.delete(cid)))
   })
   handle('history:draft', (value: unknown) => history.saveDraft(homeDraft.parse(value)))
   // Answers a blocking call, so the window can't close before its last changes are saved.
@@ -728,7 +1065,10 @@ function setupBridge(window: BrowserWindow) {
       if (response !== 0) return null
       addProject(path)
     }
-    const session = createSession(id, agent, path)
+    await ensureMcp()
+    sessionThreads.set(id, id)
+    knownThreads.add(id)
+    const session = createSession(id, agent, path, undefined, id)
     sessions.set(id, session)
     try {
       const loaded = await session.load(past.id)
@@ -736,6 +1076,8 @@ function setupBridge(window: BrowserWindow) {
       return { project: projects.get(path)!, title: past.title, ...loaded }
     } catch (error) {
       sessions.delete(id)
+      sessionThreads.delete(id)
+      disposeSessionMcp(id)
       session.close()
       throw error
     }
@@ -754,10 +1096,14 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('worktree:create', async (project: unknown, label: unknown, options: unknown) => {
     const parentProject = projectPath(project)
-    const { branch, latest } = z.object({ branch: branchSchema.optional(), latest: z.boolean().optional() }).optional().parse(options) ?? {}
+    const { branch, latest, seedDirtyChanges } = z.object({
+      branch: branchSchema.optional(),
+      latest: z.boolean().optional(),
+      seedDirtyChanges: z.boolean().optional()
+    }).optional().parse(options) ?? {}
     if (branch) await repository.checkBranch(parentProject, branch)
     const start = latest ? await repository.latestBase(parentProject) : undefined
-    return worktrees.createWorktree(parentProject, z.string().max(100).parse(label), { branch, start })
+    return worktrees.createWorktree(parentProject, z.string().max(100).parse(label), { branch, start, seedDirtyChanges })
   })
   handle('worktree:diff', async (worktreePath: unknown) => {
     const path = z.string().max(1_000).parse(worktreePath)
@@ -766,8 +1112,11 @@ function setupBridge(window: BrowserWindow) {
   })
   handle('worktree:apply', async (worktreePath: unknown, resolution: unknown) => {
     const { path, parentProject } = worktrees.get(z.string().max(1_000).parse(worktreePath))
+    requireIdle(path)
     requireIdle(parentProject)
-    return worktrees.applyWorktree(path, resolutionSchema.optional().parse(resolution))
+    const result = await worktrees.applyWorktree(path, resolutionSchema.optional().parse(resolution))
+    if (result.applied) subagents.markWorktreeApplied(path)
+    return result
   })
   handle('worktree:work', async (worktreePath: unknown): Promise<UnsavedWork> => {
     const path = z.string().max(1_000).parse(worktreePath)
@@ -928,12 +1277,15 @@ function setupBridge(window: BrowserWindow) {
     const key = z.uuid().parse(id)
     alerts.get(key)?.close()
     alerts.delete(key)
-    return sessions.get(key)?.park() ?? false
+    return (sessions.get(key) ?? subagents.getSession(key))?.park() ?? false
   })
   handle('session:close', (id: unknown) => {
     const key = z.uuid().parse(id)
     sessions.get(key)?.close()
     sessions.delete(key)
+    disposeSessionMcp(key)
+    const sub = subagents.get(key)
+    if (sub && sub.origin !== 'native') void subagents.close(key)
     savedSessions.delete(key)
     sessionThreads.delete(key)
     ledger.clearSession(key)
@@ -958,8 +1310,12 @@ function setupBridge(window: BrowserWindow) {
     alerts.clear()
     for (const terminal of terminals.values()) terminal.close()
     terminals.clear()
+    for (const handle of sessionMcpHandles.values()) handle.dispose()
+    sessionMcpHandles.clear()
     for (const session of sessions.values()) session.close()
     sessions.clear()
+    void subagents.closeAll()
+    void mcpServer.close()
     sessionThreads.clear()
     knownThreads.clear()
     ledger.clearAll()

@@ -1,10 +1,14 @@
 <script lang="ts">
   import {
-    Archive, ArchiveRestore, ArrowRightFromLine, Copy, Download, Ellipsis, FolderOpen, Layers, Pencil, Pin, PinOff, Search, Tag
+    Archive, ArchiveRestore, ArrowRightFromLine, Bot, Copy, CornerUpLeft, Download, Ellipsis,
+    FolderOpen, Layers, Pencil, Pin, PinOff, Search, Tag
   } from '@lucide/svelte'
   import { canArchive, threadParticipants, type Thread } from './workspace'
 
-  let { thread, modifier, revealLabel, onopen, onrename, ontags, onfind, oncopy, onexport, onhandoff, onoverview, onarchive, onunarchive, onreveal }: {
+  let {
+    thread, modifier, revealLabel, onopen, onrename, ontags, onfind, oncopy, onexport, onhandoff,
+    onoverview, onarchive, onunarchive, onreveal, onspawnsubagent, onreturn, hasParent = false, showOverview
+  }: {
     thread: Thread
     modifier: string
     revealLabel: string
@@ -19,10 +23,15 @@
     onarchive: () => void
     onunarchive: () => void
     onreveal: () => void
+    onspawnsubagent?: () => void
+    onreturn?: () => void
+    hasParent?: boolean
+    showOverview?: boolean
   } = $props()
 
   let menu = $state<HTMLDivElement>()
   let open = $state(false)
+  let overviewVisible = $derived(!thread.terminal && (showOverview ?? threadParticipants(thread).length > 1))
 
   const items = () => [...menu?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? []]
 
@@ -63,10 +72,16 @@
     <button onclick={() => run(onexport)}><Download size={15} />Export transcript…</button>
   {/if}
   <hr />
-  <button disabled={thread.busy} onclick={() => run(onhandoff)}>
+  <button onclick={() => run(onhandoff)}>
     <ArrowRightFromLine size={15} />Hand off session<kbd class="keycap">{modifier} Shift H</kbd>
   </button>
-  {#if !thread.terminal && threadParticipants(thread).length > 1}
+  {#if !thread.terminal && onspawnsubagent}
+    <button onclick={() => run(onspawnsubagent)}><Bot size={15} />Spawn subagent…</button>
+  {/if}
+  {#if hasParent && onreturn}
+    <button onclick={() => run(onreturn)}><CornerUpLeft size={15} />Return to parent…</button>
+  {/if}
+  {#if overviewVisible}
     <button onclick={() => run(onoverview)}><Layers size={15} />Thread overview</button>
   {/if}
   {#if thread.archived}

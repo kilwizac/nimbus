@@ -1,16 +1,20 @@
 <script lang="ts">
-  import { CornerDownLeft, Plus, Search, Settings, Terminal } from '@lucide/svelte'
+  import { CornerDownLeft, GitBranch, Plus, Search, Settings, Terminal } from '@lucide/svelte'
   import type { AgentId } from '../../shared/bridge'
-  import { agents, threadParticipants, threadState, threadStatusLabel, type Thread, type ThreadNavigation } from './workspace'
+  import {
+    activeSubagents, agents, parentThreadOf, threadParticipants, threadState, threadStatusLabel,
+    type Thread, type ThreadNavigation
+  } from './workspace'
   import AgentIcon from './AgentIcon.svelte'
   import ThreadPreview from './ThreadPreview.svelte'
   import UsageButton from './UsageButton.svelte'
 
-  let { modifier, running, waiting = 0, threads, active, navigation, floating, models, onselect, onnew, ondialog }: {
+  let { modifier, running, waiting = 0, threads, allThreads, active, navigation, floating, models, onselect, onnew, ondialog }: {
     modifier: string
     running: number
     waiting?: number
     threads: Thread[]
+    allThreads?: Thread[]
     active?: Thread
     navigation?: ThreadNavigation
     floating: boolean
@@ -20,6 +24,7 @@
     ondialog: (name: 'Threads' | 'Settings') => void
   } = $props()
 
+  let lookupThreads = $derived(allThreads ?? threads)
   let peek = $derived(navigation?.mode === 'peek')
   let cycle = $derived(navigation?.mode === 'cycle' ? navigation.thread : undefined)
 
@@ -53,11 +58,25 @@
         {const name = $derived(thread.title + ' · ' + thread.project.name + (thread.pinned ? ' · Pinned' : '') + (status ? ' · ' + status : ''))}
         {const participants = $derived(thread.terminal ? [] : threadParticipants(thread))}
         {const secondary = $derived(participants.length > 1 ? (participants.findLast(a => a !== thread.agent) ?? participants[1]) : undefined)}
-        {const parentAgent = $derived(thread.handoff?.parentAgents[0])}
-        {const fromPrefix = $derived(parentAgent ? 'From ' + agents[parentAgent].name + ' · ' : '')}
+        {const parent = $derived(parentThreadOf(lookupThreads, thread))}
+        {const parentAgent = $derived(thread.handoff?.parentAgents[0] ?? parent?.agent)}
+        {const liveParentTitle = $derived(parent?.title ?? thread.handoff?.parentTitle)}
+        {const fromPrefix = $derived(
+          thread.handoff
+            ? (parentAgent ? `From ${agents[parentAgent].name}` : 'From') + (liveParentTitle ? ` · “${liveParentTitle}”` : '') + ' · '
+            : ''
+        )}
+        {const activeSubs = $derived(activeSubagents(thread))}
+        {const waitingSubs = $derived(activeSubs.some(s => s.status === 'waiting'))}
+        {const extraTip = $derived([
+          thread.worktree && 'Worktree: ' + thread.worktree.branch,
+          activeSubs.length && `${activeSubs.length} ${activeSubs.length === 1 ? 'subagent' : 'subagents'} active`,
+          liveParentTitle && ('From ' + (parentAgent ? agents[parentAgent].name + ' · ' : '') + '“' + liveParentTitle + '”')
+        ].filter(Boolean).join(' · '))}
+        {const tooltip = $derived(name + (extraTip ? ' · ' + extraTip : '') + shortcut)}
         <div class={['slot', { divided: !thread.pinned && threads[i - 1]?.pinned }]} {@attach (navigation?.thread ?? active) === thread ? reveal : undefined}>
           <button class={['thread', { current, highlighted: navigation?.thread === thread }]}
-            aria-label={name} aria-current={current} title={name + shortcut}
+            aria-label={name} aria-current={current} title={tooltip}
             aria-keyshortcuts={i < 9 ? (modifier === '⌘' ? 'Meta+' : 'Control+') + (i + 1) : undefined}
             onclick={() => onselect(thread)}>
             <span class={['mark', state]}>
@@ -71,11 +90,23 @@
                   <AgentIcon agent={secondary} size={13} />
                 </span>
               {/if}
+              {#if activeSubs.length > 0}
+                <span class={['sub-badge', { waiting: waitingSubs }]} aria-hidden="true">
+                  {activeSubs.length}
+                </span>
+              {/if}
+              {#if thread.worktree}
+                <span class="wt-badge" aria-hidden="true">
+                  <GitBranch size={9} />
+                </span>
+              {/if}
             </span>
             {#if peek}
               <span class="details">
                 <span class="truncate">{thread.title}</span>
-                <small class="truncate">{current ? 'Open · ' : ''}{#if status}<span class={state}>{status}</span>{' · '}{/if}{fromPrefix}{thread.project.name}</small>
+                <small class="truncate">
+                  {current ? 'Open · ' : ''}{#if status}<span class={state}>{status}</span>{' · '}{/if}{#if activeSubs.length}<span class={waitingSubs ? 'waiting' : 'working'}>{activeSubs.length} {activeSubs.length === 1 ? 'subagent' : 'subagents'}</span>{' · '}{/if}{fromPrefix}{#if thread.worktree}{thread.worktree.branch}{' · '}{/if}{thread.project.name}
+                </small>
               </span>
               {#if i < 9}<kbd class="keycap">{i + 1}</kbd>{/if}
             {/if}
@@ -86,7 +117,7 @@
 
     {#if peek}
       {#if navigation?.thread}
-        <ThreadPreview thread={navigation.thread} />
+        <ThreadPreview thread={navigation.thread} parent={parentThreadOf(lookupThreads, navigation.thread)} />
       {:else}
         <p role="status">Send a message or open a terminal to start a thread.</p>
       {/if}
@@ -98,7 +129,7 @@
       <div class="destination">
         <div class="details">
           <span class="truncate">{cycle.title}</span>
-          <small class="truncate">{cycle.project.name}</small>
+          <small class="truncate">{cycle.worktree ? `${cycle.worktree.branch} · ` : ''}{cycle.project.name}</small>
         </div>
         <span>{threads.indexOf(cycle) + 1} of {threads.length}</span>
       </div>
@@ -177,6 +208,43 @@
     border-radius: 50%;
     background: var(--canvas);
     border: 1px solid var(--edge);
+  }
+  .wt-badge {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    color: var(--accent);
+  }
+  .sub-badge {
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--canvas);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--edge));
+    color: var(--accent);
+    font-size: 9px;
+    font-weight: 650;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .sub-badge.waiting {
+    border-color: color-mix(in srgb, var(--warning) 55%, var(--edge));
+    color: var(--warning);
   }
   .working { --signal: var(--accent); }
   .stopping { --signal: var(--muted); }
