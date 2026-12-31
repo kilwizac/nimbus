@@ -297,37 +297,74 @@ function sendJson(res: ServerResponse, status: number, payload: unknown, close =
   res.end(body)
 }
 
+const MAX_DRAIN_BYTES = 8 * 1024 * 1024
+const DRAIN_TIMEOUT_MS = 500
+
+function drainAndRejectTooLarge(req: IncomingMessage, initialSize = 0): Promise<never> {
+  const err = Object.assign(new Error('Request body exceeds 2 MB limit.'), { status: 413 })
+  if (req.complete || req.readableEnded) return Promise.reject(err)
+  return new Promise<never>((_resolve, reject) => {
+    let drained = initialSize
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      req.removeListener('data', onData)
+      req.removeListener('end', finish)
+      req.removeListener('close', finish)
+      req.removeListener('error', finish)
+      reject(err)
+    }
+    const onData = (chunk: Buffer) => {
+      drained += chunk.length
+      if (drained > MAX_DRAIN_BYTES) finish()
+    }
+    const timer = setTimeout(finish, DRAIN_TIMEOUT_MS)
+    timer.unref?.()
+    req.on('data', onData)
+    req.once('end', finish)
+    req.once('close', finish)
+    req.once('error', finish)
+    req.resume()
+  })
+}
+
 function readBody(req: IncomingMessage): Promise<string> {
   const declared = Number(req.headers['content-length'])
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    req.resume()
-    return Promise.reject(Object.assign(new Error('Request body exceeds 2 MB limit.'), { status: 413 }))
+    return drainAndRejectTooLarge(req, 0)
   }
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
     let size = 0
     let failed = false
-    req.on('data', (chunk: Buffer) => {
+    const onData = (chunk: Buffer) => {
       if (failed) return
       size += chunk.length
       if (size > MAX_BODY_BYTES) {
         failed = true
         chunks.length = 0
-        req.resume()
-        rejectBody(Object.assign(new Error('Request body exceeds 2 MB limit.'), { status: 413 }))
+        req.removeListener('data', onData)
+        req.removeListener('end', onEnd)
+        req.removeListener('error', onError)
+        drainAndRejectTooLarge(req, size).catch(rejectBody)
         return
       }
       chunks.push(chunk)
-    })
-    req.on('end', () => {
+    }
+    const onEnd = () => {
       if (!failed) resolveBody(Buffer.concat(chunks).toString('utf8'))
-    })
-    req.on('error', error => {
+    }
+    const onError = (error: Error) => {
       if (!failed) {
         failed = true
         rejectBody(error)
       }
-    })
+    }
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onError)
   })
 }
 
